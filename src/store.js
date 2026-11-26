@@ -22,12 +22,13 @@ function normalize(d = {}) {
   const projects = [];
   for (const p of strings(d.projects)) if (!projects.some((q) => key(q) === key(p))) projects.push(p);
   const open = d.open && typeof d.open === 'object'
-    ? { liveId: str(d.open.liveId), sessionId: str(d.open.sessionId), cwd: str(d.open.cwd), engine: ['copilot', 'yerel'].includes(d.open.engine) ? d.open.engine : 'claude' }
+    ? { liveId: str(d.open.liveId), sessionId: str(d.open.sessionId), cwd: str(d.open.cwd), engine: ['copilot', 'yerel', 'acp'].includes(d.open.engine) ? d.open.engine : 'claude' }
     : null;
   // GitHub Copilot oturumları (Claude oturumlarını Claude Code kendisi saklar; Copilot'unkileri biz listeleriz)
   const copilotSessions = (Array.isArray(d.copilotSessions) ? d.copilotSessions : [])
     .filter((s) => s && str(s.id) && str(s.cwd))
-    .map((s) => ({ id: s.id, cwd: s.cwd, title: str(s.title), lastModified: Number(s.lastModified) || 0, renamed: Boolean(s.renamed) }));
+    // motor: kullanıcının eklediği ACP motorunun kimliği (Copilot oturumlarında yok)
+    .map((s) => ({ id: s.id, cwd: s.cwd, title: str(s.title), lastModified: Number(s.lastModified) || 0, renamed: Boolean(s.renamed), ...(str(s.motor) ? { motor: s.motor } : {}) }));
   // Motor seçimi saklanmaz: arayüz her açılışta GitHub Copilot ile başlar (kurulu değilse Claude Code).
   // Eski sürümlerin yazdığı engine/engineChosen alanları yok sayılır.
   const engineChosen = false;
@@ -152,7 +153,7 @@ export class StateStore {
     return this.data.copilotSessions.filter((s) => key(s.cwd) === key(dir)).sort((a, b) => b.lastModified - a.lastModified);
   }
 
-  recordCopilotSession({ id, cwd, title }) {
+  recordCopilotSession({ id, cwd, title, motor }) {
     if (!str(id) || !str(cwd)) return;
     const list = this.data.copilotSessions;
     const found = list.find((s) => s.id === id);
@@ -160,7 +161,7 @@ export class StateStore {
       found.lastModified = Date.now();
       if (title && !found.title) found.title = title;
     } else {
-      list.push({ id, cwd, title: str(title), lastModified: Date.now() });
+      list.push({ id, cwd, title: str(title), lastModified: Date.now(), ...(str(motor) ? { motor } : {}) });
     }
     this.#save(false);
   }

@@ -1,0 +1,170 @@
+// Kullanıcının eklediği motorlar: ACP (Agent Client Protocol) konuşan herhangi bir komut satırı ajanı.
+// Örnekler: Claude Code'un ACP bağdaştırıcısı, Gemini CLI (--experimental-acp), OpenCode (acp), Goose (acp).
+// Atölye bu programları kurmaz ve içinde taşımaz; kullanıcı kendisi kurar, burada yalnızca nasıl başlatılacağını yazar.
+// Her motor, motor seçicisinde ayrı bir satır olur ve Copilot'la aynı ACP istemcisiyle çalışır (bkz. copilot.js).
+//
+// Kayıt: ~/.atolye2/motorlar.json  { "motorlar": [{ id, ad, komut, ortam: { AD: değer } }] }  (ATOLYE_MOTORLAR_FILE)
+// "ortam" motorun sürecine verilen ek ortam değişkenleridir (ör. bir API anahtarı); arayüze değerleri gönderilmez.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { veriKlasoru } from './veri.js';
+
+export const MAX_MOTOR = 10;
+const isWin = process.platform === 'win32';
+const file = () => process.env.ATOLYE_MOTORLAR_FILE
+  || path.join(process.env.ATOLYE_STATE_FILE ? path.dirname(process.env.ATOLYE_STATE_FILE) : veriKlasoru(), 'motorlar.json');
+
+const fail = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+// Atölye'nin kendi iç değişkenleri motora dışarıdan verilemez (ör. yerel oturum işareti, iç kapı anahtarları)
+const RESERVED = /^(ATOLYE_|NODE_OPTIONS$)/i;
+
+/** Komut satırını parçalara ayırır: boşluklar ayırır, "çift" ya da 'tek' tırnak içi tek parçadır */
+export function splitCommand(line) {
+  const out = [];
+  let cur = '';
+  let quote = null;
+  let has = false;
+  for (const ch of String(line || '')) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has || cur) out.push(cur);
+      cur = '';
+      has = false;
+    } else {
+      cur += ch;
+    }
+  }
+  if (quote) throw fail('bad-command');
+  if (has || cur) out.push(cur);
+  return out;
+}
+
+/** "AD=değer" satırları → nesne. Boş ve # ile başlayan satırlar atlanır. */
+export function parseEnv(text) {
+  const env = {};
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const i = line.indexOf('=');
+    const k = (i > 0 ? line.slice(0, i) : '').trim();
+    if (!ENV_NAME.test(k) || RESERVED.test(k)) throw fail('bad-env', { detail: k || line.slice(0, 40) });
+    env[k] = line.slice(i + 1).trim();
+  }
+  return env;
+}
+
+function read() {
+  try {
+    const d = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    return (Array.isArray(d?.motorlar) ? d.motorlar : [])
+      .filter((m) => m && typeof m.id === 'string' && typeof m.komut === 'string' && m.komut.trim())
+      .map((m) => ({ id: m.id, ad: String(m.ad || '').trim() || m.komut.trim().split(/\s+/)[0], komut: m.komut.trim(), ortam: m.ortam && typeof m.ortam === 'object' ? m.ortam : {} }));
+  } catch {
+    return [];
+  }
+}
+function write(list) {
+  const f = file();
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = `${f}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ motorlar: list }, null, 2)}\n`);
+  fs.renameSync(tmp, f);
+}
+
+/** Arayüze giden liste: ortam değişkenlerinin yalnızca adları */
+export function status() {
+  return { motorlar: read().map((m) => ({ id: m.id, ad: m.ad, komut: m.komut, ortam: Object.keys(m.ortam) })) };
+}
+
+/** Kayıtlı motor (yoksa null) */
+export function motorConfig(id) {
+  return read().find((m) => m.id === id) || null;
+}
+
+/**
+ * Ekler ya da (id verilmişse) günceller. ortam metni boş bırakılırsa var olan değişkenler korunur; "-" yazılırsa silinir.
+ */
+export function save({ id, ad, komut, ortam } = {}) {
+  const line = String(komut || '').trim().slice(0, 500);
+  if (!line || !splitCommand(line).length) throw fail('no-command');
+  const name = String(ad || '').replace(/\s+/g, ' ').trim().slice(0, 40) || splitCommand(line)[0].split(/[\\/]/).pop();
+  const envText = String(ortam ?? '').trim();
+  const all = read();
+  const at = id ? all.findIndex((m) => m.id === id) : -1;
+  if (id && at < 0) throw fail('motor-not-found');
+  const env = envText === '-' ? {} : envText ? parseEnv(envText) : at >= 0 ? all[at].ortam : {};
+  if (at >= 0) all[at] = { ...all[at], ad: name, komut: line, ortam: env };
+  else {
+    if (all.length >= MAX_MOTOR) throw fail('too-many-motors');
+    all.push({ id: Math.random().toString(36).slice(2, 10), ad: name, komut: line, ortam: env });
+  }
+  write(all);
+  return status();
+}
+
+export function remove(id) {
+  write(read().filter((m) => m.id !== id));
+  return status();
+}
+
+/**
+ * Motorun sürecini başlatır. Windows'ta npx, gemini gibi komutlar .cmd dosyası olduğundan kabuk üzerinden başlatılır;
+ * parçalar tırnaklanır. Ortam: Atölye'nin ortamı + motorun kendi değişkenleri; Atölye'nin iç değişkenleri verilmez.
+ */
+export function spawnMotor(cfg, { cwd, env = process.env } = {}) {
+  const parts = splitCommand(cfg.komut);
+  if (!parts.length) throw fail('no-command');
+  const base = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(ATOLYE_YEREL_OTURUM|ATOLYE_TEAMS_ANAHTAR|ATOLYE_TEAMS_URL)$/i.test(k)));
+  const opts = { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...base, ...cfg.ortam } };
+  if (isWin) {
+    const q = (a) => (/^[\w.:\\/@=,+-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`);
+    return spawn(parts.map(q).join(' '), { ...opts, shell: true });
+  }
+  return spawn(parts[0], parts.slice(1), opts);
+}
+
+/**
+ * Bağlantı denemesi: motor başlatılır, ACP "initialize" yapılır, ajanın adı/sürümü ve yetenekleri döner; süreç kapatılır.
+ * Bir oturum açılmaz (kimlik doğrulaması gereken ajanlar ilk oturumda bunu söyler).
+ */
+export async function test(cfg, { cwd = process.cwd(), timeoutMs = 60_000, Connection } = {}) {
+  if (!cfg?.komut) throw fail('no-command');
+  const { AcpConnection, PROTOCOL_VERSION } = Connection ? { AcpConnection: Connection, PROTOCOL_VERSION: 1 } : await import('./copilot.js');
+  let child;
+  try { child = spawnMotor(cfg, { cwd }); } catch (err) { throw fail('motor-start', { detail: err.message }); }
+  let stderr = '';
+  child.stderr?.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
+  let exited = null;
+  const conn = new AcpConnection(child, { onRequest: async () => ({}), onNotification: () => {}, onExit: (code) => { exited = code; } });
+  const timer = new Promise((_, rej) => setTimeout(() => rej(fail('motor-timeout')), timeoutMs));
+  try {
+    const init = await Promise.race([
+      conn.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'atolye', version: '2' } }),
+      timer,
+    ]);
+    const info = init?.agentInfo || {};
+    return {
+      ok: true,
+      name: String(info.title || info.name || ''),
+      version: String(info.version || ''),
+      protocol: init?.protocolVersion ?? null,
+      loadSession: Boolean(init?.agentCapabilities?.loadSession),
+      auth: (init?.authMethods || []).map((a) => String(a?.name || a?.id || '')).filter(Boolean),
+    };
+  } catch (err) {
+    const detail = (stderr.trim().split(/\r?\n/).slice(-3).join(' ') || err.message || '').slice(0, 300);
+    if (err.code === 'motor-timeout') throw fail('motor-timeout', { detail });
+    // Windows kabuğu "is not recognized", Unix kabuğu "command not found" der (kabuk çıkış kodu 1 / 127)
+    if (/not recognized as an internal or external command|command not found|ENOENT|tanınmıyor/i.test(detail)) throw fail('motor-no-command', { detail: splitCommand(cfg.komut)[0] });
+    throw fail('motor-no-acp', { detail: exited !== null ? `çıkış kodu ${exited}${detail ? `: ${detail}` : ''}` : detail });
+  } finally {
+    conn.close();
+  }
+}

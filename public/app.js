@@ -390,7 +390,7 @@ function openLive({ liveId = null, sessionId = null, isNew = false, cwd = state.
     append(box);
   }, OPEN_WATCH_MS);
   // Her motorun kendi model seçimi vardır: Claude modeli Copilot'a (ya da tersi) gönderilmez
-  wsSend({ type: 'open', new: isNew, liveId, sessionId, cwd, mode: state.mode, model: isNew ? null : modelFor(engine) || null, effort: isNew ? null : store.get(effortKey(engine), '') || null, context: engine === 'copilot' ? store.get(CONTEXT_KEY, '') || null : null, role: state.role, work: state.work, lang: getLang(), engine, local: engine === 'yerel' ? local || state.localId : null });
+  wsSend({ type: 'open', new: isNew, liveId, sessionId, cwd, mode: state.mode, model: isNew ? null : modelFor(engine) || null, effort: isNew ? null : store.get(effortKey(engine), '') || null, context: engine === 'copilot' ? store.get(CONTEXT_KEY, '') || null : null, role: state.role, work: state.work, lang: getLang(), engine, local: hasSub(engine) ? local || defaultSub(engine) : null });
 }
 
 // ---------- Yapay zekâ motoru (Claude Code / GitHub Copilot / yerel modeller) ----------
@@ -400,7 +400,8 @@ function openLive({ liveId = null, sessionId = null, isNew = false, cwd = state.
 state.engine = 'copilot';       // yeni oturumlar için seçilen. Sayfa her açıldığında Copilot'tur; seçim saklanmaz
 state.sessionEngine = null;     // açık oturumun motoru
 state.localId = null;           // yeni oturumlar için seçili yerel model
-state.sessionLocal = null;      // açık oturumun yerel modeli
+state.sessionLocal = null;      // açık oturumun yerel modeli (eklenen motorda: motorun kimliği)
+state.motorId = null;           // yeni oturumlar için seçili eklenen motor (Ayarlar > Motorlar)
 state.engines = { claude: { available: true }, copilot: { available: false } };
 // Listede gösterilmek üzere işaretlenen motorlar (anahtarlar: "claude", "copilot", "yerel:<model kimliği>"). Boşsa süzgeç
 // teklidir: liste açık oturumun motorunu izler. Bu tarayıcıda saklanır.
@@ -408,19 +409,24 @@ state.listEngines = new Set((() => {
   try { const v = JSON.parse(store.get('atolye:listEngines', '[]')); return Array.isArray(v) ? v.filter((k) => typeof k === 'string') : []; } catch { return []; }
 })());
 
-const engineLabel = (e) => (e === 'copilot' ? 'Copilot' : e === 'yerel' ? T('Yerel') : 'Claude');
-const engineKey = (engine, local) => (engine === 'yerel' ? `yerel:${local || ''}` : engine || 'claude');
+const engineLabel = (e) => (e === 'copilot' ? 'Copilot' : e === 'yerel' ? T('Yerel') : e === 'acp' ? T('Motor') : 'Claude');
+// Yerel modellerde ve eklenen motorlarda anahtar alt kimliği de taşır: "yerel:<model>", "acp:<motor>"
+const hasSub = (engine) => engine === 'yerel' || engine === 'acp';
+const engineKey = (engine, local) => (hasSub(engine) ? `${engine}:${local || ''}` : engine || 'claude');
 const localModels = () => state.engines.yerel?.models || [];
+const acpMotors = () => state.engines.acp?.motors || [];
+const defaultSub = (engine) => (engine === 'yerel' ? state.localId : engine === 'acp' ? state.motorId : null);
 // Claude Code'a giriş yapılmamışsa seçicide gösterilmez (açık oturum eski bir Claude oturumuysa yine görünür)
 const claudeReady = () => false; // Store sürümü: Claude yok
 const activeEngineKey = () => {
   const e = state.sessionEngine || state.engine;
-  return engineKey(e, e === 'yerel' ? state.sessionLocal || state.localId : null);
+  return engineKey(e, hasSub(e) ? state.sessionLocal || defaultSub(e) : null);
 };
 /** Açık oturumdaki yapay zekânın adı: Claude, Copilot ya da yerel modelin adı (soru ve onay metinlerinde geçer) */
 function aiName() {
   const e = state.sessionEngine || state.engine;
   if (e === 'copilot') return 'Copilot';
+  if (e === 'acp') return acpMotors().find((m) => m.id === (state.sessionLocal || state.motorId))?.name || T('Motor');
   if (e === 'yerel') return localModels().find((m) => m.id === (state.sessionLocal || state.localId))?.name || T('Yerel model');
   return 'Claude';
 }
@@ -431,18 +437,20 @@ function engineOptions() {
     // Kurulu değilken de seçilebilir: seçilince kurulum önerilir (terminale dönmek gerekmez)
     { key: 'copilot', engine: 'copilot', name: 'GitHub Copilot', label: cp.available ? 'GitHub Copilot' : T('GitHub Copilot (kurulu değil: kur…)'), title: cp.available ? `Copilot CLI ${cp.version || ''}` : cp.error || '' },
     ...localModels().map((m) => ({ key: `yerel:${m.id}`, engine: 'yerel', local: m.id, name: T('Yerel: {name}', { name: m.name }), label: T('Yerel: {name}', { name: m.name }), title: m.model })),
+    ...acpMotors().map((m) => ({ key: `acp:${m.id}`, engine: 'acp', local: m.id, name: m.name, label: m.name, title: m.command })),
   ].filter(Boolean);
 }
 
 /** Oturum listesinde gösterilen motorlar: işaretlenenler ve (her zaman) açık oturumun motoru */
 function shownEngines() {
-  const valid = new Set([...(claudeReady() ? ['claude'] : []), 'copilot', ...localModels().map((m) => `yerel:${m.id}`)]);
+  const valid = new Set([...(claudeReady() ? ['claude'] : []), 'copilot', ...localModels().map((m) => `yerel:${m.id}`), ...acpMotors().map((m) => `acp:${m.id}`)]);
   const shown = new Set([...state.listEngines].filter((k) => valid.has(k)));
   shown.add(activeEngineKey());
   return shown;
 }
 /** Bu motorun (yerelde: bu modelin) oturumları listede gösteriliyor mu? */
 function engineShown(engine, local, shown = shownEngines()) {
+  if (engine === 'acp') return shown.has(`acp:${local || ''}`);
   if (engine !== 'yerel') return shown.has(engine || 'claude');
   // Hangi modelle açıldığı bilinmeyen (eski sürümden kalan ya da modeli silinmiş) yerel oturum, herhangi bir yerel
   // model listeleniyorsa görünür
@@ -454,11 +462,17 @@ const ENGINE_ICONS = {
   claude: ICONS.spark,
   copilot: ICONS.bot,
   yerel: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>',
+  acp: '<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/>',
 };
 /** Motorun küçük simgesi: Claude ve Copilot için çizim, yerel model için adının baş harfi (model bilinmiyorsa çip) */
 function engineIcon(engine, local) {
   const e = ENGINE_ICONS[engine] ? engine : 'claude';
   const model = e === 'yerel' ? localModels().find((m) => m.id === local) : null;
+  if (e === 'acp') {
+    const motor = acpMotors().find((m) => m.id === local);
+    if (motor) return el('span', { class: 'e-icon e-acp letter', title: motor.name, text: (/[\p{L}\p{N}]/u.exec(motor.name)?.[0] || '?').toUpperCase() });
+    return el('span', { class: 'e-icon e-acp', title: T('Motor') }, icon(ENGINE_ICONS.acp));
+  }
   const title = e === 'copilot' ? 'GitHub Copilot' : e === 'yerel' ? (model ? T('Yerel: {name}', { name: model.name }) : T('Yerel')) : 'Claude Code';
   if (model) return el('span', { class: 'e-icon e-yerel letter', title, text: (/[\p{L}\p{N}]/u.exec(model.name)?.[0] || '?').toUpperCase() });
   return el('span', { class: `e-icon e-${e}`, title }, icon(ENGINE_ICONS[e]));
@@ -471,6 +485,8 @@ async function loadEngines(refresh = false) {
   const locals = localModels();
   if (!locals.some((m) => m.id === state.localId)) state.localId = locals[0]?.id || null;
   if (!locals.length && state.engine === 'yerel') state.engine = 'claude';
+  if (!acpMotors().some((m) => m.id === state.motorId)) state.motorId = acpMotors()[0]?.id || null;
+  if (!acpMotors().length && state.engine === 'acp') state.engine = 'claude';
   // Claude Code'a giriş yoksa yeni oturumlar yerel modelle açılır (o da yoksa Claude'da kalınır: girişi kendisi ister)
   if (state.engine === 'claude') state.engine = locals.length ? 'yerel' : 'copilot';
   applyEngineUi();
@@ -554,15 +570,15 @@ function toggleEngineMenu(open = dom.engineMenu.hidden) {
 function pickEngine(o) {
   toggleEngineMenu(false);
   if (o.engine === 'copilot' && !state.engines.copilot?.available) return offerCopilotInstall(true);
-  const changed = o.engine !== state.sessionEngine || (o.engine === 'yerel' && o.local !== state.sessionLocal);
+  const changed = o.engine !== state.sessionEngine || (hasSub(o.engine) && o.local !== state.sessionLocal);
   if (changed && hasConversation()) return offerHandoff(o);
   switchEngine(o);
 }
 /** Seçilen motora geçer; açık oturum başka motordaysa (ya da zorla) yeni oturum açar */
 function switchEngine(o, force = false) {
   state.engine = o.engine; // yalnızca bu sayfa açıkken geçerli; bir sonraki açılışta yine Copilot gelir
-  const changed = o.engine !== state.sessionEngine || (o.engine === 'yerel' && o.local !== state.sessionLocal);
-  if (o.local) state.localId = o.local;
+  const changed = o.engine !== state.sessionEngine || (hasSub(o.engine) && o.local !== state.sessionLocal);
+  if (o.local) { if (o.engine === 'acp') state.motorId = o.local; else state.localId = o.local; }
   if (changed || force) newSession(state.cwd);
 }
 
@@ -572,9 +588,9 @@ function applyEngineUi() {
   const copilot = engine === 'copilot';
   // Model listesi seçili motorun kendi listesidir; Copilot model bildirmiyorsa seçici gizlenir (/model komutu kullanılır)
   // Yerel LLM'de model Ayarlar'da seçilir
-  dom.modelSelect.parentElement.hidden = (copilot && dom.modelSelect.options.length < 2) || engine === 'yerel';
+  dom.modelSelect.parentElement.hidden = ((copilot || engine === 'acp') && dom.modelSelect.options.length < 2) || engine === 'yerel';
   // Harcama göstergesi Claude gateway'inin bütçesidir; Copilot oturumunda gösterilmez (Copilot'un kotası değildir)
-  $('#spendWrap').classList.toggle('other-engine', copilot || engine === 'yerel');
+  $('#spendWrap').classList.toggle('other-engine', copilot || engine === 'yerel' || engine === 'acp');
   if (copilot && !state.copilotQuota) loadCopilotQuota(); else renderCopilotCredit();
   updateFetchButton();
   // Copilot'ta plan modu /plan komutuyla kullanılır
@@ -622,6 +638,7 @@ function applyOpened(ev) {
   for (const e of ev.events || []) handleEvent(e);
   // Copilot oturumu arka planda hazırlanırken (GitHub'a bağlanma, model listesi) bunu göster
   if (ev.engine === 'copilot' && ev.ready === false) append(el('div', { class: 'notice info boot-notice', text: T("Copilot'a bağlanılıyor… Hazır olunca mesajınız gönderilir; bu, şirket ağında bir dakikaya kadar sürebilir.") }));
+  if (ev.engine === 'acp' && ev.ready === false) append(el('div', { class: 'notice info boot-notice', text: T('{name} başlatılıyor… Hazır olunca mesajınız gönderilir.', { name: aiName() }) }));
   requestContext();
   setBusy(ev.busy);
   setTasks(ev.tasks || []);
@@ -1419,14 +1436,14 @@ function setMode(mode, notifyServer = true) {
 
 // Model seçimi motor başına saklanır
 const currentEngine = () => state.sessionEngine || state.engine;
-const modelKey = (engine) => (engine === 'copilot' ? 'atolye:model:copilot' : 'atolye:model');
+const modelKey = (engine) => (engine === 'copilot' ? 'atolye:model:copilot' : engine === 'acp' ? `atolye:model:acp:${state.sessionLocal || state.motorId || ''}` : 'atolye:model');
 const modelFor = (engine) => store.get(modelKey(engine), '');
 
 function setCapabilities({ models = [], commands = [], effort = null, context = null }) {
   renderEffort(effort);
   renderContextChoice(context);
   state.commands = commands;
-  const copilot = currentEngine() === 'copilot';
+  const copilot = currentEngine() === 'copilot' || currentEngine() === 'acp'; // ACP ajanları her zaman belirli bir model bildirir
   const options = models.filter((m) => m.value && m.value !== 'default').map((m) => el('option', { value: m.value, text: m.name || m.value, title: m.description || '' }));
   // Claude'da "varsayılan" bir seçenektir; Copilot her zaman belirli bir model bildirir
   if (!copilot) options.unshift(el('option', { value: '', text: T('Varsayılan model') }));
@@ -1436,7 +1453,7 @@ function setCapabilities({ models = [], commands = [], effort = null, context = 
 }
 
 // Düşünme seviyesi: seçili motorun ve modelin sunduğu seviyeler (yoksa seçici gizlenir). Seçim motor başına saklanır.
-const effortKey = (engine) => `atolye:effort:${engine === 'copilot' ? 'copilot' : 'claude'}`;
+const effortKey = (engine) => `atolye:effort:${engine === 'copilot' ? 'copilot' : engine === 'acp' ? 'acp' : 'claude'}`;
 const EFFORT_NAMES = { none: 'kapalı', minimal: 'en düşük', low: 'düşük', medium: 'orta', high: 'yüksek', xhigh: 'çok yüksek', max: 'en yüksek' };
 function renderEffort(effort) {
   const options = effort?.options || [];
@@ -1489,7 +1506,7 @@ $('#contextSelect').addEventListener('change', () => applyContext($('#contextSel
 function setModelValue(model) {
   state.model = model;
   if (model && ![...dom.modelSelect.options].some((o) => o.value === model)) {
-    if (currentEngine() === 'copilot') return; // Copilot'un listesinde olmayan bir model gösterilmez
+    if (currentEngine() === 'copilot' || currentEngine() === 'acp') return; // ACP ajanının listesinde olmayan bir model gösterilmez
     dom.modelSelect.append(el('option', { value: model, text: model }));
   }
   dom.modelSelect.value = model;
@@ -1576,7 +1593,7 @@ function setWork(work, { notify = true, save = true } = {}) {
   sel.value = work;
   sel.parentElement.dataset.work = work;
   $('#modeWrap').hidden = work !== 'agent';
-  setMode(work === 'plan' ? (currentEngine() === 'copilot' ? 'default' : 'plan') : work === 'ask' ? 'default' : state.agentMode, notify);
+  setMode(work === 'plan' ? (currentEngine() === 'copilot' || currentEngine() === 'acp' ? 'default' : 'plan') : work === 'ask' ? 'default' : state.agentMode, notify);
   if (notify) wsSend({ type: 'set_work', work });
 }
 $('#workSelect').addEventListener('change', () => setWork($('#workSelect').value));
@@ -2007,7 +2024,7 @@ function newSession(dir = state.cwd) {
   dom.sessionTitle.textContent = T('Yeni oturum');
   renderSessions();
   state.sessionEngine = state.engine;
-  state.sessionLocal = state.engine === 'yerel' ? state.localId : null;
+  state.sessionLocal = hasSub(state.engine) ? defaultSub(state.engine) : null;
   applyEngineUi();
   resetSessionParams();
   openLive({ isNew: true, cwd: dir, engine: state.engine });
@@ -2036,10 +2053,12 @@ function openSession({ sessionId, liveId, cwd, engine = 'claude', local = null }
   state.sessionEngine = engine;
   // Yerel oturum açıldığı modelle sürer; o model silinmişse (ya da bilinmiyorsa) seçili yerel modelle
   const model = engine === 'yerel' && localModels().some((m) => m.id === local) ? local : null;
-  state.sessionLocal = engine === 'yerel' ? model || state.localId : null;
+  // Eklenen motorun oturumu o motorla açılır; motor silinmişse sunucu bunu söyler
+  const motor = engine === 'acp' ? local : null;
+  state.sessionLocal = engine === 'yerel' ? model || state.localId : motor;
   applyEngineUi();
   clearActiveLink();
-  openLive({ sessionId, liveId, cwd: state.cwd, engine, local: model });
+  openLive({ sessionId, liveId, cwd: state.cwd, engine, local: model || motor });
 }
 
 $('#newSessionBtn').onclick = () => newSession(state.selectedProject || state.cwd);
@@ -2385,7 +2404,7 @@ loadCommands();
 // ayarları, yerel LLM, skill klasörleri ve eski oturumların temizliği (bkz. src/settings.js).
 const settingsDlg = $('#settingsDialog');
 const settingsUi = { tab: 'app', data: null, busy: false, note: null };
-const SETTINGS_TABS = [['app', () => T('Uygulama')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['benefit', () => T('Fayda Analizi')]];
+const SETTINGS_TABS = [['app', () => T('Uygulama')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['benefit', () => T('Fayda Analizi')]];
 const sField = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint && el('small', { text: hint }));
 const sInput = (value, attrs = {}) => { const i = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', ...attrs }); i.value = value || ''; return i; };
 const sNote = (text, kind = '') => el('div', { class: `links-result ${kind}`, text });
@@ -2398,7 +2417,7 @@ function renderSettings() {
   $('#settingsTabs').replaceChildren(...SETTINGS_TABS.map(([id, name]) => el('button', { type: 'button', class: 'links-tab', role: 'tab', 'aria-selected': String(id === settingsUi.tab), text: name(), onclick: () => { settingsUi.tab = id; settingsUi.note = null; renderSettings(); } })));
   const body = $('#settingsBody');
   if (!settingsUi.data) { body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err')); return; }
-  const parts = { app: settingsApp, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, skills: settingsSkills, sessions: settingsSessions, benefit: settingsBenefit }[settingsUi.tab]();
+  const parts = { app: settingsApp, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, skills: settingsSkills, sessions: settingsSessions, benefit: settingsBenefit }[settingsUi.tab]();
   body.replaceChildren(...[...parts.flat(), settingsUi.note && sNote(settingsUi.note.text, settingsUi.note.kind)].filter(Boolean));
 }
 const setNote = (text, kind = '') => { settingsUi.note = text ? { text, kind } : null; renderSettings(); };
@@ -2591,6 +2610,65 @@ function settingsLocalIo(applied) {
     sField(T('Şifreleme anahtarı'), pass, T('Dosya dışa aktarılırken kullanılan anahtarı yazın.')),
     el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('İçe aktar'), onclick: run }), close),
   ];
+}
+
+// Kullanıcının eklediği ACP motorları (bkz. src/motorlar.js). Atölye programı kurmaz; kullanıcı kurar, burada başlatma
+// komutunu yazar. Ortam değişkenlerinin değerleri sunucudan geri gelmez (yalnızca adları).
+function settingsMotorlar() {
+  if (!settingsUi.motorlar) {
+    settingsUi.motorlar = { list: null };
+    sCall('/api/settings/motorlar', null, 'GET').then((r) => { settingsUi.motorlar.list = r.status?.motorlar || []; renderSettings(); });
+    return [sNote(T('Yükleniyor…'))];
+  }
+  const list = settingsUi.motorlar.list || [];
+  const draft = settingsUi.motorDraft;
+  const editing = draft && list.find((m) => m.id === draft.id);
+  const applied = async (r) => { if (r.status) { settingsUi.motorlar.list = r.status.motorlar; await loadEngines(true); } };
+  const out = [
+    el('p', { class: 'links-intro', text: T('Bilgisayarınızda kurulu, ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye\'ye motor olarak ekleyin. Atölye programı kurmaz; siz kurarsınız, burada yalnızca nasıl başlatılacağını yazarsınız. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.') }),
+    list.length ? el('div', { class: 'command-list' }, list.map((m) => el('div', { class: 'command-row' },
+      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain', text: m.ad }), el('div', { class: 'c-prompt', text: m.komut + (m.ortam.length ? ` · ${T('ortam')}: ${m.ortam.join(', ')}` : '') })),
+      el('div', { class: 'c-actions' },
+        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.motorDraft = { id: m.id, ad: m.ad, komut: m.komut, ortam: '' }; setNote(''); } }),
+        el('button', { type: 'button', class: 'btn ghost', text: T('Kaldır'), onclick: async () => {
+          const r = await sCall(`/api/settings/motorlar/${encodeURIComponent(m.id)}`, null, 'DELETE');
+          await applied(r);
+          if (settingsUi.motorDraft?.id === m.id) settingsUi.motorDraft = null;
+          setNote(r.ok ? T('Motor kaldırıldı. Oturumlarının kayıtları listede kalır.') : r.error, r.ok ? 'ok' : 'err');
+        } })))))
+      : sNote(T('Henüz motor eklemediniz.')),
+  ];
+  if (!draft) {
+    out.push(el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('+ Motor ekle'), onclick: () => { settingsUi.motorDraft = { id: '', ad: '', komut: '', ortam: '' }; setNote(''); } })));
+    return out;
+  }
+  const ad = sInput(draft.ad, { placeholder: T('Seçicide görünecek ad'), maxlength: '40' });
+  const komut = sInput(draft.komut, { placeholder: 'gemini --experimental-acp' });
+  const ortam = el('textarea', { rows: '3', spellcheck: 'false', placeholder: editing?.ortam.length ? T('Kayıtlı: {names} (değiştirmek için hepsini yeniden yazın; silmek için - yazın)', { names: editing.ortam.join(', ') }) : 'GEMINI_API_KEY=...' });
+  ortam.value = draft.ortam || '';
+  const keep = () => Object.assign(draft, { ad: ad.value, komut: komut.value, ortam: ortam.value });
+  out.push(
+    el('div', { class: 'command-head', text: editing ? T('{name} düzenleniyor', { name: editing.ad }) : T('Yeni motor') }),
+    sField(T('Komut'), komut, T('Ajanı ACP kipinde başlatan komut. Örnekler: gemini --experimental-acp · opencode acp · goose acp · copilot --acp --stdio. Program PATH\'te değilse tam yolunu yazın.')),
+    sField(T('Ad'), ad),
+    sField(T('Ortam değişkenleri (isteğe bağlı)'), ortam, T('Her satıra bir AD=değer. Ajanın istediği API anahtarı gibi değerler yalnızca bu bilgisayarda, ~/.atolye2/motorlar.json içinde durur.')),
+    el('div', { class: 'links-actions' },
+      el('button', { type: 'button', class: 'btn', text: T('Bağlantıyı dene'), onclick: async () => {
+        keep(); setNote(T('Deneniyor… Program ilk kez çalışıyorsa bir dakika kadar sürebilir.'));
+        const r = await sCall('/api/settings/motorlar/test', { id: draft.id || undefined, komut: komut.value, ortam: ortam.value });
+        const who = [r.name, r.version].filter(Boolean).join(' ') || T('Ajan');
+        setNote(r.ok ? T('{who} yanıt verdi (ACP {p}). Ekleyebilirsiniz.', { who, p: r.protocol ?? '?' }) + (r.auth?.length ? ` ${T('Giriş yöntemleri: {list}. Gerekirse programın kendi girişini terminalde yapın.', { list: r.auth.join(', ') })}` : '') : r.error, r.ok ? 'ok' : 'err');
+      } }),
+      el('button', { type: 'button', class: 'btn primary', text: editing ? T('Kaydet') : T('Ekle'), onclick: async () => {
+        keep();
+        const r = await sCall('/api/settings/motorlar', { id: draft.id || undefined, ad: ad.value, komut: komut.value, ortam: ortam.value });
+        await applied(r);
+        if (r.ok) settingsUi.motorDraft = null;
+        setNote(r.ok ? T('Kaydedildi. Üstteki motor seçicisinden seçebilirsiniz.') : r.error, r.ok ? 'ok' : 'err');
+      } }),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => { settingsUi.motorDraft = null; setNote(''); } })),
+  );
+  return out;
 }
 
 function settingsLocal() {
@@ -2885,6 +2963,7 @@ function settingsBenefit() {
 $('#settingsBtn').onclick = async () => {
   settingsUi.note = null;
   settingsUi.usage = null;
+  settingsUi.motorlar = null; // motor listesi her açılışta sunucudan okunur
   benefitUi.status = null;
   settingsUi.gecis = null;
   [settingsUi.update] = await Promise.all([fetch('/api/update').then((r) => r.json()).catch(() => null), loadSettings(), loadEngines(true)]);

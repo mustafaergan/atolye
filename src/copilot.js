@@ -16,8 +16,9 @@ import { copilotEnv } from './proxy.js';
 import { validWork } from './workmode.js';
 import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
+import { spawnMotor } from './motorlar.js';
 
-const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 1;
 const isWin = process.platform === 'win32';
 export const COPILOT_MODEL_LABEL = 'GitHub Copilot';
 
@@ -108,7 +109,7 @@ export function detectCopilot({ force = false } = {}) {
 }
 
 // ---------- JSON-RPC bağlantısı ----------
-class AcpConnection {
+export class AcpConnection {
   constructor(child, { onRequest, onNotification, onExit }) {
     this.child = child;
     this.nextId = 1;
@@ -129,7 +130,7 @@ class AcpConnection {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (d) => { if (process.env.ATOLYE_DEBUG) process.stderr.write(`[copilot] ${d}`); });
     child.on('exit', (code) => {
-      for (const w of this.waiting.values()) w.reject(new Error(`Copilot CLI kapandı (kod ${code})`));
+      for (const w of this.waiting.values()) w.reject(new Error(`ACP ajanı kapandı (kod ${code})`));
       this.waiting.clear();
       onExit?.(code);
     });
@@ -238,9 +239,13 @@ export function describeSession(res) {
 
 // ---------- Oturum ----------
 export class CopilotSession {
-  constructor({ cwd, resume, permissionMode, model, effort, context, emit, lang = 'tr', skipReplay = false, work = 'agent', extraDirs = [] }) {
+  constructor({ cwd, resume, permissionMode, model, effort, context, emit, lang = 'tr', skipReplay = false, work = 'agent', extraDirs = [], acp = null }) {
+    // acp: kullanıcının Ayarlar > Motorlar'da eklediği ACP ajanı ({ id, ad, komut, ortam }; bkz. motorlar.js). Yoksa Copilot CLI.
+    this.acp = acp && acp.komut ? acp : null;
+    this.agentName = this.acp ? this.acp.ad : 'Copilot';
+    this.tag = this.acp ? `[motor:${this.acp.ad}]` : '[copilot]';
     this.extraDirs = Array.isArray(extraDirs) ? extraDirs.filter((d) => typeof d === 'string' && d) : []; // ek çalışma klasörleri (--add-dir)
-    this.engine = 'copilot';
+    this.engine = this.acp ? 'acp' : 'copilot';
     this.work = validWork(work); // Agent / Ask / Plan (bkz. workmode.js)
     this.cwd = cwd;
     this.resume = resume;
@@ -287,7 +292,7 @@ export class CopilotSession {
   start() {
     this.ready = this.#boot().catch((err) => {
       if (!this.closed) {
-        this.emit({ type: 'error', message: friendlyError(err, this.lang), ...(needsLogin(err) ? { login: 'copilot' } : {}) });
+        this.emit({ type: 'error', message: this.acp ? acpError(err, this.lang, this.agentName) : friendlyError(err, this.lang), ...(!this.acp && needsLogin(err) ? { login: 'copilot' } : {}) });
         this.emit({ type: 'session_ended' });
       }
       this.closed = true;
@@ -297,7 +302,9 @@ export class CopilotSession {
   async #boot() {
     const t0 = Date.now();
     const args = ['--acp', '--stdio', ...(this.contextTier === 'long_context' ? ['--context', 'long_context'] : []), ...this.extraDirs.flatMap((d) => ['--add-dir', d])];
-    const child = spawnCopilot(args, { cwd: this.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: copilotEnv() });
+    const child = this.acp
+      ? spawnMotor(this.acp, { cwd: this.cwd })
+      : spawnCopilot(args, { cwd: this.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: copilotEnv() });
     const conn = new AcpConnection(child, {
       onRequest: (method, params) => this.#onRequest(method, params),
       onNotification: (method, params) => {
@@ -309,7 +316,7 @@ export class CopilotSession {
         if (this.closed || this.conn !== conn) return;
         this.#setBusy(false);
         this.#cancelPending();
-        this.emit({ type: 'error', message: msg(this.lang, 'Copilot CLI beklenmedik şekilde kapandı') });
+        this.emit({ type: 'error', message: this.acp ? msg(this.lang, '{name} beklenmedik şekilde kapandı', { name: this.agentName }) : msg(this.lang, 'Copilot CLI beklenmedik şekilde kapandı') });
         this.emit({ type: 'session_ended' });
         this.closed = true;
       },
@@ -319,7 +326,7 @@ export class CopilotSession {
       protocolVersion: PROTOCOL_VERSION,
       // _meta: Copilot'un oturum harcaması (AI kredisi) olaylarına abonelik; tanımayan sürümler yok sayar
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { 'github.com/copilot': { events: ['session.usage_checkpoint'] } } },
-      clientInfo: { name: 'atolye', version: '1' },
+      clientInfo: { name: 'atolye', version: '2' },
     });
     this.promptCaps = init?.agentCapabilities?.promptCapabilities || {};
     const tInit = Date.now();
@@ -338,7 +345,7 @@ export class CopilotSession {
       } catch (err) {
         // Hiç mesaj yazılmamış (ya da Copilot'un sildiği) oturum yüklenemez: hata göstermek yerine yenisi açılır
         if (err?.code !== -32002 && !/not found|no such session|unknown session|does not exist/i.test(String(err?.message || err))) throw err;
-        console.warn(`[copilot] oturum bulunamadı, yenisi açılıyor (${String(err.message).slice(0, 80)})`);
+        console.warn(`${this.tag} oturum bulunamadı, yenisi açılıyor (${String(err.message).slice(0, 80)})`);
       } finally {
         this.#flushUser();
         this.#closeBlock();
@@ -355,12 +362,12 @@ export class CopilotSession {
     }
     this.booted = true;
     // Teşhis satırı (atolye.log): açılış süreleri ve Copilot'un bildirdiği alanlar. Gizli bilgi içermez.
-    console.log(`[copilot] ${init?.agentInfo?.version || '?'} başlatma ${((tInit - t0) / 1000).toFixed(1)} sn, oturum ${((Date.now() - tInit) / 1000).toFixed(1)} sn; ${describeSession(opened)}; model sayısı ${this.models.length}`);
+    console.log(`${this.tag} ${init?.agentInfo?.version || '?'} başlatma ${((tInit - t0) / 1000).toFixed(1)} sn, oturum ${((Date.now() - tInit) / 1000).toFixed(1)} sn; ${describeSession(opened)}; model sayısı ${this.models.length}`);
     // Arayüzde Copilot için daha önce seçilen model bu oturuma da uygulanır. Yeni oturumda seçim yoksa Copilot'un
     // listesindeki en güncel GPT modeli seçilir (ATOLYE_COPILOT_MODEL ile başka bir model ya da "copilot" verilebilir).
-    const want = this.wantModel || (loaded ? null : defaultModel(this.models));
+    const want = this.wantModel || (loaded || this.acp ? null : defaultModel(this.models));
     if (want && want !== this.model && this.models.some((m) => m.value === want)) {
-      await this.setModel(want).catch((err) => console.warn(`[copilot] model seçilemedi (${want}): ${String(err?.message || err).slice(0, 120)}`));
+      await this.setModel(want).catch((err) => console.warn(`${this.tag} model seçilemedi (${want}): ${String(err?.message || err).slice(0, 120)}`));
       if (!this.wantModel && this.model === want) console.log(`[copilot] varsayılan model: ${want}`);
     }
     if (this.wantEffort && this.wantEffort !== this.effort.current) await this.setEffort(this.wantEffort).catch(() => {});
@@ -385,7 +392,7 @@ export class CopilotSession {
       return await fn();
     } catch (err) {
       if (this.closed || !/timed out|timeout|ETIMEDOUT|ECONNRESET|fetch failed/i.test(String(err?.message || err))) throw err;
-      console.warn(`[copilot] ${String(err.message).slice(0, 120)} — yeniden deneniyor`);
+      console.warn(`${this.tag} ${String(err.message).slice(0, 120)} — yeniden deneniyor`);
       return fn();
     }
   }
@@ -432,7 +439,7 @@ export class CopilotSession {
         if (u.cost && typeof u.cost.amount === 'number') this.credits = { amount: u.cost.amount, unit: String(u.cost.currency || '') };
         if (!this.usageLogged) {
           this.usageLogged = true; // teşhis: Copilot kullanım bilgisinde hangi alanları gönderiyor
-          console.log(`[copilot] kullanım alanları: ${Object.keys(u).filter((k) => k !== 'sessionUpdate').join(', ')}${u.cost ? ` (cost: ${Object.keys(u.cost).join(', ')})` : ''}`);
+          console.log(`${this.tag} kullanım alanları: ${Object.keys(u).filter((k) => k !== 'sessionUpdate').join(', ')}${u.cost ? ` (cost: ${Object.keys(u.cost).join(', ')})` : ''}`);
         }
         break;
       case 'session_info_update':
@@ -500,6 +507,7 @@ export class CopilotSession {
   /** Arayüzdeki bağlam seçicisi: Copilot'un kendi seçenekleri ya da (yoksa) varsayılan / uzun bağlam */
   #contextCaps() {
     if (this.contextOpt.id) return { current: this.contextOpt.current, options: this.contextOpt.options, restart: false };
+    if (this.acp) return null; // eklenen motorda yeniden başlatmalı bağlam seçeneği yok (--context Copilot'a özgü)
     return { current: this.contextTier, options: [{ value: 'default' }, { value: 'long_context' }], restart: true };
   }
 
@@ -690,7 +698,7 @@ export class CopilotSession {
         try {
           this.promptStart = Date.now();
           stopReason = (await this.conn.request('session/prompt', { sessionId: this.sessionId, prompt }))?.stopReason || 'end_turn';
-          console.log(`[copilot] tur ${((Date.now() - this.promptStart) / 1000).toFixed(1)} sn (ilk yanıt ${this.firstChunk ? ((this.firstChunk - this.promptStart) / 1000).toFixed(1) : '?'} sn)`);
+          console.log(`${this.tag} tur ${((Date.now() - this.promptStart) / 1000).toFixed(1)} sn (ilk yanıt ${this.firstChunk ? ((this.firstChunk - this.promptStart) / 1000).toFixed(1) : '?'} sn)`);
           this.firstChunk = null;
         } catch (err) {
           error = err;
@@ -705,7 +713,7 @@ export class CopilotSession {
           duration_ms: Date.now() - started,
           num_turns: 1,
           terminal_reason: stopReason === 'cancelled' ? 'interrupted' : undefined,
-          result: error ? friendlyError(error, this.lang) : ok ? '' : msg(this.lang, 'Copilot durdu: {reason}', { reason: stopReason }),
+          result: error ? (this.acp ? acpError(error, this.lang, this.agentName) : friendlyError(error, this.lang)) : ok ? '' : msg(this.lang, '{name} durdu: {reason}', { name: this.agentName, reason: stopReason }),
           copilot_credits: this.credits || undefined,
         } });
       }
@@ -894,6 +902,14 @@ export function cancelLogin() {
 function killTree(child) {
   if (isWin && child.pid) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
   else child.kill('SIGTERM');
+}
+
+/** Eklenen motorun hatası: kimlik doğrulaması isteniyorsa ne yapılacağı söylenir, yoksa ajanın kendi iletisi */
+function acpError(err, lang, name) {
+  const text = String(err?.message || err || '');
+  if (err?.code === -32000 || /auth|login|unauthor|credential|api key/i.test(text)) return msg(lang, '{name} kimlik doğrulaması istiyor: {detail}. Programın kendi girişini terminalde yapın ya da Ayarlar > Motorlar\'da anahtarını ortam değişkeni olarak ekleyin.', { name, detail: text.slice(0, 200) });
+  if (err?.code === 'ENOENT' || /not recognized|bulunamad|ENOENT|cannot find/i.test(text)) return msg(lang, '{name} başlatılamadı: komut bulunamadı. Ayarlar > Motorlar\'daki komutu ve programın kurulu olduğunu kontrol edin.', { name });
+  return msg(lang, '{name}: {detail}', { name, detail: text.slice(0, 300) });
 }
 
 function friendlyError(err, lang) {

@@ -11,6 +11,7 @@ import { getSessionMessages } from './motor/index.js';
 import { AgentSession } from './session.js';
 import * as transcript from './transcript.js';
 import { CopilotSession } from './copilot.js';
+import { motorConfig } from './motorlar.js';
 import { msg } from './messages.js';
 import { localConfig, skillPrompt } from './settings.js';
 import { aiTitle, shortTitle } from './title.js';
@@ -39,14 +40,14 @@ export class SessionManager {
   }
 
   /** Var olan canlı oturumu döndürür ya da yenisini (gerekirse devam ettirerek) başlatır. */
-  async open({ liveId, sessionId, cwd, mode, model, effort, context, role, general = false, lang = 'tr', engine = 'claude', work = 'agent', localId, extraDirs = [] }) {
+  async open({ liveId, sessionId, cwd, mode, model, effort, context, role, general = false, lang = 'tr', engine = 'claude', work = 'agent', localId, motorId, extraDirs = [] }) {
     const existing = this.find({ liveId, sessionId });
     if (existing) return existing;
 
     // Devam ettirilen oturumda diskte zaten olan mesaj sayısı; bu süreçte
     // eklenenler tampondan gönderileceği için geçmiş bu sayıyla sınırlanır.
     // (Copilot eski konuşmayı oturum yüklenirken kendisi yeniden gönderir; disk geçmişi yok)
-    const historyCount = sessionId && engine !== 'copilot'
+    const historyCount = sessionId && engine !== 'copilot' && engine !== 'acp'
       ? (await Promise.race([
           getSessionMessages(sessionId, { dir: cwd }).catch(() => []),
           new Promise((r) => setTimeout(() => r([]), 15_000)), // çok büyük ya da kilitli geçmiş açılışı bekletmesin
@@ -58,12 +59,13 @@ export class SessionManager {
 
     // Copilot konuşmasının yerel kopyası: Copilot o an yüklenemese bile geçmiş hemen görünür.
     // Kopya varsa Copilot'un yükleme sırasında yeniden gönderdiği eski mesajlar yok sayılır (çift görünmesin).
-    const saved = sessionId && engine === 'copilot' ? transcript.read(sessionId) : [];
+    const saved = sessionId && (engine === 'copilot' || engine === 'acp') ? transcript.read(sessionId) : [];
 
     const entry = {
       liveId: randomUUID(),
-      engine: ['copilot', 'yerel'].includes(engine) ? engine : 'claude',
+      engine: ['copilot', 'yerel', 'acp'].includes(engine) ? engine : 'claude',
       local: engine === 'yerel' ? localConfig(localId) : null, // seçilen yerel model (bkz. settings.js)
+      motor: engine === 'acp' ? motorConfig(motorId) : null, // kullanıcının eklediği ACP motoru (bkz. motorlar.js)
       cwd,
       historyCount,
       buffer: saved.slice(),
@@ -76,7 +78,8 @@ export class SessionManager {
       idleTimer: null,
       agent: null,
     };
-    const Engine = entry.engine === 'copilot' ? CopilotSession : AgentSession;
+    if (entry.engine === 'acp' && !entry.motor) throw new Error('Bu motor artık tanımlı değil (Ayarlar > Motorlar).');
+    const Engine = entry.engine === 'copilot' || entry.engine === 'acp' ? CopilotSession : AgentSession;
     entry.agent = new Engine({
       cwd,
       resume: sessionId || undefined,
@@ -92,6 +95,7 @@ export class SessionManager {
       emit: (ev) => this.#onEvent(entry, ev),
       skipReplay: saved.length > 0,
       local: entry.local,
+      acp: entry.motor,
     });
     this.entries.set(entry.liveId, entry);
     entry.agent.start();
@@ -110,7 +114,7 @@ export class SessionManager {
       type: 'opened',
       liveId: entry.liveId,
       engine: entry.engine,
-      local: entry.local?.id || null,
+      local: entry.local?.id || entry.motor?.id || null,
       sessionId: entry.agent.sessionId,
       cwd: entry.cwd,
       title: entry.title,
@@ -207,7 +211,7 @@ export class SessionManager {
     if (ev.type === 'session_title' && (entry.job || this.store?.jobs?.().some((j) => j.sessionId && j.sessionId === entry.agent.sessionId))) return;
     if (ev.type === 'error') console.warn(`[oturum] ${entry.engine}: ${ev.message}`);
     if (entry.engine === 'yerel' && entry.sent && entry.agent.sessionId) this.store?.recordLocalSession(entry.agent.sessionId, entry.local?.id);
-    if (entry.engine === 'copilot') {
+    if (entry.engine === 'copilot' || entry.engine === 'acp') {
       this.#recordCopilot(entry, ev);
       if (transcript.shouldKeep(ev)) entry.unsaved.push(ev);
       if (entry.agent.sessionId && entry.unsaved.length) transcript.append(entry.agent.sessionId, entry.unsaved.splice(0));
@@ -250,18 +254,18 @@ export class SessionManager {
   setTitle(entry, title) {
     if (!title || !entry.agent.sessionId) return;
     entry.title = title;
-    if (entry.engine === 'copilot') this.store?.setCopilotTitle(entry.agent.sessionId, title);
+    if (entry.engine === 'copilot' || entry.engine === 'acp') this.store?.setCopilotTitle(entry.agent.sessionId, title);
     else this.onTitle?.(entry, title);
     this.#broadcast();
   }
 
   async #requestTitle(entry) {
-    if (entry.engine === 'yerel') return; // yerel modelde ek istek yapılmaz; başlık ilk mesajdan gelir
+    if (entry.engine === 'yerel' || entry.engine === 'acp') return; // yerel modelde ve eklenen motorda ek istek yapılmaz; başlık ilk mesajdan gelir
     const title = await aiTitle({ engine: entry.engine, cwd: entry.cwd, model: entry.agent.model || undefined, question: entry.firstPrompt, answer: entry.firstAnswer, lang: entry.lang });
     if (!title) return;
     entry.title = title;
     console.log(`[oturum] başlık: ${title}`);
-    if (entry.engine === 'copilot') this.store?.setCopilotTitle(entry.agent.sessionId, title);
+    if (entry.engine === 'copilot' || entry.engine === 'acp') this.store?.setCopilotTitle(entry.agent.sessionId, title);
     else this.onTitle?.(entry, title);
     this.#broadcast();
   }
@@ -273,7 +277,7 @@ export class SessionManager {
     const isInit = ev.type === 'sdk' && ev.msg.type === 'system' && ev.msg.subtype === 'init';
     const isResult = ev.type === 'sdk' && ev.msg.type === 'result';
     if (isInit && !entry.sent) return; // boş oturumlar listeye girmesin
-    if (isInit || isResult || ev.type === 'user_prompt') this.store.recordCopilotSession({ id, cwd: entry.cwd, title: entry.title });
+    if (isInit || isResult || ev.type === 'user_prompt') this.store.recordCopilotSession({ id, cwd: entry.cwd, title: entry.title, motor: entry.motor?.id });
     if (ev.type === 'session_title') this.store.setCopilotTitle(id, ev.title);
   }
 

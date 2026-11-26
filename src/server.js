@@ -49,6 +49,7 @@ import { validWork } from './workmode.js';
 import { copilotQuota } from './copilot-quota.js';
 import { checkBrowser, installedMcp, installPlaywrightMcp, playwrightLibrary } from './browser-check.js';
 import { msg, normalizeLang } from './messages.js';
+import * as motorlar from './motorlar.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODES = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
@@ -295,6 +296,15 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'bad-file': msg(lang, 'Bu dosya bir Atölye yerel model dosyası değil ya da bozuk'),
     'need-pass': msg(lang, 'Dosyadaki API anahtarları şifreli; şifreleme anahtarını yazın'),
     'bad-pass': msg(lang, 'Şifreleme anahtarı yanlış; dosyadaki API anahtarları çözülemedi'),
+    'no-command': msg(lang, 'Motoru başlatan komutu yazın (ör. gemini --experimental-acp)'),
+    'bad-command': msg(lang, 'Komuttaki tırnaklar kapanmamış'),
+    'bad-env': msg(lang, 'Ortam değişkeni satırı geçersiz: {detail}. Her satır AD=değer biçiminde olmalı; ATOLYE_ ile başlayan adlar kullanılamaz.', { detail: err.detail || '' }),
+    'motor-not-found': msg(lang, 'Bu motor bulunamadı; silinmiş olabilir'),
+    'too-many-motors': msg(lang, 'En fazla {n} motor eklenebilir', { n: motorlar.MAX_MOTOR }),
+    'motor-no-command': msg(lang, 'Komut bulunamadı: {detail}. Programın kurulu olduğunu ve PATH\'te bulunduğunu kontrol edin; değilse tam yolunu yazın.', { detail: err.detail || '' }),
+    'motor-start': msg(lang, 'Motor başlatılamadı: {detail}', { detail: err.detail || '' }),
+    'motor-timeout': msg(lang, 'Motor bir dakika içinde yanıt vermedi. {detail}', { detail: err.detail || '' }),
+    'motor-no-acp': msg(lang, 'Program başladı ama ACP konuşmadı ({detail}). Komutun ajanı ACP kipinde başlattığından emin olun (ör. --acp, --experimental-acp).', { detail: err.detail || '' }),
   })[err.code] || err.message;
   const guard = (fn) => wrap(async (req, res) => {
     try { res.json(await fn(req, res)); } catch (err) { res.json({ ok: false, error: settingsError(req.query.lang, err) }); }
@@ -316,6 +326,19 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   app.post('/api/settings/claude', guard(async (req) => { const st = settings.saveClaude(req.body || {}); console.log('[ayarlar] Claude bağlantısı kaydedildi'); return { ok: true, status: st }; }));
   app.delete('/api/settings/claude', guard(async () => { console.log('[ayarlar] Claude bağlantısı kaldırıldı'); return { ok: true, status: settings.removeClaude() }; }));
+  // Kullanıcının eklediği ACP motorları (bkz. motorlar.js)
+  app.get('/api/settings/motorlar', guard(async () => ({ ok: true, status: motorlar.status() })));
+  app.post('/api/settings/motorlar', guard(async (req) => { const st = motorlar.save(req.body || {}); console.log(`[ayarlar] motor kaydedildi (${st.motorlar.length} motor)`); return { ok: true, status: st }; }));
+  app.delete('/api/settings/motorlar/:id', guard(async (req) => { console.log('[ayarlar] motor kaldırıldı'); return { ok: true, status: motorlar.remove(req.params.id) }; }));
+  app.post('/api/settings/motorlar/test', guard(async (req) => {
+    // Düzenlenen motorda ortam alanı boş bırakıldıysa kayıtlı değişkenlerle denenir
+    const saved = req.body?.id ? motorlar.motorConfig(String(req.body.id)) : null;
+    const text = String(req.body?.ortam ?? '').trim();
+    const ortam = text === '-' ? {} : text ? motorlar.parseEnv(text) : saved?.ortam || {};
+    const r = await motorlar.test({ komut: String(req.body?.komut || ''), ortam }, { cwd: defaultCwd });
+    console.log(`[ayarlar] motor denendi: ${r.name || '?'} ${r.version || ''}`);
+    return r;
+  }));
   app.post('/api/settings/copilot', guard(async (req) => ({ ok: true, status: settings.saveCopilot(req.body || {}) })));
   app.post('/api/settings/local', guard(async (req) => { const st = settings.saveLocal(req.body || {}); console.log(`[ayarlar] yerel LLM kaydedildi (${st.models.length} model)`); return { ok: true, status: st }; }));
   app.delete('/api/settings/local/:id', guard(async (req) => { console.log('[ayarlar] yerel LLM kaldırıldı'); return { ok: true, status: settings.removeLocal(req.params.id) }; }));
@@ -347,7 +370,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       const list = await listSessions({ dir, limit: 300 }).catch(() => []);
       for (const s of list) out.push({ id: s.sessionId, engine: 'yerel', cwd: s.cwd || dir, lastModified: s.lastModified, size: s.fileSize || 0, title: s.customTitle || shortTitle(s.summary) || shortTitle(s.firstPrompt) || msg(lang, 'Adsız oturum') });
     }
-    for (const s of store.get().copilotSessions) out.push({ id: s.id, engine: 'copilot', cwd: s.cwd, lastModified: s.lastModified, size: transcript.size(s.id), title: s.title || msg(lang, 'Adsız oturum') });
+    for (const s of store.get().copilotSessions) out.push({ id: s.id, engine: s.motor ? 'acp' : 'copilot', local: s.motor || null, cwd: s.cwd, lastModified: s.lastModified, size: transcript.size(s.id), title: s.title || msg(lang, 'Adsız oturum') });
     const seen = new Set();
     return out.filter((s) => !seen.has(`${s.engine}:${s.id}`) && seen.add(`${s.engine}:${s.id}`)).sort((a, b) => b.lastModified - a.lastModified);
   }
@@ -370,7 +393,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     let deleted = 0;
     for (const s of old) {
       try {
-        if (s.engine === 'copilot') { store.deleteCopilotSession(s.id); transcript.remove(s.id); } else { await deleteSession(s.id, { dir: s.cwd }); store.deleteLocalSession(s.id); }
+        if (s.engine === 'copilot' || s.engine === 'acp') { store.deleteCopilotSession(s.id); transcript.remove(s.id); } else { await deleteSession(s.id, { dir: s.cwd }); store.deleteLocalSession(s.id); }
         deleted++;
       } catch { /* silinemeyen oturum atlanır */ }
     }
@@ -733,7 +756,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   app.get('/api/engines', wrap(async (req, res) => {
     const local = settings.localStatus();
-    res.json({ claude: { available: false, via: null }, copilot: await detectCopilot({ force: req.query.refresh === '1' }), yerel: { available: local.configured, models: local.models.map(({ id, name, model }) => ({ id, name, model })) } });
+    const acp = motorlar.status().motorlar;
+    res.json({ claude: { available: false, via: null }, copilot: await detectCopilot({ force: req.query.refresh === '1' }), yerel: { available: local.configured, models: local.models.map(({ id, name, model }) => ({ id, name, model })) }, acp: { available: acp.length > 0, motors: acp.map(({ id, ad, komut }) => ({ id, name: ad, command: komut })) } });
   }));
 
   app.get('/api/sessions', wrap(async (req, res) => {
@@ -750,7 +774,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     }));
     const copilot = store.copilotSessionsFor(dir).map((s) => ({
       id: s.id,
-      engine: 'copilot',
+      engine: s.motor ? 'acp' : 'copilot',
+      local: s.motor || null,
       title: s.title || msg(req.query.lang, 'Adsız oturum'),
       lastModified: s.lastModified,
       cwd: s.cwd,
@@ -766,7 +791,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.post('/api/sessions/:id/rename', wrap(async (req, res) => {
     const dir = req.body?.dir ? String(req.body.dir) : undefined;
     const title = String(req.body?.title || '').slice(0, 200);
-    if (req.body?.engine === 'copilot') store.renameCopilotSession(req.params.id, title);
+    if (req.body?.engine === 'copilot' || req.body?.engine === 'acp') store.renameCopilotSession(req.params.id, title);
     else await renameSession(req.params.id, title, { dir });
     res.json({ ok: true });
   }));
@@ -775,7 +800,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const dir = req.query.dir ? String(req.query.dir) : undefined;
     manager.closeBySessionId(req.params.id);
     // Copilot oturumu: listeden kaldırılır (Copilot'un kendi kayıtlarına dokunulmaz)
-    if (req.query.engine === 'copilot') { store.deleteCopilotSession(req.params.id); transcript.remove(req.params.id); }
+    if (req.query.engine === 'copilot' || req.query.engine === 'acp') { store.deleteCopilotSession(req.params.id); transcript.remove(req.params.id); }
     else { await deleteSession(req.params.id, { dir }); store.deleteLocalSession(req.params.id); }
     res.json({ ok: true });
   }));
@@ -788,7 +813,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const lang = req.query.lang;
     const { sessionId, engine, cwd } = req.body || {};
     const dir = cwd ? String(cwd) : defaultCwd;
-    const messages = !sessionId ? [] : engine === 'copilot' ? fromCopilotEvents(transcript.read(String(sessionId))) : await getSessionMessages(String(sessionId), { dir });
+    const messages = !sessionId ? [] : engine === 'copilot' || engine === 'acp' ? fromCopilotEvents(transcript.read(String(sessionId))) : await getSessionMessages(String(sessionId), { dir });
     const text = transcriptText(messages, { head: 3000, tail: 16000 });
     res.json(text ? { ok: true, text } : { ok: false, error: msg(lang, 'Konuşma kaydı okunamadı ya da boş.') });
   }));
@@ -801,7 +826,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const dir = cwd ? String(cwd) : defaultCwd;
     try {
       const r = await localSummary({
-        read: async () => (engine === 'copilot' ? fromCopilotEvents(transcript.read(String(sessionId))) : getSessionMessages(String(sessionId), { dir })),
+        read: async () => (engine === 'copilot' || engine === 'acp' ? fromCopilotEvents(transcript.read(String(sessionId))) : getSessionMessages(String(sessionId), { dir })),
         ask: (text) => oneShot({ engine: 'claude', cwd: dir, local, text, timeoutMs: 180_000 }),
       });
       console.log(`[aktarım] özet yerel modele yazdırıldı (${local.name || local.model}): ${r.ok ? `${r.summary.length} karakter` : r.code}`);
@@ -825,7 +850,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const r = benefit.start({
       days: Number(days) || 0, lang, model, generalDir: GENERAL_DIR,
       list: () => allSessions(lang),
-      read: (s) => (s.engine === 'copilot' ? fromCopilotEvents(transcript.read(s.id)) : getSessionMessages(s.id, { dir: s.cwd })),
+      read: (s) => (s.engine === 'copilot' || s.engine === 'acp' ? fromCopilotEvents(transcript.read(s.id)) : getSessionMessages(s.id, { dir: s.cwd })),
       ask: (text) => oneShot({ engine: 'claude', cwd: GENERAL_DIR, local, text, timeoutMs: 600_000 }),
     });
     if (!r.ok) return res.json({ ok: false, error: msg(lang, 'Bir fayda analizi zaten sürüyor.') });
@@ -925,7 +950,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       const cwd = path.resolve(String(m.cwd || defaultCwd));
       const stat = await fs.stat(cwd).catch(() => null);
       if (!stat?.isDirectory()) throw new Error(msg(lang, 'Klasör bulunamadı: {dir}', { dir: cwd }));
-      const engine = ['copilot', 'yerel'].includes(m.engine) ? m.engine : 'claude';
+      const engine = ['copilot', 'yerel', 'acp'].includes(m.engine) ? m.engine : 'claude';
+      if (engine === 'acp' && !motorlar.motorConfig(String(m.local || ''))) throw new Error(msg(lang, 'Bu motor artık tanımlı değil. Ayarlar > Motorlar bölümünden ekleyin ya da başka bir motor seçin.'));
       if (engine === 'yerel' && !settings.localConfig()) throw new Error(msg(lang, 'Yerel LLM ayarlı değil. Ayarlar > Yerel LLM bölümünden sunucu adresini ve modeli girin.'));
       if (engine === 'copilot') {
         const cp = await detectCopilot();
@@ -934,6 +960,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       const next = await manager.open({
         engine,
         localId: typeof m.local === 'string' ? m.local : undefined,
+        motorId: engine === 'acp' ? String(m.local) : undefined,
         liveId: m.new ? null : m.liveId,
         sessionId: m.new ? null : m.sessionId,
         cwd,

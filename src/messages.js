@@ -99,6 +99,21 @@ export const EN = {
     'This folder already exists: {dir}. The repository may have been downloaded before; you can open it with "Add folder" on the left.',
   'Cevap JSON olarak okunamadı': 'The response could not be parsed as JSON',
   'Beklenmeyen cevap biçimi ({ items: [...] } bekleniyordu)': 'Unexpected response format (expected { items: [...] })',
+  "{name} beklenmedik şekilde kapandı": "{name} closed unexpectedly",
+  "{name} durdu: {reason}": "{name} stopped: {reason}",
+  "{name} kimlik doğrulaması istiyor: {detail}. Programın kendi girişini terminalde yapın ya da Ayarlar > Motorlar'da anahtarını ortam değişkeni olarak ekleyin.": "{name} requires authentication: {detail}. Sign in with the program itself in a terminal, or add its key as an environment variable under Settings > Engines.",
+  "{name} başlatılamadı: komut bulunamadı. Ayarlar > Motorlar'daki komutu ve programın kurulu olduğunu kontrol edin.": "{name} could not be started: command not found. Check the command under Settings > Engines and that the program is installed.",
+  "{name}: {detail}": "{name}: {detail}",
+  "Bu motor artık tanımlı değil. Ayarlar > Motorlar bölümünden ekleyin ya da başka bir motor seçin.": "This engine is no longer defined. Add it under Settings > Engines or choose another engine.",
+  "Motoru başlatan komutu yazın (ör. gemini --experimental-acp)": "Enter the command that starts the engine (e.g. gemini --experimental-acp)",
+  "Komuttaki tırnaklar kapanmamış": "The quotes in the command are not closed",
+  "Ortam değişkeni satırı geçersiz: {detail}. Her satır AD=değer biçiminde olmalı; ATOLYE_ ile başlayan adlar kullanılamaz.": "Invalid environment variable line: {detail}. Each line must be NAME=value; names starting with ATOLYE_ are not allowed.",
+  "Bu motor bulunamadı; silinmiş olabilir": "This engine was not found; it may have been removed",
+  "En fazla {n} motor eklenebilir": "You can add up to {n} engines",
+  "Motor başlatılamadı: {detail}": "The engine could not be started: {detail}",
+  "Motor bir dakika içinde yanıt vermedi. {detail}": "The engine did not respond within a minute. {detail}",
+  "Program başladı ama ACP konuşmadı ({detail}). Komutun ajanı ACP kipinde başlattığından emin olun (ör. --acp, --experimental-acp).": "The program started but did not speak ACP ({detail}). Make sure the command starts the agent in ACP mode (e.g. --acp, --experimental-acp).",
+  "Komut bulunamadı: {detail}. Programın kurulu olduğunu ve PATH'te bulunduğunu kontrol edin; değilse tam yolunu yazın.": "Command not found: {detail}. Check that the program is installed and on PATH; otherwise write its full path.",
 };
 
 export const normalizeLang = (lang) => (lang === 'en' ? 'en' : 'tr');
