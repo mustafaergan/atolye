@@ -1,7 +1,7 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 let captured;
-mock.module('@anthropic-ai/claude-agent-sdk', { namedExports: { query: ({ options }) => {
+mock.module(new URL('../src/motor/index.js', import.meta.url).href, { namedExports: { query: ({ options }) => {
   captured = options;
   return { async *[Symbol.asyncIterator]() { yield { type: 'system', subtype: 'init', session_id: 'S1', permissionMode: 'default' }; await new Promise(() => {}); },
     supportedModels: async () => [], supportedCommands: async () => [], close() {} };

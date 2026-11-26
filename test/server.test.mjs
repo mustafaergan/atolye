@@ -13,7 +13,7 @@ process.env.ATOLYE_AI_TITLE = '0'; // başlık isteği bu testlerin konusu deği
 
 const never = () => new Promise(() => {});
 let sessionCounter = 0;
-mock.module('@anthropic-ai/claude-agent-sdk', {
+mock.module(new URL('../src/motor/index.js', import.meta.url).href, {
   namedExports: {
     listSessions: async () => [],
     getSessionMessages: async () => [],

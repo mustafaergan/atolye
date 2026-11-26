@@ -8,7 +8,7 @@ const started = []; // her query() çağrısının seçenekleri
 let setModelError = null; // null: başarılı
 let setModelCalls = 0;
 const closed = [];
-mock.module('@anthropic-ai/claude-agent-sdk', {
+mock.module(new URL('../src/motor/index.js', import.meta.url).href, {
   namedExports: {
     query: ({ prompt, options }) => {
       const n = started.push(options);

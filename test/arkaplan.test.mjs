@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 // atar, turu bitirir; arka plandaki işlemler sürer. stopTask/interrupt çağrıları kaydedilir.
 const calls = [];
 let push;
-mock.module('@anthropic-ai/claude-agent-sdk', {
+mock.module(new URL('../src/motor/index.js', import.meta.url).href, {
   namedExports: {
     getSessionMessages: async () => [],
     query: ({ prompt }) => {

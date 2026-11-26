@@ -4,7 +4,7 @@
 import { EDIT_TOOLS, denyMessage, validWork } from './workmode.js';
 import { localEnv, skillCommands } from './settings.js';
 import { randomUUID } from 'node:crypto';
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { query } from './motor/index.js';
 import { msg } from './messages.js';
 
 // Arayüze iletilen SDK mesaj tipleri. Geri kalanlar (hook, telemetri vb.) gürültü.
@@ -224,7 +224,7 @@ export class AgentSession {
 
   /** Yalnızca Copilot'un klasöründe duran skill'ler: bu motor onları kendisi görmez, Atölye listeye ekler (bkz. manager.js send) */
   #extraSkills() {
-    try { return skillCommands(this.commands, this.cwd, 'claude'); } catch { return []; }
+    try { return skillCommands(this.commands, this.cwd, 'copilot'); } catch { return []; }
   }
 
   #emitCapabilities() {
@@ -321,7 +321,7 @@ export class AgentSession {
       this.emit({ type: 'model', model: previous || '' });
       const text = String(err?.message || err);
       const key = /network error|internet connection|timed? ?out|ECONN|fetch failed/i.test(text)
-        ? "Model değiştirilemedi: Claude Code '{model}' modelini doğrulamak için gateway'e ulaşamadı. Bağlantı anlık kesilmiş ya da bu model gateway'de tanımlı olmayabilir. Önceki modelle devam ediliyor. ({error})"
+        ? "Model değiştirilemedi: '{model}' modelini doğrulamak için model sunucusuna ulaşılamadı. Bağlantı anlık kesilmiş ya da bu model gateway'de tanımlı olmayabilir. Önceki modelle devam ediliyor. ({error})"
         : "Model değiştirilemedi: '{model}' bu bağlantıda kullanılamıyor. Önceki modelle devam ediliyor. ({error})";
       const shown = model || 'default';
       const detail = text.slice(0, 200);
@@ -424,11 +424,11 @@ export class AgentSession {
 
 function friendlyError(err, lang) {
   const text = String(err?.message || err);
-  if (/ENOENT|spawn/i.test(text)) return msg(lang, 'Claude Code çalıştırılamadı: {error}', { error: text });
+  if (/ENOENT|spawn/i.test(text)) return msg(lang, 'Yerel motor çalıştırılamadı: {error}', { error: text });
   if (/401|unauthori[sz]ed|authentication/i.test(text))
-    return msg(lang, 'Kimlik doğrulama hatası. ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY değerini kontrol edin. ({error})', { error: text });
+    return msg(lang, 'Kimlik doğrulama hatası. Ayarlar > Yerel LLM bölümündeki anahtarı kontrol edin. ({error})', { error: text });
   if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|certificate|self.signed/i.test(text))
-    return msg(lang, "Gateway'e bağlanılamadı. ANTHROPIC_BASE_URL, HTTPS_PROXY ve NODE_EXTRA_CA_CERTS ayarlarını kontrol edin. ({error})", { error: text });
+    return msg(lang, "Model sunucusuna bağlanılamadı. Ayarlar > Yerel LLM bölümündeki adresi, HTTPS_PROXY ve NODE_EXTRA_CA_CERTS ayarlarını kontrol edin. ({error})", { error: text });
   return text;
 }
 

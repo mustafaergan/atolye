@@ -15,12 +15,11 @@ import {
   getSessionMessages,
   deleteSession,
   renameSession,
-} from '@anthropic-ai/claude-agent-sdk';
+} from './motor/index.js';
 import { SessionManager } from './manager.js';
 import { StateStore } from './store.js';
 import { getSpend } from './spend.js';
 import { detectCopilot, startLogin, loginStatus, cancelLogin, startInstall, installStatus } from './copilot.js';
-import { claudeLogin } from './claude-auth.js';
 import { cleanJob, createScheduler, nextRun } from './jobs.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
@@ -96,7 +95,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       if (job.codeDir && !(await fs.stat(job.codeDir).catch(() => null))?.isDirectory()) return msg(lang, 'Klasör bulunamadı: {dir}', { dir: job.codeDir });
       if (job.engine === 'copilot' && !(await detectCopilot()).available) return 'GitHub Copilot CLI bulunamadı.';
       if (job.engine === 'yerel' && !settings.localConfig(job.local)) return 'Yerel model artık tanımlı değil (Ayarlar > Yerel LLM).';
-      if (job.engine === 'claude' && !(await claudeLogin()).loggedIn) return 'Claude Code\'a giriş yapılmamış.';
+      if (job.engine === 'claude') return 'Bu Atölye sürümünde Claude yok; işi yerel modele ya da Copilot\'a taşıyın.';
       return null;
     },
   });
@@ -183,7 +182,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
 
   app.get('/api/spend', wrap(async (req, res) => {
-    res.json(await getSpend({ force: req.query.refresh === '1', lang: normalizeLang(req.query.lang) }));
+    res.json({ enabled: false }); // Store sürümü: Claude gateway'i yok
   }));
 
   // "İlk repom": depo indirme yardımcısı (bkz. repo.js)
@@ -346,7 +345,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const out = [];
     for (const dir of dirs) {
       const list = await listSessions({ dir, limit: 300 }).catch(() => []);
-      for (const s of list) out.push({ id: s.sessionId, engine: store.isLocalSession(s.sessionId) ? 'yerel' : 'claude', cwd: s.cwd || dir, lastModified: s.lastModified, size: s.fileSize || 0, title: s.customTitle || shortTitle(s.summary) || shortTitle(s.firstPrompt) || msg(lang, 'Adsız oturum') });
+      for (const s of list) out.push({ id: s.sessionId, engine: 'yerel', cwd: s.cwd || dir, lastModified: s.lastModified, size: s.fileSize || 0, title: s.customTitle || shortTitle(s.summary) || shortTitle(s.firstPrompt) || msg(lang, 'Adsız oturum') });
     }
     for (const s of store.get().copilotSessions) out.push({ id: s.id, engine: 'copilot', cwd: s.cwd, lastModified: s.lastModified, size: transcript.size(s.id), title: s.title || msg(lang, 'Adsız oturum') });
     const seen = new Set();
@@ -734,9 +733,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   app.get('/api/engines', wrap(async (req, res) => {
     const local = settings.localStatus();
-    // Claude Code'a giriş yapılmamışsa seçicide gösterilmez (bkz. claude-auth.js)
-    const claude = await claudeLogin();
-    res.json({ claude: { available: claude.loggedIn, via: claude.via }, copilot: await detectCopilot({ force: req.query.refresh === '1' }), yerel: { available: local.configured, models: local.models.map(({ id, name, model }) => ({ id, name, model })) } });
+    res.json({ claude: { available: false, via: null }, copilot: await detectCopilot({ force: req.query.refresh === '1' }), yerel: { available: local.configured, models: local.models.map(({ id, name, model }) => ({ id, name, model })) } });
   }));
 
   app.get('/api/sessions', wrap(async (req, res) => {
@@ -744,7 +741,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const sessions = await listSessions({ dir, limit: 100 });
     const claude = sessions.map((s) => ({
       id: s.sessionId,
-      engine: store.isLocalSession(s.sessionId) ? 'yerel' : 'claude',
+      engine: 'yerel',
       local: store.localModelOf(s.sessionId),
       title: s.customTitle || shortTitle(s.summary) || shortTitle(s.firstPrompt) || msg(req.query.lang, 'Adsız oturum'),
       lastModified: s.lastModified,

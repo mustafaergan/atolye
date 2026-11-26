@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { storeDir } from './motor/kayit.js';
 
 const MAX_FILE = 20 * 1024 * 1024; // çok büyük oturum dosyaları atlanır
 
@@ -12,16 +13,12 @@ export const fold = (s) => String(s).replace(/[İIı]/g, 'i').toLowerCase();
 
 const projectsDir = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 
-/** Oturum kimliği → Claude Code oturum dosyası */
-export function claudeFiles(root = projectsDir()) {
+/** Oturum kimliği → yerel motorun oturum dosyası (bkz. motor/kayit.js) */
+export function claudeFiles(root = storeDir()) {
   const map = new Map();
-  let dirs = [];
-  try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { return map; }
-  for (const d of dirs) {
-    let files = [];
-    try { files = fs.readdirSync(path.join(root, d.name)); } catch { continue; }
-    for (const f of files) if (f.endsWith('.jsonl')) map.set(f.slice(0, -6), path.join(root, d.name, f));
-  }
+  let files = [];
+  try { files = fs.readdirSync(root); } catch { return map; }
+  for (const f of files) if (f.endsWith('.jsonl')) map.set(f.slice(0, -6), path.join(root, f));
   return map;
 }
 

@@ -255,7 +255,7 @@ test('Copilot oturumunda "/skill" mesajı: düz istek ve gizli yönerge olarak g
   go(copilot, '/help', 'agent');
   assert.equal(sent[3], '/help', 'Copilot\'un kendi komutu olduğu gibi gider');
   go(claude, '/ikinci canlı 90 için hazırla');
-  assert.equal(sent[4], '/ikinci canlı 90 için hazırla', 'Claude Code\'da skill zaten komuttur');
+  assert.match(sent[4], /^canlı 90 için hazırla\n\n<system-reminder>The user invoked the skill "ikinci"\. /, 'Store: yerel motor skill\'i Atölye\'nin yönergesiyle alır');
 
   // Atölye ile eklenmemiş, elle konmuş skill'ler de her oturum türünde çalışır
   const claudeDir = process.env.ATOLYE_SKILLS_DIR;
@@ -281,7 +281,7 @@ test('Copilot oturumunda "/skill" mesajı: düz istek ve gizli yönerge olarak g
     assert.match(sent[7], /^özetle\n\n<system-reminder>The user invoked the skill "elle-copilot"\. /);
     assert.ok(sent[7].includes(path.join(copilotDir, 'elle-copilot', 'SKILL.md')));
     go({ ...claude, cwd: proje }, '/proje-isi başla');
-    assert.equal(sent[8], '/proje-isi başla', 'proje skill\'ini Claude Code kendisi yükler');
+    assert.ok(sent[8].includes(path.join(proje, '.claude', 'skills', 'proje-isi', 'SKILL.md')), 'Store: proje skill\'i de yönergeyle verilir');
     // Ayarlar: Atölye ile eklenmemiş skill'ler ayrı listelenir
     const diger = s.otherSkills();
     assert.deepEqual(diger.find((x) => x.name === 'elle-claude'), { name: 'elle-claude', description: 'Claude klasörüne elle kondu', where: 'claude' });

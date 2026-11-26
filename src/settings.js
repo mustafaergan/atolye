@@ -282,6 +282,9 @@ export function localEnv(cfg, env = process.env) {
     ENABLE_TOOL_SEARCH: 'false',
     // Araç sunucusuna "bu oturum yerel modelle çalışıyor" işareti: Outlook araçları yalnızca bununla sunulur
     ATOLYE_YEREL_OTURUM: '1',
+    // Store sürümü: yerel motor bağlam penceresini sunucudan öğrensin (bkz. motor/baglam.js)
+    ATOLYE_YEREL_ADRES: cfg.url || '',
+    ATOLYE_YEREL_TUR: cfg.kind || 'anthropic',
     // Teams araçlarının Atölye sunucusuna ulaştığı iç kapı (bkz. teams.js): yalnızca yerel LLM oturumlarına verilir
     ATOLYE_TEAMS_URL: teamsGate.origin ? `${teamsGate.origin}/ic/teams` : '',
     ATOLYE_TEAMS_ANAHTAR: teamsGate.secret,
@@ -392,7 +395,7 @@ export async function testLocal({ url, model, key, kind } = {}) {
 // Eklenen skill iki yere kopyalanır: Claude Code'un kişisel skill klasörü (~/.claude/skills; yerel LLM oturumları da
 // bunu kullanır) ve Copilot CLI'ninki (~/.copilot/skills; Copilot, Claude'un klasörüne bakmaz). Yeni açılan
 // oturumlarda "/" komut listesinde görünür. Yalnızca Atölye'nin eklediği skill'ler kaldırılabilir.
-const skillsDir = () => process.env.ATOLYE_SKILLS_DIR || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'skills');
+const skillsDir = () => process.env.ATOLYE_SKILLS_DIR || path.join(stateDir(), 'skills');
 // Yalıtılmış denemelerde (ATOLYE_SKILLS_DIR verilmişse) gerçek ~/.copilot klasörüne dokunulmaz
 const copilotSkillsDir = () => process.env.ATOLYE_COPILOT_SKILLS_DIR
   || (process.env.ATOLYE_SKILLS_DIR ? `${process.env.ATOLYE_SKILLS_DIR}-copilot` : path.join(process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'), 'skills'));

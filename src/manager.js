@@ -7,7 +7,7 @@
 // oturumlar kısa bir süre sonra kapatılır; tamamlanmış geçmiş zaten Claude
 // Code'un kendi oturum dosyalarından okunur.
 import { randomUUID } from 'node:crypto';
-import { getSessionMessages } from '@anthropic-ai/claude-agent-sdk';
+import { getSessionMessages } from './motor/index.js';
 import { AgentSession } from './session.js';
 import * as transcript from './transcript.js';
 import { CopilotSession } from './copilot.js';
@@ -143,7 +143,7 @@ export class SessionManager {
     // yeri gizli yönergeyle bildirilir: Copilot'ta Claude klasöründeki skill, Claude Code ve yerel LLM oturumlarında
     // yalnızca Copilot klasöründeki skill. Motorun kendi tanıdığı skill olduğu gibi gider.
     let skill = null;
-    try { skill = skillPrompt(text, entry.agent.commands || [], entry.cwd || '', entry.engine === 'copilot' ? 'copilot' : 'claude'); } catch { /* skill okunamadı: mesaj olduğu gibi gider */ }
+    try { skill = skillPrompt(text, entry.agent.commands || [], entry.cwd || '', 'copilot'); } catch { /* skill okunamadı: mesaj olduğu gibi gider */ }
     const body = skill ? (skill.rest || msg(lang, '"{name}" skill\'ini kullan.', { name: skill.name })) : text;
     const rule = text.startsWith('/') && !skill ? '' : workInstruction(entry.agent.work);
     const carried = String(handoff || '').trim().slice(0, HANDOFF_MAX).replace(/<\/?system-reminder>/gi, '');

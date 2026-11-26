@@ -73,6 +73,7 @@ export function toOpenAI(body = {}, model) {
   if (Number.isFinite(body.top_p)) out.top_p = body.top_p;
   if (Array.isArray(body.stop_sequences) && body.stop_sequences.length) out.stop = body.stop_sequences.slice(0, 4);
   if (out.stream) out.stream_options = { include_usage: true };
+  if (['low', 'medium', 'high'].includes(body.reasoning_effort)) out.reasoning_effort = body.reasoning_effort;
   return out;
 }
 

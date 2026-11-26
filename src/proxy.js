@@ -58,7 +58,7 @@ export function status(env = process.env) {
     username: p?.username || '',
     hasPassword: Boolean(p?.password),
     noProxy: own ? (env.COPILOT_NO_PROXY || '') : (env.NO_PROXY || env.no_proxy || ''),
-    file: path.join(ROOT, '.env'),
+    file: process.env.ATOLYE_ENV_FILE || path.join(ROOT, '.env'),
   };
 }
 
@@ -83,7 +83,8 @@ export function copilotEnv(env = process.env) {
   return out;
 }
 
-export function persistEnvFile(values, file = path.join(ROOT, '.env')) {
+export function persistEnvFile(values, file = process.env.ATOLYE_ENV_FILE || path.join(ROOT, '.env')) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   let lines = [];
   try { lines = fs.readFileSync(file, 'utf8').split(/\r?\n/); } catch { /* dosya yok */ }
   lines = lines.filter((l) => !KEYS.some((k) => new RegExp(`^\\s*#?\\s*${k}\\s*=`).test(l)));

@@ -17,7 +17,7 @@ const MCP_SCRIPT = fileURLToPath(new URL('./mcp-server.js', import.meta.url));
 
 // ATOLYE_*: testlerde gerçek ayar dosyalarına dokunmamak için
 const claudeFile = () => process.env.ATOLYE_CLAUDE_JSON
-  || path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
+  || path.join(process.env.ATOLYE_STATE_FILE ? path.dirname(process.env.ATOLYE_STATE_FILE) : path.join(os.homedir(), '.atolye'), 'baglantilar.json');
 const copilotFile = () => process.env.ATOLYE_COPILOT_MCP
   || path.join(process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'), 'mcp-config.json');
 

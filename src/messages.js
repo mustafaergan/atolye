@@ -51,14 +51,11 @@ export const EN = {
   'En fazla {n} komut kaydedilebilir; önce birini silin': 'At most {n} commands can be saved; delete one first',
   'Bu klasör bulunamadı. Tam yolu yazın (ör. C:\\dev\\test-otomasyon) ya da önce depoyu indirin.': 'This folder was not found. Enter the full path (e.g. C:\\dev\\test-otomasyon) or download the repository first.',
   'Testleri çalıştıran komutu yazın (ör. mvn test)': 'Enter the command that runs the tests (e.g. mvn test)',
-  'Claude Code çalıştırılamadı: {error}': 'Could not start Claude Code: {error}',
-  'Kimlik doğrulama hatası. ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY değerini kontrol edin. ({error})':
-    'Authentication error. Check ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY. ({error})',
-  "Gateway'e bağlanılamadı. ANTHROPIC_BASE_URL, HTTPS_PROXY ve NODE_EXTRA_CA_CERTS ayarlarını kontrol edin. ({error})":
-    'Could not reach the gateway. Check ANTHROPIC_BASE_URL, HTTPS_PROXY and NODE_EXTRA_CA_CERTS. ({error})',
+  "Yerel motor çalıştırılamadı: {error}": "Could not start the local engine: {error}",
+  "Kimlik doğrulama hatası. Ayarlar > Yerel LLM bölümündeki anahtarı kontrol edin. ({error})": "Authentication error. Check the key in Settings > Local LLM. ({error})",
+  "Model sunucusuna bağlanılamadı. Ayarlar > Yerel LLM bölümündeki adresi, HTTPS_PROXY ve NODE_EXTRA_CA_CERTS ayarlarını kontrol edin. ({error})": "Could not reach the model server. Check the address in Settings > Local LLM, HTTPS_PROXY and NODE_EXTRA_CA_CERTS. ({error})",
   'İstek başarısız': 'Request failed',
-  "Model değiştirilemedi: Claude Code '{model}' modelini doğrulamak için gateway'e ulaşamadı. Bağlantı anlık kesilmiş ya da bu model gateway'de tanımlı olmayabilir. Önceki modelle devam ediliyor. ({error})":
-    "Could not change the model: Claude Code could not reach the gateway to validate '{model}'. The connection may have dropped for a moment, or this model may not be available on the gateway. Continuing with the previous model. ({error})",
+  "Model değiştirilemedi: '{model}' modelini doğrulamak için model sunucusuna ulaşılamadı. Bağlantı anlık kesilmiş ya da bu model gateway'de tanımlı olmayabilir. Önceki modelle devam ediliyor. ({error})": "Could not change the model: the model server could not be reached to validate '{model}'. The connection may have dropped for a moment, or this model may not be available on the gateway. Continuing with the previous model. ({error})",
   "Model değiştirilemedi: '{model}' bu bağlantıda kullanılamıyor. Önceki modelle devam ediliyor. ({error})":
     "Could not change the model: '{model}' cannot be used on this connection. Continuing with the previous model. ({error})",
   'GitHub Copilot CLI bulunamadı. Kurmak için: npm install -g @github/copilot ({error})':

@@ -241,9 +241,9 @@ function offerCopilotInstall(asked = false) {
     error ? null : el('div', { text: T('GitHub Copilot bu bilgisayarda kurulu değil. Atölye sizin için kurabilir (npm ile indirilir; birkaç dakika sürebilir). Kurulumdan sonra GitHub girişi de buradan yapılır.') }),
     el('div', { class: 'login-actions' },
       el('button', { class: 'btn primary', type: 'button', text: error ? T('Yeniden dene') : T("GitHub Copilot'u kur"), onclick: start }),
-      el('button', { class: 'btn ghost', type: 'button', text: claudeReady() ? T('Gerek yok, Claude Code kullanacağım') : T('Şimdilik gerek yok'), onclick: () => { store.set(INSTALL_DISMISS, '1'); card.remove(); } })));
+      el('button', { class: 'btn ghost', type: 'button', text: claudeReady() ? T('Gerek yok, yerel model kullanacağım') : T('Şimdilik gerek yok'), onclick: () => { store.set(INSTALL_DISMISS, '1'); card.remove(); } })));
   const render = (st) => {
-    if (st.status === 'running') return show(el('div', {}, el('span', { class: 'btn-spin' }), T('GitHub Copilot kuruluyor… Bu birkaç dakika sürebilir; bu sırada Claude Code ile çalışmaya devam edebilirsiniz.')));
+    if (st.status === 'running') return show(el('div', {}, el('span', { class: 'btn-spin' }), T('GitHub Copilot kuruluyor… Bu birkaç dakika sürebilir; bu sırada yerel modelle çalışmaya devam edebilirsiniz.')));
     clearInterval(installPoll);
     if (st.status === 'done') {
       show(el('div', { class: 'login-ok', text: T('GitHub Copilot kuruldu. Copilot oturumu açılıyor…') }));
@@ -412,7 +412,7 @@ const engineLabel = (e) => (e === 'copilot' ? 'Copilot' : e === 'yerel' ? T('Yer
 const engineKey = (engine, local) => (engine === 'yerel' ? `yerel:${local || ''}` : engine || 'claude');
 const localModels = () => state.engines.yerel?.models || [];
 // Claude Code'a giriş yapılmamışsa seçicide gösterilmez (açık oturum eski bir Claude oturumuysa yine görünür)
-const claudeReady = () => state.engines.claude?.available !== false;
+const claudeReady = () => false; // Store sürümü: Claude yok
 const activeEngineKey = () => {
   const e = state.sessionEngine || state.engine;
   return engineKey(e, e === 'yerel' ? state.sessionLocal || state.localId : null);
@@ -428,7 +428,6 @@ function aiName() {
 function engineOptions() {
   const cp = state.engines.copilot || {};
   return [
-    (claudeReady() || activeEngineKey() === 'claude') && { key: 'claude', engine: 'claude', name: 'Claude Code', label: 'Claude Code' },
     // Kurulu değilken de seçilebilir: seçilince kurulum önerilir (terminale dönmek gerekmez)
     { key: 'copilot', engine: 'copilot', name: 'GitHub Copilot', label: cp.available ? 'GitHub Copilot' : T('GitHub Copilot (kurulu değil: kur…)'), title: cp.available ? `Copilot CLI ${cp.version || ''}` : cp.error || '' },
     ...localModels().map((m) => ({ key: `yerel:${m.id}`, engine: 'yerel', local: m.id, name: T('Yerel: {name}', { name: m.name }), label: T('Yerel: {name}', { name: m.name }), title: m.model })),
@@ -473,7 +472,7 @@ async function loadEngines(refresh = false) {
   if (!locals.some((m) => m.id === state.localId)) state.localId = locals[0]?.id || null;
   if (!locals.length && state.engine === 'yerel') state.engine = 'claude';
   // Claude Code'a giriş yoksa yeni oturumlar yerel modelle açılır (o da yoksa Claude'da kalınır: girişi kendisi ister)
-  if (state.engine === 'claude' && !claudeReady() && locals.length) state.engine = 'yerel';
+  if (state.engine === 'claude') state.engine = locals.length ? 'yerel' : 'copilot';
   applyEngineUi();
 }
 
@@ -806,7 +805,7 @@ function renderAssistant(msg, fromHistory) {
   }
   if (msg.error && !fromHistory) state.turnFailed = true;
   if (msg.error === 'authentication_failed' && !fromHistory)
-    notice(T("Kimlik doğrulama başarısız. Şirket gateway token'ını (ANTHROPIC_AUTH_TOKEN) ~/.claude/settings.json ya da .env içinde kontrol edin."));
+    notice(T("Kimlik doğrulama başarısız. Ayarlar > Yerel LLM bölümündeki anahtarı kontrol edin."));
   scrollDown();
 }
 
@@ -1060,7 +1059,7 @@ function renderContext() {
   if (mb) {
     listSection(T('Mesajların dağılımı'), [
       [T('Araç sonuçları'), mb.toolResultTokens], [T('Araç çağrıları'), mb.toolCallTokens],
-      [T("Claude'un mesajları"), mb.assistantMessageTokens], [T('Sizin mesajlarınız'), mb.userMessageTokens],
+      [T("Yapay zekânın mesajları"), mb.assistantMessageTokens], [T('Sizin mesajlarınız'), mb.userMessageTokens],
       [T('Ekler'), mb.attachmentTokens],
     ].filter(([, t]) => t > 0).sort((a, b) => b[1] - a[1]));
     listSection(T('En çok yer tutan araçlar'), (mb.toolCallsByType || [])
@@ -1243,7 +1242,7 @@ function renderPermission(ev) {
           onclick: () => answer(id, { behavior: 'deny', message: T('Kullanıcı planı henüz onaylamadı; planlamaya devam et.') }) })));
   } else {
     const heading = title || T('{tool} için izin gerekiyor', { tool: TOOL_LABEL[toolName] || toolName });
-    const note = el('input', { type: 'text', placeholder: T("Reddederken Claude'a ne yapmasını istediğinizi yazın (isteğe bağlı)") });
+    const note = el('input', { type: 'text', placeholder: T("Reddederken yapay zekâya ne yapmasını istediğinizi yazın (isteğe bağlı)") });
     put(card, 
       el('h3', {}, icon(ICONS.shield), heading),
       decisionReason ? el('p', { class: 'why', text: decisionReason }) : null,
@@ -2386,7 +2385,7 @@ loadCommands();
 // ayarları, yerel LLM, skill klasörleri ve eski oturumların temizliği (bkz. src/settings.js).
 const settingsDlg = $('#settingsDialog');
 const settingsUi = { tab: 'app', data: null, busy: false, note: null };
-const SETTINGS_TABS = [['app', () => T('Uygulama')], ['claude', () => 'Claude Code'], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['benefit', () => T('Fayda Analizi')]];
+const SETTINGS_TABS = [['app', () => T('Uygulama')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['benefit', () => T('Fayda Analizi')]];
 const sField = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint && el('small', { text: hint }));
 const sInput = (value, attrs = {}) => { const i = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', ...attrs }); i.value = value || ''; return i; };
 const sNote = (text, kind = '') => el('div', { class: `links-result ${kind}`, text });
@@ -2680,7 +2679,7 @@ function settingsSkills() {
   const dir = sInput(settingsUi.skillDir || '', { placeholder: 'C:\\dev\\skillerim\\rapor-yaz' });
   dir.addEventListener('input', () => { settingsUi.skillDir = dir.value; });
   return [
-    el('p', { class: 'links-intro', text: T('Skill, yapay zekâya belirli bir işi nasıl yapacağını anlatan bir klasördür (içinde SKILL.md bulunur). Klasörün yolunu yazıp ekleyin; birden fazla skill içeren bir üst klasör de verebilirsiniz. Skill\'ler bütün oturum türlerinde (Claude Code, GitHub Copilot, yerel LLM) kullanılır ve yeni açılan oturumlarda "/" komut listesinde çıkar.') }),
+    el('p', { class: 'links-intro', text: T('Skill, yapay zekâya belirli bir işi nasıl yapacağını anlatan bir klasördür (içinde SKILL.md bulunur). Klasörün yolunu yazıp ekleyin; birden fazla skill içeren bir üst klasör de verebilirsiniz. Skill\'ler bütün oturum türlerinde (yerel LLM ve GitHub Copilot) kullanılır ve yeni açılan oturumlarda "/" komut listesinde çıkar.') }),
     skills.length ? el('div', { class: 'command-list' }, skills.map((s) => el('div', { class: 'command-row' },
       el('div', { class: 'c-main' },
         el('div', { class: 'c-name plain', text: `/${s.name}` }, !s.exists && el('span', { class: 'c-badge', text: T('dosyası yok') })),
@@ -2694,7 +2693,7 @@ function settingsSkills() {
     (settingsUi.data.otherSkills || []).length ? el('p', { class: 'links-intro', text: T('Bilgisayarda bulunan diğer skill\'ler (Atölye ile eklenmemiş). Bunlar da bütün oturum türlerinde kullanılır; buradan kaldırılamaz.') }) : null,
     (settingsUi.data.otherSkills || []).length ? el('div', { class: 'command-list' }, settingsUi.data.otherSkills.map((s) => el('div', { class: 'command-row' },
       el('div', { class: 'c-main' },
-        el('div', { class: 'c-name plain', text: `/${s.name}` }, el('span', { class: 'c-badge', text: s.where === 'claude' ? T('Claude Code klasöründe') : T('Copilot klasöründe') })),
+        el('div', { class: 'c-name plain', text: `/${s.name}` }, el('span', { class: 'c-badge', text: s.where === 'claude' ? T('Atölye klasöründe') : T('Copilot klasöründe') })),
         el('div', { class: 'c-prompt', text: s.description || '' }))))) : null,
     sField(T('Skill klasörü'), dir, T('Yolu yazın ya da "Klasör seç" ile bilgisayarınızdan seçin.')),
     el('div', { class: 'links-actions' },
@@ -2761,7 +2760,7 @@ function settingsSessions() {
   };
   return [
     sessionUsageBox(),
-    el('p', { class: 'links-intro', text: T('Uzun süredir kullanılmayan oturumları toplu olarak silin. Atölye\'deki bütün proje klasörlerine bakılır; açık oturumlara dokunulmaz. Claude oturumları Claude Code ile ortaktır: burada silinen oturum Claude Code\'da da silinir ve geri getirilemez.') }),
+    el('p', { class: 'links-intro', text: T('Uzun süredir kullanılmayan oturumları toplu olarak silin. Atölye\'deki bütün proje klasörlerine bakılır; açık oturumlara dokunulmaz. Silinen oturum geri getirilemez.') }),
     el('label', { class: 'settings-toggle' }, radio('days'), el('span', { class: 'settings-inline' }, days, T('gündür kullanılmayan oturumlar'))),
     el('label', { class: 'settings-toggle' }, radio('before'), el('span', { class: 'settings-inline' }, before, T('tarihinden önce son kez kullanılan oturumlar'))),
     el('div', { class: 'links-actions' },
@@ -2819,7 +2818,7 @@ function settingsBenefit() {
   }
   const models = settingsUi.data.local?.models || [];
   const intro = el('p', { class: 'links-intro', text: T('Atölye\'deki oturumları tarar ve üst yönetim için kısa bir fayda raporu hazırlar: ne için kullanıldığı, sağladığı fayda, tahmini zaman kazancı, öne çıkan örnekler ve öneriler. Sayıları Atölye kayıtlardan hesaplar; raporu seçtiğiniz yerel model yazar.') });
-  const privacy = el('p', { class: 'links-note', text: T('Yerel modele oturumların başlıkları ve ölçümleri gönderilir, konuşmaların kendisi gönderilmez. Claude Code ya da Copilot\'a hiçbir şey gitmez.') });
+  const privacy = el('p', { class: 'links-note', text: T('Yerel modele oturumların başlıkları ve ölçümleri gönderilir, konuşmaların kendisi gönderilmez. Copilot\'a hiçbir şey gitmez.') });
   if (!models.length) return [intro, sNote(T('Raporu yazacak bir yerel model yok. Önce Yerel LLM sekmesinden bir model ekleyin.'), 'err'), privacy];
 
   if (!models.some((m) => m.id === benefitUi.localId)) benefitUi.localId = models.find((m) => m.id === state.localId)?.id || models[0].id;
@@ -3238,7 +3237,7 @@ LINKS.postgres = {
   userLabel: () => T('Kullanıcı adı'),
   userHint: () => T('Mümkünse yalnızca okuma (SELECT) yetkisi olan bir veritabanı kullanıcısı kullanın.'),
   tokenLabel: () => T('Parola'),
-  steps: () => [T('PostgreSQL sunucusunun adresini postgresql://sunucu:5432/veritabani biçiminde yazın. SSL gerekiyorsa sonuna ?sslmode=require ekleyin.'), T('Atölye yalnızca okuma yapar: yalnızca SELECT sorguları kabul edilir, sorgular salt okunur işlem içinde çalışır, en çok 1000 satır ve 30 saniye. Yine de en güvenlisi yalnızca okuma yetkisi olan bir kullanıcıdır; yönetici hesabı kullanmayın.'), T('Yalnızca yerel LLM oturumlarında kullanılır: sorgu sonuçları yalnızca seçtiğiniz yerel modele gider; Claude Code ve GitHub Copilot oturumlarında veritabanı araçları bulunmaz. Parola bilgisayarınızda, ayar dosyalarında düz metin olarak saklanır.'), T('"Kaydet ve sına" deyin.')],
+  steps: () => [T('PostgreSQL sunucusunun adresini postgresql://sunucu:5432/veritabani biçiminde yazın. SSL gerekiyorsa sonuna ?sslmode=require ekleyin.'), T('Atölye yalnızca okuma yapar: yalnızca SELECT sorguları kabul edilir, sorgular salt okunur işlem içinde çalışır, en çok 1000 satır ve 30 saniye. Yine de en güvenlisi yalnızca okuma yetkisi olan bir kullanıcıdır; yönetici hesabı kullanmayın.'), T('Yalnızca yerel LLM oturumlarında kullanılır: sorgu sonuçları yalnızca seçtiğiniz yerel modele gider; GitHub Copilot oturumlarında veritabanı araçları bulunmaz. Parola bilgisayarınızda, ayar dosyalarında düz metin olarak saklanır.'), T('"Kaydet ve sına" deyin.')],
   examples: () => T('Örnek: "PostgreSQL\'de siparis tablosunun kolonlarını göster ve son 1 günde oluşan kayıt sayısını bul".'),
 };
 LINKS.oracle = {
@@ -3247,7 +3246,7 @@ LINKS.oracle = {
   userLabel: () => T('Kullanıcı adı'),
   userHint: () => T('Mümkünse yalnızca okuma (SELECT) yetkisi olan bir veritabanı kullanıcısı kullanın.'),
   tokenLabel: () => T('Parola'),
-  steps: () => [T('Oracle veritabanının adresini sunucu:port/servis-adı biçiminde yazın (ör. db.sirket.com:1521/ORCLPDB1). Uzun TNS tanımı, (DESCRIPTION=...) olarak da yapıştırılabilir. Oracle istemcisi kurmak gerekmez; Oracle 12.1 ve üstü desteklenir.'), T('Atölye yalnızca okuma yapar: yalnızca SELECT sorguları kabul edilir, sorgular salt okunur işlem içinde çalışır, en çok 1000 satır ve 30 saniye. Yine de en güvenlisi yalnızca okuma yetkisi olan bir kullanıcıdır; yönetici hesabı kullanmayın.'), T('Yalnızca yerel LLM oturumlarında kullanılır: sorgu sonuçları yalnızca seçtiğiniz yerel modele gider; Claude Code ve GitHub Copilot oturumlarında veritabanı araçları bulunmaz. Parola bilgisayarınızda, ayar dosyalarında düz metin olarak saklanır.'), T('"Kaydet ve sına" deyin.')],
+  steps: () => [T('Oracle veritabanının adresini sunucu:port/servis-adı biçiminde yazın (ör. db.sirket.com:1521/ORCLPDB1). Uzun TNS tanımı, (DESCRIPTION=...) olarak da yapıştırılabilir. Oracle istemcisi kurmak gerekmez; Oracle 12.1 ve üstü desteklenir.'), T('Atölye yalnızca okuma yapar: yalnızca SELECT sorguları kabul edilir, sorgular salt okunur işlem içinde çalışır, en çok 1000 satır ve 30 saniye. Yine de en güvenlisi yalnızca okuma yetkisi olan bir kullanıcıdır; yönetici hesabı kullanmayın.'), T('Yalnızca yerel LLM oturumlarında kullanılır: sorgu sonuçları yalnızca seçtiğiniz yerel modele gider; GitHub Copilot oturumlarında veritabanı araçları bulunmaz. Parola bilgisayarınızda, ayar dosyalarında düz metin olarak saklanır.'), T('"Kaydet ve sına" deyin.')],
   examples: () => T('Örnek: "Oracle\'da REZERVASYON tablosunu açıkla ve durumu İPTAL olan son 10 kaydı getir".'),
 };
 LINKS.jenkins = {
@@ -3405,7 +3404,7 @@ function warnOneLink(activeLink) {
   if (currentEngine() === 'copilot') {
     // Copilot hangi araçların yüklendiğini bildirmez; veri bağlantılarında Atölye REST ile getirir, tarayıcıda getiremez
     if (LINKS[activeLink].custom && links.status?.services?.tarayici?.library) text = T('Copilot\'ta tarayıcı araçları kuruluş politikasıyla kapalı olabilir. Bu durumda Copilot, bağlantı kurulurken yüklenen Playwright\'ı bir betikle kullanır; yeni bir şey kurması gerekmez.');
-    else if (LINKS[activeLink].custom) text = T('{name} bağlantısı yapay zekânın kendi aracıyla çalışır. Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmışsa Copilot bunu kullanamaz; bu durumda sağ üstten Claude Code\'u seçip yeni bir oturum açın.', { name });
+    else if (LINKS[activeLink].custom) text = T('{name} bağlantısı yapay zekânın kendi aracıyla çalışır. Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmışsa Copilot bunu kullanamaz; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.', { name });
   } else if (state.mcpServers) {
     const status = state.mcpServers[linkServer(activeLink)];
     if (!status) text = T('{name} bağlantısı bu oturuma yüklenmemiş: bağlantı oturum açıldıktan sonra kurulmuş olabilir. Yeni bir oturum açıp yeniden deneyin.', { name });
@@ -3717,7 +3716,7 @@ function renderLinks() {
   show(links.result[id] || null);
   const f = links.status?.files;
   $('#linksNote').textContent = f
-    ? T('Bilgiler yalnızca bu bilgisayarda, Claude Code ve Copilot CLI ayar dosyalarında saklanır: {claude} ve {copilot}. API anahtarı bu dosyalarda düz metin olarak durur; anahtara gereğinden geniş izin vermeyin.', f) + ' ' + T('Not: şirketinizin Copilot politikası üçüncü taraf MCP sunucularını kapatmışsa bu araçlar yalnızca Claude Code oturumlarında kullanılabilir.')
+    ? T('Bilgiler yalnızca bu bilgisayarda, Atölye ve Copilot CLI ayar dosyalarında saklanır: {claude} ve {copilot}. API anahtarı bu dosyalarda düz metin olarak durur; anahtara gereğinden geniş izin vermeyin.', f) + ' ' + T('Not: şirketinizin Copilot politikası üçüncü taraf MCP sunucularını kapatmışsa bu araçlar yalnızca yerel LLM oturumlarında kullanılabilir.')
     : '';
 }
 
@@ -3952,7 +3951,7 @@ async function renderProxyTab() {
 
   body.replaceChildren(...[
     el('ol', { class: 'links-steps' },
-      el('li', { text: T('Şirket ağınız internete bir proxy üzerinden çıkıyorsa GitHub Copilot bu bilgiler olmadan sunucularına ulaşamaz; oturumlar yavaş açılır ya da "zaman aşımı" hatası verir. Bu ayar yalnızca Copilot içindir; Claude Code etkilenmez.') }),
+      el('li', { text: T('Şirket ağınız internete bir proxy üzerinden çıkıyorsa GitHub Copilot bu bilgiler olmadan sunucularına ulaşamaz; oturumlar yavaş açılır ya da "zaman aşımı" hatası verir. Bu ayar yalnızca Copilot içindir; yerel LLM oturumları etkilenmez.') }),
       el('li', { text: T('Proxy adresini, kullanıcı adını ve parolayı BT ekibinizden ya da şirket içi kurulum dokümanınızdan alın. Kullanıcı adındaki @ gibi özel karakterleri olduğu gibi yazın; Atölye gerekli dönüşümü kendisi yapar.') }),
       el('li', { text: T('"Proxy kullanılmayacak adresler" alanına şirket içi adresleri yazın (ör. .sirket.com); bunlara proxy olmadan gidilir.') }),
       el('li', { text: T('"Kaydet ve sına" deyin, sonra yeni bir Copilot oturumu açın.') })),
@@ -3968,7 +3967,7 @@ async function renderProxyTab() {
     result,
   ].filter(Boolean));
   show(proxyUi.result);
-  $('#linksNote').textContent = T('Bu ayar yalnızca Atölye\'nin başlattığı GitHub Copilot oturumlarına uygulanır; Claude Code ve diğer programlar etkilenmez. Parola dosyada düz metin olarak durur, tarayıcıya geri gönderilmez ve kayıtlara yazılmaz.');
+  $('#linksNote').textContent = T('Bu ayar yalnızca Atölye\'nin başlattığı GitHub Copilot oturumlarına uygulanır; yerel LLM oturumları ve diğer programlar etkilenmez. Parola dosyada düz metin olarak durur, tarayıcıya geri gönderilmez ve kayıtlara yazılmaz.');
 }
 
 // ---------- Konuşmayı başka bir motora aktarma ----------
@@ -4578,7 +4577,7 @@ function renderTeamsTab() {
       el('li', { text: T('Bu bağlantı Teams sohbetlerinizi yapay zekâya okutur: sohbetleri listeleme, bir sohbetin mesajlarını okuma, ekip ve kanalları listeleme, kanal gönderilerini okuma. Yalnızca okuma yapılır; mesaj gönderilmez.') }),
       el('li', {}, el('span', { text: T('Erişim anahtarını Microsoft\'un Graph Explorer aracından alın: ') }), el('a', { href: 'https://developer.microsoft.com/graph/graph-explorer', target: '_blank', rel: 'noopener noreferrer', text: 'developer.microsoft.com/graph/graph-explorer' }), el('span', { text: T(' adresinde şirket hesabınızla giriş yapın, "Modify permissions" sekmesinden Chat.Read iznine onay verin, sonra "Access token" sekmesindeki değeri kopyalayıp aşağıya yapıştırın.') })),
       el('li', { text: T('Anahtar kuruluşunuzun ayarına göre bir saat ile bir gün arasında geçerlidir (kalan süre aşağıda görünür); süresi dolunca Graph Explorer\'da sayfayı yenileyip yeni anahtarı buraya yapıştırmanız yeterlidir (yeni oturum açmak gerekmez). Anahtar yalnızca Atölye\'nin belleğinde tutulur: diske ya da ayar dosyalarına yazılmaz, Atölye kapanınca silinir. Anahtar hesabınıza erişim sağlar; başka hiçbir yere yapıştırmayın.') }),
-      el('li', { text: T('Mesajlar müşteri, kişisel ya da gizli bilgi içerebilir. Bu yüzden Teams yalnızca yerel LLM oturumlarında kullanılabilir: okunan içerik yalnızca seçtiğiniz yerel modele gider; Claude Code ve GitHub Copilot oturumlarında Teams araçları bulunmaz. Kuruluşunuzun bu konudaki kurallarına uyun.') })),
+      el('li', { text: T('Mesajlar müşteri, kişisel ya da gizli bilgi içerebilir. Bu yüzden Teams yalnızca yerel LLM oturumlarında kullanılabilir: okunan içerik yalnızca seçtiğiniz yerel modele gider; GitHub Copilot oturumlarında Teams araçları bulunmaz. Kuruluşunuzun bu konudaki kurallarına uyun.') })),
     el('label', { class: 'links-field' }, el('span', { text: T('Erişim anahtarı (access token)') }), token),
     state ? el('p', { class: 'links-intro', text: scopes ? `${state} ${scopes}` : state }) : null,
     el('div', { class: 'links-actions' }, saveBtn, st.hasToken ? testBtn : null, st.enabled || st.hasToken ? removeBtn : null, helpButton('teams')),
@@ -4586,7 +4585,7 @@ function renderTeamsTab() {
     el('p', { class: 'links-intro', text: T('Örnek: "Teams\'te Ayşe ile son yazışmamı özetle" ya da "proje grubunda bugün neler konuşuldu?". İlk etkinleştirmeden sonra yeni bir yerel LLM oturumu açın.') })].filter(Boolean));
   show(teamsUi.result);
   const f = links.status?.files;
-  $('#linksNote').textContent = f ? T('Yalnızca "Teams açık" bilgisi Claude Code ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Erişim anahtarı ve mesajlar hiçbir yere kaydedilmez.', f) : '';
+  $('#linksNote').textContent = f ? T('Yalnızca "Teams açık" bilgisi Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Erişim anahtarı ve mesajlar hiçbir yere kaydedilmez.', f) : '';
 }
 
 // ---------- Tempo (timesheet) bağlantısı ----------
@@ -4628,7 +4627,7 @@ function renderTempoTab() {
   $('#linksBody').replaceChildren(
     el('ol', { class: 'links-steps' },
       el('li', { text: T('Bu bağlantı, Jira\'daki Tempo eklentisine iş kaydı (timesheet) girer. Ayrı bir anahtar gerekmez: Jira bağlantınızın adresi ve kişisel erişim belirteci kullanılır.') }),
-      el('li', { text: T('Yalnızca yerel LLM oturumlarında kullanılır: iş kayıtlarınız ve geçmişiniz yalnızca seçtiğiniz yerel modele okutulur; Claude Code ve GitHub Copilot oturumlarında Tempo araçları bulunmaz.') }),
+      el('li', { text: T('Yalnızca yerel LLM oturumlarında kullanılır: iş kayıtlarınız ve geçmişiniz yalnızca seçtiğiniz yerel modele okutulur; GitHub Copilot oturumlarında Tempo araçları bulunmaz.') }),
       el('li', { text: T('Yapay zekâ önce geçmiş kayıtlarınızı okur: hangi işlere ne kadar girdiğinizi, zorunlu alanlara (ör. hizmet, hesap) hangi değerleri seçtiğinizi ve açıklama kalıbınızı öğrenir; eksik günleri bulur.') }),
       el('li', { text: T('Sonra ne gireceğini tablo hâlinde önerip size sorar; siz onaylamadan kayıt girmez. Girerken Atölye ayrıca izin ister.') }),
       el('li', { text: T('Kullanmak için yerel LLM oturumu açın, mesaj kutusunun altındaki "Bağlantı" seçicisinden Tempo\'yu seçip "bu haftanın timesheet\'ini dolduralım" gibi yazın.') })),
@@ -4639,7 +4638,7 @@ function renderTempoTab() {
     el('p', { class: 'links-intro', text: T('Örnek: "Bu ayki eksik günlerimi göster ve geçen haftaki gibi doldur" ya da "bugüne 6 saat Java güncellemesi, 2 saat sprint gir".') }));
   show(tempoUi.result);
   const f = links.status?.files;
-  $('#linksNote').textContent = f ? T('Yalnızca "Tempo açık" bilgisi ve kurallarınız Claude Code ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Jira anahtarı Jira bağlantısında durur.', f) : '';
+  $('#linksNote').textContent = f ? T('Yalnızca "Tempo açık" bilgisi ve kurallarınız Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Jira anahtarı Jira bağlantısında durur.', f) : '';
 }
 
 // ---------- Outlook bağlantısı ----------
@@ -4672,13 +4671,13 @@ function renderOutlookTab() {
     if (links.tab === 'outlook') renderLinks();
   } });
   $('#linksBody').replaceChildren(
-    el('ol', { class: 'links-steps' }, el('li', { text: T('Bu bağlantı, bilgisayarınızdaki Outlook\'tan e-postaları ve takvimi yapay zekâya okutur: e-posta arama, bir e-postayı okuma, klasörleri ve toplantıları listeleme. Hesap, parola ya da adres gerekmez; Outlook\'ta açık olan hesabınız kullanılır.') }), el('li', { text: T('Yalnızca klasik (masaüstü) Outlook ile çalışır. "Yeni Outlook" ya da Outlook web kullanıyorsanız çalışmaz; klasik Outlook\'ta sağ üstteki "Yeni Outlook" anahtarı kapalı olmalıdır.') }), el('li', { text: T('Yalnızca okuma yapılır: e-posta gönderilmez, taşınmaz, silinmez ve okundu işareti değişmez. İlk erişimde Outlook bir onay penceresi gösterebilir; bu, kuruluşunuzun ayarına bağlıdır.') }), el('li', { text: T('E-postalar müşteri, kişisel ya da gizli bilgi içerebilir. Bu yüzden Outlook yalnızca yerel LLM oturumlarında kullanılabilir: okunan içerik yalnızca seçtiğiniz yerel modele gider; Claude Code ve GitHub Copilot oturumlarında Outlook araçları bulunmaz. Kuruluşunuzun bu konudaki kurallarına uyun.') })),
+    el('ol', { class: 'links-steps' }, el('li', { text: T('Bu bağlantı, bilgisayarınızdaki Outlook\'tan e-postaları ve takvimi yapay zekâya okutur: e-posta arama, bir e-postayı okuma, klasörleri ve toplantıları listeleme. Hesap, parola ya da adres gerekmez; Outlook\'ta açık olan hesabınız kullanılır.') }), el('li', { text: T('Yalnızca klasik (masaüstü) Outlook ile çalışır. "Yeni Outlook" ya da Outlook web kullanıyorsanız çalışmaz; klasik Outlook\'ta sağ üstteki "Yeni Outlook" anahtarı kapalı olmalıdır.') }), el('li', { text: T('Yalnızca okuma yapılır: e-posta gönderilmez, taşınmaz, silinmez ve okundu işareti değişmez. İlk erişimde Outlook bir onay penceresi gösterebilir; bu, kuruluşunuzun ayarına bağlıdır.') }), el('li', { text: T('E-postalar müşteri, kişisel ya da gizli bilgi içerebilir. Bu yüzden Outlook yalnızca yerel LLM oturumlarında kullanılabilir: okunan içerik yalnızca seçtiğiniz yerel modele gider; GitHub Copilot oturumlarında Outlook araçları bulunmaz. Kuruluşunuzun bu konudaki kurallarına uyun.') })),
     el('div', { class: 'links-actions' }, saveBtn, st.connected ? removeBtn : null, helpButton('outlook')),
     result,
     el('p', { class: 'links-intro', text: T('Örnek: "Outlook\'ta son 3 günde jira klasörüne gelen e-postaları özetle" ya da "bugünkü toplantılarım neler?".') }));
   show(outlookUi.result);
   const f = links.status?.files;
-  $('#linksNote').textContent = f ? T('Ayar, Claude Code ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. E-postalar bu bilgisayardan okunur, hiçbir yere kaydedilmez.', f) : '';
+  $('#linksNote').textContent = f ? T('Ayar, Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. E-postalar bu bilgisayardan okunur, hiçbir yere kaydedilmez.', f) : '';
 }
 
 // ---------- Test otomasyonu bağlantısı ----------
@@ -4896,7 +4895,7 @@ async function renderBrowserTab() {
   show(browserUi.result);
   const f = links.status?.files;
   $('#linksNote').textContent = f
-    ? T('Ayar, Claude Code ve Copilot CLI ayar dosyalarına "tarayici" adıyla yazılır: {claude} ve {copilot}. Şirketinizin Copilot politikası üçüncü taraf MCP sunucularını kapatmışsa tarayıcı yalnızca Claude Code oturumlarında kullanılabilir.', f)
+    ? T('Ayar, Atölye ve Copilot CLI ayar dosyalarına "tarayici" adıyla yazılır: {claude} ve {copilot}. Şirketinizin Copilot politikası üçüncü taraf MCP sunucularını kapatmışsa tarayıcı yalnızca yerel LLM oturumlarında kullanılabilir.', f)
     : '';
 }
 
@@ -4959,7 +4958,7 @@ function renderFikirhaneTab() {
   ].filter(Boolean));
   const f = links.status?.files;
   $('#linksNote').textContent = f
-    ? T('Ayar, Claude Code ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Fikirhane\'ye yalnızca bu bilgisayardan erişilir; Atölye her yanıtın gerçekten Fikirhane\'den geldiğini doğrular. Giriş gerektiren uygulamalarda oturum, Atölye\'nin bu iş için ayırdığı ayrı bir tarayıcı profilinde saklanır.', f)
+    ? T('Ayar, Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Fikirhane\'ye yalnızca bu bilgisayardan erişilir; Atölye her yanıtın gerçekten Fikirhane\'den geldiğini doğrular. Giriş gerektiren uygulamalarda oturum, Atölye\'nin bu iş için ayırdığı ayrı bir tarayıcı profilinde saklanır.', f)
     : '';
 }
 
@@ -5645,7 +5644,7 @@ if (new URLSearchParams(location.search).has('debug')) window.atolyeDebug = { ha
   }
   dom.gatewayInfo.textContent = state.config.gateway
     ? T('Gateway: {host}', { host: new URL(state.config.gateway).host })
-    : T('Gateway: Claude Code ayarlarından');
+    : T('Yerel model ve GitHub Copilot');
   dom.gatewayInfo.title = state.config.gateway || '';
   renderSessions();
   loadAllSessions();

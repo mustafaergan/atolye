@@ -1,0 +1,282 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+// Oturum kayıtları ve kullanıcı ayarları geçici klasörlere (gerçek ~/.atolye ve ~/.claude'a dokunulmaz)
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motor-ev-'));
+process.env.ATOLYE_MOTOR_DIR = path.join(HOME, 'yerel-oturumlar');
+process.env.ATOLYE_STATE_FILE = path.join(HOME, '.atolye', 'durum.json');
+delete process.env.ATOLYE_CLAUDE_JSON;
+const { getSessionMessages, listSessions, query } = await import('../src/motor/index.js');
+
+/** Sıradaki yanıtları SSE olarak veren sahte model sunucusu; gelen istekler kaydedilir */
+async function fakeModel(replies) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      requests.push({ url: req.url, headers: req.headers, body: JSON.parse(body) });
+      const reply = replies.shift();
+      if (!reply) { res.writeHead(500); res.end('yanıt kalmadı'); return; }
+      if (reply.hang) return; // durdurma denemesi için yanıt vermez
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const send = (e) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+      send({ type: 'message_start', message: { id: `m${requests.length}`, type: 'message', role: 'assistant', model: 'yerel-model', content: [], usage: { input_tokens: 100, output_tokens: 0 } } });
+      reply.blocks.forEach((b, i) => {
+        if (b.type === 'text') {
+          send({ type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
+          send({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: b.text } });
+        } else {
+          send({ type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } });
+          send({ type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
+        }
+        send({ type: 'content_block_stop', index: i });
+      });
+      send({ type: 'message_delta', delta: { stop_reason: reply.blocks.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 20 } });
+      send({ type: 'message_stop' });
+      res.end();
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}`, requests, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+// ATOLYE_MOTOR_BAGLAM: bağlam penceresi elle verilir (sahte sunucu her isteğe yanıt sırasından cevap verir)
+const localEnv = (url) => ({ ATOLYE_YEREL_OTURUM: '1', ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: 'deneme-anahtari', ANTHROPIC_MODEL: 'yerel-model', ATOLYE_MOTOR_BAGLAM: '128000' });
+
+/** Konuşma girdisi: verilen mesajları sırayla verir, sonra kapanana kadar bekler */
+function inbox() {
+  const items = [];
+  let wake = null;
+  return {
+    send(text) { items.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null, session_id: '' }); wake?.(); },
+    async *gen() { for (;;) { if (!items.length) await new Promise((r) => (wake = r)); wake = null; while (items.length) yield items.shift(); } },
+  };
+}
+
+async function collectUntil(q, stop) {
+  const out = [];
+  for await (const m of q) { out.push(m); if (stop(m, out)) break; }
+  return out;
+}
+
+test('kullanıcının tanımladığı bağlantı olmadan motor hiçbir yere bağlanmaz', async () => {
+  const q = query({ prompt: 'merhaba', options: { cwd: HOME, env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' } } });
+  await assert.rejects(collectUntil(q, () => false), /Model bağlantısı yok/);
+  const q2 = query({ prompt: 'merhaba', options: { cwd: HOME, env: localEnv('adres değil') } });
+  await assert.rejects(collectUntil(q2, () => false), /Model adresi geçersiz/);
+});
+
+test('sunucu 401 dönerse anahtar tek başlıkla denenir ve çalışan biçim kullanılır', async () => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push({ key: req.headers['x-api-key'] || null, bearer: req.headers.authorization || null });
+    req.resume();
+    req.on('end', () => {
+      // Bu sunucu yalnızca x-api-key ister; ikisi birden gelirse reddeder
+      if (req.headers.authorization || req.headers['x-api-key'] !== 'gizli') { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"type":"error","error":{"message":"yetkisiz"}}'); return; }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'm', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'girdim' }], stop_reason: 'end_turn', usage: {} }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const msgs = await collectUntil(query({ prompt: 'selam', options: { cwd: HOME, env: { ...localEnv(url), ANTHROPIC_AUTH_TOKEN: 'gizli' } } }), (m) => m.type === 'result');
+    assert.equal(msgs.at(-1).result, 'girdim');
+    assert.deepEqual(seen, [{ key: 'gizli', bearer: 'Bearer gizli' }, { key: 'gizli', bearer: null }]);
+  } finally { server.closeAllConnections(); server.close(); }
+});
+
+test('araç çağrısı izinle çalışır, sonuç modele döner, oturum kaydedilir ve sürdürülür', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motor-proje-'));
+  const model = await fakeModel([
+    { blocks: [{ type: 'text', text: 'Dosyayı yazıyorum.' }, { type: 'tool_use', id: 't1', name: 'Write', input: { file_path: 'not.txt', content: 'selam' } }] },
+    { blocks: [{ type: 'text', text: 'Yazdım.' }] },
+    { blocks: [{ type: 'text', text: 'Hatırlıyorum.' }] },
+  ]);
+  try {
+    const asked = [];
+    const box = inbox();
+    const options = {
+      cwd, env: localEnv(model.url), includePartialMessages: true, permissionMode: 'default',
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: 'ROL-YONERGESI' },
+      canUseTool: async (name, input, ctx) => { asked.push({ name, input, hasSignal: Boolean(ctx.signal) }); return { behavior: 'allow', updatedInput: input }; },
+    };
+    const q = query({ prompt: box.gen(), options });
+    box.send('not.txt dosyasına selam yaz');
+    const msgs = await collectUntil(q, (m) => m.type === 'result');
+    q.close();
+
+    const init = msgs[0];
+    assert.equal(init.type, 'system');
+    assert.equal(init.subtype, 'init');
+    assert.equal(init.model, 'yerel-model');
+    assert.equal(init.permissionMode, 'default');
+    assert.ok(init.tools.includes('Write') && init.tools.includes('AskUserQuestion'));
+    const sid = init.session_id;
+
+    assert.deepEqual(asked.map((a) => a.name), ['Write']);
+    assert.ok(asked[0].hasSignal);
+    assert.equal(fs.readFileSync(path.join(cwd, 'not.txt'), 'utf8'), 'selam');
+
+    // canlı yazım olayları ve asistan mesajı aynı kimliği taşır
+    const starts = msgs.filter((m) => m.type === 'stream_event' && m.event.type === 'message_start').map((m) => m.event.message.id);
+    const assistants = msgs.filter((m) => m.type === 'assistant');
+    assert.deepEqual(assistants.map((a) => a.message.id), starts);
+    assert.equal(assistants[0].message.content[1].name, 'Write');
+    const toolResult = msgs.find((m) => m.type === 'user').message.content[0];
+    assert.equal(toolResult.tool_use_id, 't1');
+    assert.ok(!toolResult.is_error);
+    const result = msgs[msgs.length - 1];
+    assert.equal(result.subtype, 'success');
+    assert.equal(result.is_error, false);
+    assert.equal(result.result, 'Yazdım.');
+    assert.equal(result.num_turns, 2);
+
+    // modele giden istek: bağlantı bilgisi, sistem yönergesi, araçlar ve araç sonucu
+    assert.equal(model.requests[0].url, '/v1/messages');
+    assert.equal(model.requests[0].headers['x-api-key'], 'deneme-anahtari');
+    assert.match(model.requests[0].body.system, /ROL-YONERGESI/);
+    assert.match(model.requests[0].body.system, new RegExp(cwd.replace(/\\/g, '\\\\')));
+    assert.equal(model.requests[1].body.messages.at(-1).content[0].type, 'tool_result');
+
+    // kayıt: liste ve mesajlar
+    const [info] = await listSessions({ dir: cwd });
+    assert.equal(info.sessionId, sid);
+    assert.equal(info.firstPrompt, 'not.txt dosyasına selam yaz');
+    assert.deepEqual((await getSessionMessages(sid)).map((m) => m.type), ['user', 'assistant', 'user', 'assistant']);
+
+    // sürdürme: aynı kimlik, önceki konuşma modele gider
+    const box2 = inbox();
+    const q2 = query({ prompt: box2.gen(), options: { ...options, resume: sid } });
+    box2.send('ne yazmıştın?');
+    const msgs2 = await collectUntil(q2, (m) => m.type === 'result');
+    q2.close();
+    assert.equal(msgs2[0].session_id, sid);
+    assert.equal(model.requests[2].body.messages.length, 5);
+    assert.equal(model.requests[2].body.messages[0].content[0].text, 'not.txt dosyasına selam yaz');
+  } finally {
+    model.close();
+  }
+});
+
+test('izin verilmezse araç çalışmaz, hata modele döner; okuma araçları sorulmaz', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motor-proje-'));
+  fs.writeFileSync(path.join(cwd, 'a.txt'), 'icerik');
+  const model = await fakeModel([
+    { blocks: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'a.txt' } }, { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'echo x' } }] },
+    { blocks: [{ type: 'text', text: 'Tamam.' }] },
+  ]);
+  try {
+    const asked = [];
+    const q = query({ prompt: 'oku ve çalıştır', options: { cwd, env: localEnv(model.url), canUseTool: async (name) => { asked.push(name); return { behavior: 'deny', message: 'Kullanıcı reddetti' }; } } });
+    const msgs = await collectUntil(q, (m) => m.type === 'result');
+    assert.deepEqual(asked, ['Bash']);
+    const results = msgs.find((m) => m.type === 'user').message.content;
+    assert.match(results[0].content, /icerik/);
+    assert.equal(results[1].is_error, true);
+    assert.equal(results[1].content, 'Kullanıcı reddetti');
+  } finally {
+    model.close();
+  }
+});
+
+test('tek seferlik istek (başlık): araçsız, kaydedilmez, metin döner', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motor-proje-'));
+  const model = await fakeModel([{ blocks: [{ type: 'text', text: 'Kısa Başlık' }] }]);
+  try {
+    const before = (await listSessions()).length;
+    const q = query({ prompt: 'başlık yaz', options: { cwd, env: localEnv(model.url), maxTurns: 1, tools: [], persistSession: false, settingSources: ['user'] } });
+    const msgs = await collectUntil(q, (m) => m.type === 'result');
+    assert.equal(msgs.find((m) => m.type === 'assistant').message.content[0].text, 'Kısa Başlık');
+    assert.equal(model.requests[0].body.tools, undefined);
+    assert.equal((await listSessions()).length, before);
+  } finally {
+    model.close();
+  }
+});
+
+test('durdurma: bekleyen model isteği kesilir, sonuç "interrupted" olur', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motor-proje-'));
+  const model = await fakeModel([{ hang: true }]);
+  try {
+    const box = inbox();
+    const q = query({ prompt: box.gen(), options: { cwd, env: localEnv(model.url) } });
+    box.send('uzun iş');
+    setTimeout(() => q.interrupt(), 300);
+    const msgs = await collectUntil(q, (m) => m.type === 'result');
+    q.close();
+    const r = msgs.at(-1);
+    assert.equal(r.subtype, 'error_during_execution');
+    assert.equal(r.terminal_reason, 'interrupted');
+  } finally {
+    model.close();
+  }
+});
+
+test('/compact konuşmayı özetle değiştirir', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motor-proje-'));
+  const model = await fakeModel([
+    { blocks: [{ type: 'text', text: 'İlk yanıt' }] },
+    { blocks: [{ type: 'text', text: 'ÖZET METNİ' }] },
+    { blocks: [{ type: 'text', text: 'Devam' }] },
+  ]);
+  try {
+    const box = inbox();
+    const q = query({ prompt: box.gen(), options: { cwd, env: localEnv(model.url) } });
+    box.send('birinci');
+    box.send('/compact');
+    box.send('üçüncü');
+    let results = 0;
+    const msgs = await collectUntil(q, (m) => m.type === 'result' && ++results === 3);
+    q.close();
+    assert.ok(msgs.some((m) => m.type === 'system' && m.subtype === 'compact_boundary'));
+    const last = model.requests[2].body.messages;
+    // özet + "özetten devam" yanıtı + yeni istek (her tur ayrı kullanıcı mesajıyla başlar)
+    assert.deepEqual(last.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.match(last[0].content[0].text, /ÖZET METNİ/);
+    assert.match(last[2].content[0].text, /üçüncü/);
+  } finally {
+    model.close();
+  }
+});
+
+test('alt ajan (Task): kendi konuşmasıyla çalışır, mesajları parent_tool_use_id taşır, raporu sonuç olur', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motor-proje-'));
+  fs.writeFileSync(path.join(cwd, 'veri.txt'), 'gizli-deger-42');
+  const model = await fakeModel([
+    { blocks: [{ type: 'tool_use', id: 'task1', name: 'Task', input: { description: 'Dosyayı incele', prompt: 'veri.txt dosyasını oku ve değeri bildir' } }] },
+    { blocks: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'veri.txt' } }] }, // alt ajan
+    { blocks: [{ type: 'text', text: 'Değer: gizli-deger-42' }] }, // alt ajanın raporu
+    { blocks: [{ type: 'text', text: 'Alt ajan değeri buldu.' }] }, // ana ajan
+  ]);
+  try {
+    const q = query({ prompt: 'alt ajanla incele', options: { cwd, env: localEnv(model.url), includePartialMessages: true, canUseTool: async (_n, input) => ({ behavior: 'allow', updatedInput: input }) } });
+    const msgs = await collectUntil(q, (m) => m.type === 'result');
+    // alt ajanın isteği ana konuşmayı görmez, Task aracı verilmez
+    const sub = model.requests[1].body;
+    assert.equal(sub.messages.length, 1);
+    assert.match(sub.messages[0].content[0].text, /veri\.txt dosyasını oku/);
+    assert.ok(!sub.tools.some((t) => t.name === 'Task' || t.name === 'AskUserQuestion'));
+    assert.match(sub.system, /Alt ajan/);
+    // alt ajan mesajları parent_tool_use_id ile, canlı yazım olmadan
+    const child = msgs.filter((m) => m.parent_tool_use_id === 'task1');
+    assert.deepEqual(child.map((m) => m.type), ['assistant', 'user', 'assistant']);
+    assert.ok(!msgs.some((m) => m.type === 'stream_event' && m.parent_tool_use_id));
+    // arka plan listesi: alt ajan başlarken listede, bitince boş
+    const tasks = msgs.filter((m) => m.subtype === 'background_tasks_changed').map((m) => m.tasks.length);
+    assert.deepEqual(tasks, [1, 0]);
+    // ana ajana dönen sonuç alt ajanın raporu
+    const mainResult = msgs.find((m) => m.type === 'user' && !m.parent_tool_use_id).message.content[0];
+    assert.equal(mainResult.tool_use_id, 'task1');
+    assert.equal(mainResult.content, 'Değer: gizli-deger-42');
+    assert.equal(msgs.at(-1).result, 'Alt ajan değeri buldu.');
+  } finally {
+    model.close();
+  }
+});

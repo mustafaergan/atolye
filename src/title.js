@@ -1,7 +1,7 @@
 // Oturum başlıkları. Önce kullanıcının ilk mesajından kısa bir başlık çıkarılır; ilk cevap geldikten sonra aynı
 // yapay zekâ motoruna ayrı, tek seferlik bir istekle konuşmayı özetleyen birkaç kelimelik bir başlık yazdırılır.
 // ATOLYE_AI_TITLE=0: yapay zekâ başlığını kapatır (her oturumda küçük bir ek istek anlamına gelir).
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { query } from './motor/index.js';
 import { CopilotSession } from './copilot.js';
 import { localEnv } from './settings.js';
 

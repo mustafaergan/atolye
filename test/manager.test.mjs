@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 // Sahte SDK: her kullanıcı mesajına, `release()` çağrılana kadar bekleyip cevap verir
 let release;
 const closed = [];
-mock.module('@anthropic-ai/claude-agent-sdk', {
+mock.module(new URL('../src/motor/index.js', import.meta.url).href, {
   namedExports: {
     getSessionMessages: async () => [],
     query: ({ prompt }) => {
