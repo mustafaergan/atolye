@@ -70,6 +70,8 @@ function Stop-WithError($text) {
   # Kurulum sırasındaki güncelleme denemesinde hata kurulumu durdurmaz; çağıran yakalar ve devam eder
   if ($script:HataFirlat) { throw [System.InvalidOperationException]::new([string]$text) }
   Write-Host "  ✗ $text" -ForegroundColor Red
+  # Arayüzden başlatılan güncellemede kayıt açıksa kapatılır: son satır (asıl neden) dosyaya yazılmadan çıkılmasın
+  if ($env:ATOLYE_GUNCELLEME_KAYDI -eq '1') { try { Stop-Transcript | Out-Null } catch { } }
   exit 1
 }
 
@@ -1316,6 +1318,8 @@ function Update-Atolye {
     }
   } finally { Pop-Location }
   $newVersion = Get-InstalledVersion
+  # Yeni sürüm açılmazsa geri dönülürken eski kayıt (bir önceki güncellemenin) yerine konur
+  $prevBefore = if (Test-Path $PrevFile) { Get-Content $PrevFile -Raw -Encoding UTF8 } else { $null }
   Save-PrevInfo $oldVersion $before
   Write-Ok "Güncellendi: $($before.Substring(0, 7)) → $($target.Substring(0, 7))$(if ($newVersion -and $newVersion -ne $oldVersion) { " ($oldVersion → $newVersion)" })"
   Install-EnvFile
@@ -1342,6 +1346,10 @@ function Update-Atolye {
         git reset --keep --quiet $before
         if ($LASTEXITCODE -eq 0) { cmd /d /c 'npm install --no-audit --no-fund --loglevel=error >nul 2>&1'; $restored = $true; Write-Ok 'Önceki sürüm geri yüklendi' }
       } catch { } finally { Pop-Location }
+      # "Önceki sürüm" kaydı bu denemeden öncekine döner (şimdiki sürümü göstermesin)
+      if ($restored) {
+        if ($prevBefore) { try { Set-Content $PrevFile $prevBefore -Encoding UTF8 -NoNewline } catch { } } else { Remove-Item $PrevFile -Force -ErrorAction SilentlyContinue }
+      }
       $back = $false
       if ($restored) { try { $back = Start-Server 45 } catch { } }
       Stop-WithError "Yeni sürüm ($newVersion) bu bilgisayarda açılmadı; $(if ($restored) { "önceki sürüme ($oldVersion) dönüldü" } else { 'önceki sürüme dönülemedi (git reset başarısız)' })$(if ($back) { ' ve Atölye yeniden çalışıyor.' } else { '. Atölye başlatılamadı: masaüstündeki Atölye kısayoluyla açın.' })"

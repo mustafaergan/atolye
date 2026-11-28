@@ -111,7 +111,9 @@ export async function checkUpdate({ force = false } = {}) {
   // Git ile indirilmişse "atolye.ps1 guncelle", paketten kurulmuşsa yeni paket
   const how = fs.existsSync(path.join(ROOT, '.git')) ? 'git' : 'paket';
   const branch = updateBranch(pkg);
-  const base = { current, latest: null, available: false, how, canApply: canApply(), branch, previous: previousVersion(), rolledBack: rolledBackVersion() || null };
+  // Önceki sürüm kaydı şimdiki sürümü gösteriyorsa (eski bir güncelleyicinin artığı) dönülecek bir şey yoktur
+  const prev = previousVersion();
+  const base = { current, latest: null, available: false, how, canApply: canApply(), branch, previous: prev && prev !== current ? prev : null, rolledBack: rolledBackVersion() || null };
   if (process.env.ATOLYE_UPDATE_CHECK === '0') return base;
   if (!force && cache && Date.now() - cache.at < CACHE_MS) return { ...base, ...cache.value };
   let value = {};

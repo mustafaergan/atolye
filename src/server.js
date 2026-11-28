@@ -476,7 +476,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Önceki sürüme dön (atolye.ps1 / atolye.sh geri-don)
   app.post('/api/update/rollback', wrap(async (_req, res) => {
     const prev = previousVersion();
-    if (!prev) return res.json({ started: false, error: 'no-previous' });
+    const current = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+    if (!prev || prev === current) return res.json({ started: false, error: 'no-previous' });
     const r = applyUpdate({ command: 'geri-don' });
     if (r.started) journey.started(prev, { elle: true });
     console.log(`[güncelleme] önceki sürüme dönüş arayüzden başlatıldı (${prev}): ${r.started ? 'evet' : 'başlatılamadı'}`);

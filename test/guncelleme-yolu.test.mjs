@@ -147,9 +147,11 @@ test('otomatik güncelleme: yalnızca "otomatik" sürüm, boştayken; meşgulken
 
 test('güncelleme kaydından neden: PowerShell UTF-16 kaydında hata satırları bulunur', () => {
   const file = path.join(DIR, 'atolye-guncelle.log');
-  const text = '**********************\nWindows PowerShell transcript start\n  > Son sürüm indiriliyor…\n  ✓ Güncellendi\n  ! Yeni sürüm başlatılamadı.\n  ✗ Yeni sürüm (1.0.0) bu bilgisayarda açılmadı; önceki sürüme (0.52.0) dönüldü ve Atölye yeniden çalışıyor.\n';
+  const text = '**********************\nWindows PowerShell transcript start\n  > Son sürüm indiriliyor…\n  ✓ Güncellendi\n  ! Claude bağlantı ayarı bulunamadı; \'atolye.ps1 durum\' ile kontrol edin.\n  ! Yeni sürüm başlatılamadı.\n  ✗ Yeni sürüm (1.0.0) bu bilgisayarda açılmadı; önceki sürüme (0.52.0) dönüldü ve Atölye yeniden çalışıyor.\n';
   fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
   const r = updateLogReason(file);
-  assert.match(r, /açılmadı/);
-  assert.ok(!r.includes('indiriliyor'));
+  assert.equal(r, 'Yeni sürüm (1.0.0) bu bilgisayarda açılmadı; önceki sürüme (0.52.0) dönüldü ve Atölye yeniden çalışıyor.');
+  // Durma satırı yoksa uyarılar; ilgisiz Claude bağlantı uyarısı atlanır
+  fs.writeFileSync(file, '  ! Claude bağlantı ayarı bulunamadı.\n  ! Yeni sürüm başlatılamadı.\n');
+  assert.equal(updateLogReason(file), 'Yeni sürüm başlatılamadı.');
 });

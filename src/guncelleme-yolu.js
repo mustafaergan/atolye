@@ -163,6 +163,10 @@ export function updateLogReason(file) {
   try { raw = fs.readFileSync(file); } catch { return ''; }
   let text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString('utf16le') : raw.toString('utf8');
   text = text.replace(/^﻿/, '');
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^(!|✗|HATA|Hata)/.test(l) || /başarısız|açılmadı|dönüldü|indirilemedi|kurulamadı/i.test(l));
-  return lines.slice(-3).join(' ').replace(/^[!✗]\s*/, '').slice(0, 400);
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // Asıl neden betiğin durduğu satırdır (✗); yoksa uyarılar (!). Güncellemeyle ilgisi olmayan bilgi uyarıları atlanır.
+  const fatal = lines.filter((l) => l.startsWith('✗'));
+  if (fatal.length) return fatal.at(-1).replace(/^✗\s*/, '').slice(0, 400);
+  const warn = lines.filter((l) => (l.startsWith('!') || /başarısız|açılmadı|dönüldü|indirilemedi|kurulamadı/i.test(l)) && !/Claude bağlantı ayarı/.test(l));
+  return warn.slice(-2).map((l) => l.replace(/^!\s*/, '')).join(' ').slice(0, 400);
 }
