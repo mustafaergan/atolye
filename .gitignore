@@ -11,3 +11,6 @@ atolye-guncelle.log
 .ortam
 .uygulama-penceresi
 .guncelleniyor
+
+# PowerShell kendi önbelleğini (ModuleAnalysisCache) bazen çalışma klasörüne yazar; depoya girmesin
+/Microsoft/
