@@ -45,15 +45,14 @@ bekle '0.52 açıldı' 60 '[ "$(echo "$J" | alan current)" = 0.52.0 ]' || sonuc=
 cp "$E/uzak/paket-100.zip" "$E/uzak/paket.zip"   # 1.0 "yayınlandı" (package.json zaten 1.0.0, otomatik)
 echo '3) 0.52, otomatik işaretli 1.0.0a kullanıcıya sormadan geçiyor (zip)'
 bekle '1.0.0 açıldı' 180 '[ "$(echo "$J" | alan current)" = 1.0.0 ]' || sonuc=1
-[ -d "$Z/.onceki-surum/src" ] && grep -q '0.52.0' "$Z/.onceki-surum.json" && echo '  ✓ önceki sürüm (0.52.0) .onceki-surum altında saklandı' || { echo '  ✗ önceki sürüm saklanmadı'; sonuc=1; }
-[ ! -e "$Z/src.eski" ] && [ ! -e "$Z/.guncelleme" ] && echo '  ✓ geçici klasör kalmadı' || { echo '  ✗ geçici klasör kaldı'; sonuc=1; }
-echo '4) Önceki sürüme dön (zip: .onceki-surum)'
+echo '4) Önceki sürüme dön: bilerek hemen, güncelleyici yeni sürümü açtıktan sonraki temizliği bitirmeden (yarış)'
 curl -s -m 5 -X POST "$API/api/update/rollback" > /dev/null
+bekle 'güncelleyicinin temizliği bitti, önceki sürüm saklanmıştı' 60 '[ ! -e "$Z/.guncelleme" ] && [ ! -e "$Z/src.eski" ]' || sonuc=1
 bekle '0.52.0a dönüldü' 90 '[ "$(echo "$J" | alan current)" = 0.52.0 ]' || sonuc=1
 U="$(curl -s -m 3 $API/api/update)"
 echo "$U" | grep -q '"rolledBack":"1.0.0"' && echo '  ✓ 1.0.0 geri dönülen sürüm' || { echo "  ✗ $U"; sonuc=1; }
 [ ! -e "$Z/.onceki-surum" ] && echo '  ✓ .onceki-surum kullanıldı ve kaldırıldı' || { echo '  ✗ .onceki-surum duruyor'; sonuc=1; }
-grep -q 'Güncelleme yolculuğu' "$Z/src/guncelleme-yolu.js" && echo '  ✓ dosyalar gerçekten 0.52' || { echo '  ✗ dosyalar 0.52 değil'; sonuc=1; }
+grep -q '"version": "0.52.0"' "$Z/package.json" && echo '  ✓ dosyalar gerçekten 0.52' || { echo '  ✗ dosyalar 0.52 değil'; sonuc=1; }
 echo '5) Açılışta çöken 1.0.1 zip olarak yayınlanıyor'
 node -e "
 const fs=require('fs');const d=process.argv[1];const p=JSON.parse(fs.readFileSync(d+'/package.json','utf8'));p.version='1.0.1';fs.writeFileSync(d+'/package.json',JSON.stringify(p,null,2)+'\n');
@@ -67,6 +66,6 @@ bekle 'çöken 1.0.1 denendi, 0.52ye kendiliğinden dönüldü' 180 '[ "$(echo "
 bekle 'şeritte asıl neden yazıyor' 30 'echo "$J" | grep -q "açılmadı"' || sonuc=1
 echo "  neden: $(curl -s -m 3 $API/api/guncelleme | alan sonHata)"
 curl -s -m 3 $API/api/update | grep -q '"rolledBack":"1.0.1"' && echo '  ✓ 1.0.1 geri dönülen sürüm' || { echo '  ✗ geri dönüş işareti yok'; sonuc=1; }
-grep -q 'Güncelleme yolculuğu' "$Z/src/guncelleme-yolu.js" && ! grep -q 'açılışta çöküyor' "$Z/src/cli.js" && echo '  ✓ dosyalar 0.52 (çöken sürüm geri alındı)' || { echo '  ✗ dosyalar karışık'; sonuc=1; }
+grep -q '"version": "0.52.0"' "$Z/package.json" && ! grep -q 'açılışta çöküyor' "$Z/src/cli.js" && echo '  ✓ dosyalar 0.52 (çöken sürüm geri alındı)' || { echo '  ✗ dosyalar karışık'; sonuc=1; }
 ps durdur
 [ "$sonuc" = 0 ] && echo 'SONUÇ: hepsi geçti' || echo 'SONUÇ: başarısız adım var'

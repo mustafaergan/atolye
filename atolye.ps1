@@ -1367,7 +1367,9 @@ function Update-Atolye {
 # otomatik güncelleme onu bir daha kendiliğinden kurmaz.
 function Undo-Update {
   if (-not (Test-AtolyeDir $InstallDir)) { Stop-WithError "Kurulum bulunamadı: $InstallDir" }
-  if (Test-UpdateLock) { Stop-WithError 'Bir güncelleme şu an sürüyor; bitmesini bekleyin.' }
+  # Güncelleyici yeni sürümü başlattıktan sonra birkaç saniye temizlik yapar (eski sürümü .onceki-surum'a alır);
+  # kullanıcı tam o sırada "önceki sürüme dön" derse vazgeçilmez, temizliğin bitmesi beklenir
+  Wait-UpdateLock
   if (-not (Test-Path $PrevFile)) { Stop-WithError 'Dönülecek önceki sürüm kaydı yok (bu kurulumda henüz bu özelliği bilen bir güncelleme yapılmamış).' }
   $prev = Get-Content $PrevFile -Raw -Encoding UTF8 | ConvertFrom-Json
   $current = Get-InstalledVersion

@@ -648,7 +648,8 @@ restore_previous() {
 # Elle geri dönüş: "bash atolye.sh geri-don"
 undo_update() {
   is_atolye_dir "$INSTALL_DIR" || die "Kurulum bulunamadı: $INSTALL_DIR"
-  [ -f "$UPDATE_LOCK" ] && [ -z "$(find "$UPDATE_LOCK" -mmin +15 2>/dev/null)" ] && die 'Bir güncelleme şu an sürüyor; bitmesini bekleyin.'
+  # Sürmekte olan güncellemenin (yeni sürümü başlattıktan sonraki temizlik dahil) bitmesi beklenir; vazgeçilmez
+  wait_update_lock
   [ -f "$PREV_FILE" ] || die 'Dönülecek önceki sürüm kaydı yok (bu kurulumda henüz bu özelliği bilen bir güncelleme yapılmamış).'
   require_node
   local current was=0
