@@ -36,7 +36,8 @@ fs.rmSync(path.join(dist, 'stage'), { recursive: true, force: true });
 fs.rmSync(zip, { force: true });
 fs.mkdirSync(stage, { recursive: true });
 
-const FILES = ['src', 'public', 'chrome-eklentisi', 'atolye.ps1', 'package.json', 'package-lock.json', 'README.md', 'LICENSE', '.env.example'];
+// atolye.sh: Mac kurulumu da aynı paketten yapılır (Kur.command). Önceden pakette yoktu; Mac'te paketten kurulamıyordu.
+const FILES = ['src', 'public', 'chrome-eklentisi', 'atolye.ps1', 'atolye.sh', 'package.json', 'package-lock.json', 'README.md', 'LICENSE', '.env.example'];
 for (const f of FILES) fs.cpSync(path.join(ROOT, f), path.join(stage, f), { recursive: true });
 
 if (full) {
@@ -97,6 +98,18 @@ fs.writeFileSync(path.join(stage, 'Kaldir.bat'), [
   '',
 ].join('\r\n'));
 
+// Mac: \u00E7ift t\u0131klanarak ya da Terminal'den \u00E7al\u0131\u015Ft\u0131r\u0131lan kurulum dosyas\u0131 (LF sat\u0131r sonu). Windows'ta haz\u0131rlanan zip
+// dosya izinlerini ta\u015F\u0131mad\u0131\u011F\u0131ndan \u00E7ift t\u0131klama \u00E7al\u0131\u015Fmayabilir; KURULUM.txt Terminal yolunu da anlat\u0131r.
+fs.writeFileSync(path.join(stage, 'Kur.command'), [
+  '#!/bin/bash',
+  '# At\u00F6lye kurulumu (macOS): bu klas\u00F6rdeki atolye.sh ile ~/Library/Application Support/Atolye alt\u0131na kurar',
+  'cd "$(dirname "$0")" || exit 1',
+  'bash ./atolye.sh kur',
+  'echo',
+  'read -r -p "Kapatmak i\u00E7in Enter\'a bas\u0131n " _',
+  '',
+].join('\n'), { mode: 0o755 });
+
 const BOM = '\uFEFF';
 fs.writeFileSync(path.join(stage, 'KURULUM.txt'), BOM + [
   `Atölye ${pkg.version}${commit ? ` (${commit})` : ''}${full ? ' — tam paket' : ''}`,
@@ -144,7 +157,17 @@ fs.writeFileSync(path.join(stage, 'KURULUM.txt'), BOM + [
   '  dosyasını düzenleyin.',
   '',
   'Komutlar (kurulum klasöründe)',
-  '  atolye.ps1 baslat | durdur | durum | otomatik-ac | otomatik-kapat | kaldir',
+  '  atolye.ps1 baslat | durdur | durum | otomatik-ac | otomatik-kapat | geri-don | kaldir',
+  '',
+  'macOS',
+  '  1. Node.js kurulu değilse https://nodejs.org adresinden LTS sürümünü kurun (tam paketin içindeki',
+  '     Node.js yalnızca Windows içindir).',
+  '  2. Zip dosyasını çıkarın.',
+  '  3. Terminal\'i açın, "bash " yazın (sonunda bir boşluk), çıkardığınız klasördeki Kur.command',
+  '     dosyasını Terminal penceresine sürükleyip bırakın ve Enter\'a basın.',
+  '     (Kur.command\'a çift tıklamak da olur; macOS izin vermezse Terminal yolunu kullanın.)',
+  '  Atölye ~/Library/Application Support/Atolye klasörüne kurulur, Uygulamalar klasörüne "Atölye"',
+  '  eklenir. Komutlar: bash atolye.sh baslat | durdur | durum | guncelle | geri-don | kaldir',
   '',
 ].join('\r\n'));
 

@@ -32,6 +32,13 @@ test('masaüstü uygulamasının dosyaları pakete girecek yerde (src altında) 
     assert.ok(fs.existsSync(path.join(ROOT, 'src', 'masaustu', f)), f);
 });
 
+test('dağıtım paketi Mac kurulum dosyalarını da içerir (atolye.sh, Kur.command)', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'scripts', 'paket.mjs'), 'utf8');
+  const files = /const FILES = \[([^\]]*)\]/.exec(src)?.[1] || '';
+  for (const f of ['atolye.ps1', 'atolye.sh', 'package.json', 'src', 'public']) assert.ok(files.includes(`'${f}'`), `pakette ${f} yok`);
+  assert.match(src, /'Kur\.command'/);
+});
+
 // ---------- macOS: atolye.sh ----------
 const bash = (() => { try { execFileSync('bash', ['--version'], { stdio: 'ignore' }); return 'bash'; } catch { return null; } })();
 

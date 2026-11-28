@@ -90,10 +90,15 @@ is_atolye_dir() { [ -n "${1:-}" ] && [ -f "$1/package.json" ] && grep -q '"name"
 SCRIPT_DIR=''
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; fi
 
+# Betik bir dağıtım paketinin (zip) çıkarıldığı klasörden mi çalışıyor? (.paket var, kurulmuş kopya değil: kurulum
+# klasörüne .kurulu konur). Öyleyse dosyalar oradan asıl kurulum klasörüne kopyalanır (Windows'taki Kur.bat gibi).
+FROM_PACKAGE=0
+if is_atolye_dir "$SCRIPT_DIR" && [ -f "$SCRIPT_DIR/.paket" ] && [ ! -f "$SCRIPT_DIR/.kurulu" ]; then FROM_PACKAGE=1; fi
+
 resolve_install_dir() {
   if [ -n "$KLASOR" ]; then mkdir -p "$KLASOR" 2>/dev/null; (cd "$KLASOR" 2>/dev/null && pwd) || echo "$KLASOR"; return; fi
   if [ -n "${ATOLYE_KLASOR:-}" ]; then mkdir -p "$ATOLYE_KLASOR" 2>/dev/null; (cd "$ATOLYE_KLASOR" 2>/dev/null && pwd) || echo "$ATOLYE_KLASOR"; return; fi
-  if is_atolye_dir "$SCRIPT_DIR"; then echo "$SCRIPT_DIR"; return; fi
+  if [ "$FROM_PACKAGE" = 0 ] && is_atolye_dir "$SCRIPT_DIR"; then echo "$SCRIPT_DIR"; return; fi
   echo "$HOME/Library/Application Support/Atolye"
 }
 INSTALL_DIR="$(resolve_install_dir)"
@@ -272,7 +277,29 @@ download_archive() {
   curl -fsSL --retry 2 "$ARCHIVE_URL" | tar -xz --strip-components 1 -C "$1"
 }
 
+# Pakette uygulamaya ait dosyalar (Windows'a özgü Kur.bat, runtime\node.exe vb. kopyalanmaz)
+PACKAGE_ITEMS='src public scripts chrome-eklentisi package.json package-lock.json atolye.sh atolye.ps1 README.md LICENSE .env.example node_modules'
+install_from_package() {
+  local item
+  step "Paketten kuruluyor: $SCRIPT_DIR → $INSTALL_DIR"
+  mkdir -p "$INSTALL_DIR" || die "Klasör oluşturulamadı: $INSTALL_DIR"
+  for item in $PACKAGE_ITEMS; do
+    [ -e "$SCRIPT_DIR/$item" ] || continue
+    rm -rf "${INSTALL_DIR:?}/$item"
+    cp -R "$SCRIPT_DIR/$item" "$INSTALL_DIR/" || die "Kopyalanamadı: $item"
+  done
+  date '+%Y-%m-%dT%H:%M:%S' > "$INSTALL_DIR/.kurulu"
+  is_atolye_dir "$INSTALL_DIR" || die 'Paketten kurulamadı: kurulum klasöründe Atölye bulunamadı.'
+  ok "Paketten kuruldu (sürüm $(ver_of "$INSTALL_DIR"))"
+}
+
 install_files() {
+  # Paketin çıkarıldığı klasörden çalışıyorsa: paketteki sürüm kurulur (kurulu sürümün üstüne de; ayarlar korunur)
+  if [ "$FROM_PACKAGE" = 1 ] && [ "$SCRIPT_DIR" != "$INSTALL_DIR" ]; then
+    if is_atolye_dir "$INSTALL_DIR" && [ -d "$INSTALL_DIR/.git" ]; then ok "Kurulum klasörü git ile yönetiliyor, paket kopyalanmadı: $INSTALL_DIR"; return; fi
+    install_from_package
+    return
+  fi
   if is_atolye_dir "$INSTALL_DIR"; then ok "Kurulum klasörü: $INSTALL_DIR"; return; fi
   if [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
     die "$INSTALL_DIR boş değil ve bir Atölye klasörü değil. --klasor ile başka bir yer seçin."
