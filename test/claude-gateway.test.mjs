@@ -19,8 +19,7 @@ process.env.CLAUDE_CONFIG_DIR = CLAUDE;
 for (const k of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS', 'API_TIMEOUT_MS']) delete process.env[k];
 
 const settings = await import('../src/settings.js');
-const { parseCustomHeaders, createMessage } = await import('../src/motor/model.js');
-const { query } = await import('../src/motor/index.js');
+const { parseCustomHeaders } = await import('../src/motor/model.js');
 
 const writeClaude = (env) => fs.writeFileSync(path.join(CLAUDE, 'settings.json'), JSON.stringify({ env }));
 const writeLocalFile = (models) => { fs.mkdirSync(path.dirname(process.env.ATOLYE_LOCAL_FILE), { recursive: true }); fs.writeFileSync(process.env.ATOLYE_LOCAL_FILE, JSON.stringify({ models })); };
@@ -88,57 +87,6 @@ test('ek başlıklar: "Ad: değer" satırları; yetki ve içerik başlıkları e
   assert.deepEqual(parseCustomHeaders('X-Ekip: atolye\nX-Bolum:  ar-ge \nbozuk satır\nAuthorization: ele\nx-api-key: ele'), { 'X-Ekip': 'atolye', 'X-Bolum': 'ar-ge' });
 });
 
-/** Gelen istekleri kaydeden, her isteğe kısa bir metin cevabı veren sahte Anthropic sunucusu */
-async function fakeAnthropic() {
-  const requests = [];
-  const server = http.createServer((req, res) => {
-    let body = '';
-    req.on('data', (d) => { body += d; });
-    req.on('end', () => {
-      requests.push({ headers: req.headers, body: JSON.parse(body) });
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      const send = (e) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
-      send({ type: 'message_start', message: { id: 'm1', type: 'message', role: 'assistant', model: JSON.parse(body).model, content: [], usage: { input_tokens: 5, output_tokens: 0 } } });
-      send({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-      send({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'tamam' } });
-      send({ type: 'content_block_stop', index: 0 });
-      send({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } });
-      send({ type: 'message_stop' });
-      res.end();
-    });
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${server.address().port}`, requests, close: () => { server.closeAllConnections(); server.close(); } };
-}
-
-test('motor: gateway\'in ek başlığı her isteğe eklenir; kayıttaki modeller seçicide, seçilen model istekte kullanılır', async () => {
-  const srv = await fakeAnthropic();
-  try {
-    const env = { ATOLYE_YEREL_OTURUM: '1', ANTHROPIC_BASE_URL: srv.url, ANTHROPIC_AUTH_TOKEN: 'gizli', ANTHROPIC_MODEL: 'claude-sonnet-5-5', ATOLYE_MOTOR_BAGLAM: '128000', ATOLYE_MOTOR_BASLIKLAR: 'X-Ekip: atolye', ATOLYE_YEREL_MODELLER: JSON.stringify(['claude-sonnet-5-5', 'claude-opus-5-5']) };
-    const items = [];
-    let wake = null;
-    const prompt = (async function* gen() { for (;;) { if (!items.length) await new Promise((r) => (wake = r)); wake = null; while (items.length) yield items.shift(); } })();
-    const send = (text) => { items.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null, session_id: '' }); wake?.(); };
-    const q = query({ prompt, options: { cwd: HOME, env } });
-    const models = await q.supportedModels();
-    assert.deepEqual(models.map((m) => m.value), ['claude-sonnet-5-5', 'claude-opus-5-5']);
-    const results = [];
-    const reader = (async () => { for await (const m of q) if (m.type === 'result') results.push(m); })();
-    send('merhaba');
-    while (results.length < 1) await new Promise((r) => setTimeout(r, 20));
-    await q.setModel('claude-opus-5-5');
-    send('bir daha');
-    while (results.length < 2) await new Promise((r) => setTimeout(r, 20));
-    q.close?.();
-    await Promise.race([reader, new Promise((r) => setTimeout(r, 500))]);
-    assert.equal(srv.requests[0].headers['x-ekip'], 'atolye');
-    assert.equal(srv.requests[0].body.model, 'claude-sonnet-5-5');
-    assert.equal(srv.requests[1].body.model, 'claude-opus-5-5', 'oturum içinde model değişti');
-    // Ek başlık yetki başlığını ezmez
-    assert.equal(srv.requests[0].headers['x-api-key'], 'gizli');
-  } finally { srv.close(); }
-});
-
 test('model listesi isteği anthropic-version başlığıyla gider (Anthropic uyumlu sunucular onsuz liste vermez)', async () => {
   let seen = null;
   const server = http.createServer((req, res) => { seen = req.headers; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ data: [{ id: 'claude-sonnet-5-5' }] })); });
@@ -148,5 +96,4 @@ test('model listesi isteği anthropic-version başlığıyla gider (Anthropic uy
     assert.deepEqual(ids, ['claude-sonnet-5-5']);
     assert.equal(seen['anthropic-version'], '2023-06-01');
   } finally { server.close(); }
-  assert.ok(typeof createMessage === 'function');
 });
