@@ -591,7 +591,11 @@ Tarayıcı (public/)  ⇄  WebSocket  ⇄  Node.js sunucusu (src/)  →  Claude 
 
 ## Lisans ve sorumluluk
 
-MIT lisansı (bkz. `LICENSE`): yazılım olduğu gibi, hiçbir garanti verilmeden sunulur.
+**Atölye Kullanım Lisansı** (bkz. `LICENSE`): telif hakkı Mustafa Ergan, tüm hakları saklıdır. Kişisel ve kurum içi
+kullanım, kaynağı okumak ve kendi kullanımınız için değiştirmek serbesttir. Yeniden dağıtım, satış, başka bir ürüne
+kopyalama ve **yapay zekâ / makine öğrenmesi amacıyla kullanım (eğitim, ince ayar, veri kümesi, toplu kazıma)
+yasaktır.** Yazılım olduğu gibi, hiçbir garanti verilmeden sunulur. 0.51.0 ve öncesi MIT lisansıyla yayınlanmıştır; o
+sürümler için MIT koşulları geçerli kalır.
 
 Atölye yalnızca bir arayüzdür; Claude Code, GitHub Copilot ve bağlanan servislerin (Jira, Confluence, Bitbucket, Graylog,
 Jenkins, Fortify, SonarQube, WebLogic) lisansını içermez. Bağlantılar üzerinden getirilen veriler, sorularla birlikte seçilen yapay

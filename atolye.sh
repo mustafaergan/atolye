@@ -16,7 +16,9 @@
 #   kisayol-ac      ~/Applications içine Atölye uygulamasını koyar.   kisayol-kapat   Kaldırır.
 #   masaustu-ac     Atölye'yi Chrome ya da Edge'in uygulama penceresinde (adres çubuğu olmadan) açar.
 #   masaustu-kapat  Atölye varsayılan tarayıcıda açılır.
-#   kaldir          Atölye'yi kaldırır (onay ister; --evet ile sormaz). Git ile indirilmiş klasörlere ve ~/.claude
+#   geri-don        Son güncellemeden önceki sürüme döner (kişisel verilere dokunmaz); otomatik güncelleme o sürümü
+#                   bir daha kendiliğinden kurmaz.
+#   kaldir         Atölye'yi kaldırır (onay ister; --evet ile sormaz). Git ile indirilmiş klasörlere ve ~/.claude
 #                   içindeki sohbet geçmişine dokunmaz; ~/.atolye yalnızca --veriler ile silinir.
 #
 # Seçenekler: --klasor <yol>  --tarayici-acma  --evet  --veriler  --kabul
@@ -55,7 +57,7 @@ while [ $# -gt 0 ]; do
 done
 KOMUT="${KOMUT:-kur}"
 case "$KOMUT" in
-  kur|baslat|durdur|guncelle|durum|otomatik-ac|otomatik-kapat|kisayol-ac|kisayol-kapat|masaustu-ac|masaustu-kapat|ayarlar|kosullar|kaldir|yardim) ;;
+  kur|baslat|durdur|guncelle|durum|otomatik-ac|otomatik-kapat|kisayol-ac|kisayol-kapat|masaustu-ac|masaustu-kapat|ayarlar|kosullar|geri-don|kaldir|yardim) ;;
   *) echo "Bilinmeyen komut: $KOMUT (yardım için: bash atolye.sh yardim)" >&2; exit 2 ;;
 esac
 
@@ -106,6 +108,10 @@ APP_BUNDLE="$APPS_DIR/$APP_NAME.app"
 AGENTS_DIR="${ATOLYE_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 AGENT_PLIST="$AGENTS_DIR/$LABEL.plist"
 DATA_DIR="$HOME/.atolye"
+# Geri dönüş: son güncellemeden önceki sürümün kaydı (git: commit; arşiv: dosyaları) ve geri dönülen sürüm işareti
+PREV_FILE="$INSTALL_DIR/.onceki-surum.json"
+PREV_DIR="$INSTALL_DIR/.onceki-surum"
+ROLLED_FILE="$INSTALL_DIR/.geri-donulen-surum"
 
 # Dock'tan, Spotlight'tan ya da Mac açılışında çalışınca PATH kısadır: kurulumda kaydedilen PATH eklenir
 if [ -f "$PATH_FILE" ]; then
@@ -214,7 +220,10 @@ lisansı içermez. Kuruluma devam ederek şunları kabul etmiş olursunuz:
    üzerinden getirilen veriler, sorduğunuz sorularla birlikte seçtiğiniz yapay
    zekâ hizmetine gönderilir. Hangi verinin gönderilebileceğine şirketinizin
    kuralları çerçevesinde siz karar verirsiniz.
-5) Atölye MIT lisansıyla, olduğu gibi ve hiçbir garanti verilmeden sunulur.
+5) Atölye, Atölye Kullanım Lisansı ile (LICENSE dosyası; telif hakkı Mustafa
+   Ergan, tüm hakları saklıdır) olduğu gibi ve hiçbir garanti verilmeden
+   sunulur. Kişisel ve kurum içi kullanım serbesttir; yeniden dağıtım, başka
+   ürüne kopyalama ve yapay zekâ eğitiminde kullanım yasaktır.
    Kurulumdan ve kullanımdan doğacak tüm sorumluluk (veri paylaşımı, lisans
    ve şirket kurallarına uygunluk, yapılan işlemler ve sonuçları dahil)
    kurulumu yapan ve kullanan kişiye aittir; yazılımı geliştirenler sorumlu
@@ -222,7 +231,7 @@ lisansı içermez. Kuruluma devam ederek şunları kabul etmiş olursunuz:
 EOF
 }
 confirm_terms() {
-  local version=2 marker="$DATA_DIR/kullanim-kosullari-kabul.txt" a=''
+  local version=3 marker="$DATA_DIR/kullanim-kosullari-kabul.txt" a=''
   if [ -f "$marker" ] && grep -Eq "Koşul sürümü: ${version}([^0-9]|$)" "$marker" 2>/dev/null; then ok 'Kullanım koşulları daha önce kabul edilmiş'; return; fi
   echo ''
   terms_lines | sed 's/^/  /'
@@ -245,10 +254,22 @@ git_usable() {
   if is_mac && [ "$(command -v git)" = /usr/bin/git ]; then xcode-select -p >/dev/null 2>&1 || return 1; fi
   return 0
 }
-# Depodaki son sürümü arşiv olarak $1 klasörüne açar
+# Güncelleme dalı: kurulu sürümün package.json'ındaki "guncelleme.dal" (yoksa main). Basamaklı güncelleme için:
+# ör. 0.52 "surum-1" dalını izler, 1.0'a ancak 0.52'den geçilir. ATOLYE_UPDATE_BRANCH ile değiştirilebilir.
+update_branch() {
+  local b="${ATOLYE_UPDATE_BRANCH:-}"
+  [ -z "$b" ] && b="$(tr -d '\n' < "$INSTALL_DIR/package.json" 2>/dev/null | sed -n 's/.*"guncelleme" *: *{[^}]*"dal" *: *"\([A-Za-z0-9._-]*\)".*/\1/p')"
+  echo "${b:-main}"
+}
+# Depodaki son sürümü arşiv olarak $1 klasörüne açar: önce izlenen dal, o yoksa main
 download_archive() {
   mkdir -p "$1" || return 1
-  curl -fsSL --retry 2 "${ATOLYE_ARCHIVE_URL:-$ARCHIVE_URL}" | tar -xz --strip-components 1 -C "$1"
+  if [ -n "${ATOLYE_ARCHIVE_URL:-}" ]; then curl -fsSL --retry 2 "$ATOLYE_ARCHIVE_URL" | tar -xz --strip-components 1 -C "$1"; return; fi
+  local b
+  b="$(update_branch)"
+  if [ "$b" != main ] && curl -fsSL --retry 2 "https://github.com/mustafaergan/atolye/archive/refs/heads/$b.tar.gz" | tar -xz --strip-components 1 -C "$1" 2>/dev/null; then return 0; fi
+  rm -rf "${1:?}"/* 2>/dev/null
+  curl -fsSL --retry 2 "$ARCHIVE_URL" | tar -xz --strip-components 1 -C "$1"
 }
 
 install_files() {
@@ -517,12 +538,18 @@ update_atolye() {
   is_atolye_dir "$INSTALL_DIR" || die "Kurulum bulunamadı: $INSTALL_DIR. Önce 'kur' komutunu çalıştırın."
   [ -f "$UPDATE_LOCK" ] && [ -z "$(find "$UPDATE_LOCK" -mmin +15 2>/dev/null)" ] && die 'Başka bir güncelleme şu an sürüyor; bitmesini bekleyin.'
   require_node
-  local before after
+  local before after branch old_ver new_ver
+  old_ver="$(ver_of "$INSTALL_DIR")"
   if [ -d "$INSTALL_DIR/.git" ]; then
     cd "$INSTALL_DIR" || die "Klasöre girilemedi: $INSTALL_DIR"
     before="$(git rev-parse HEAD)"
     step 'Son sürüm indiriliyor…'
     git fetch --quiet || die 'Son sürüm indirilemedi (git fetch). Çalışan sürüme dokunulmadı.'
+    # Basamaklı güncelleme: izlenen dal depoda varsa bu klasör artık onu izler; yoksa main'de kalınır
+    branch="$(update_branch)"
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+      git branch --quiet --set-upstream-to="origin/$branch" >/dev/null 2>&1 && [ "$branch" != main ] && ok "Güncelleme dalı: $branch"
+    fi
     after="$(git rev-parse '@{u}' 2>/dev/null)" || die 'Bu klasör bir uzak dalı izlemiyor; güncelleme yapılamadı.'
     if [ "$before" = "$after" ]; then ok "Zaten güncel (${before:0:7})"; return 0; fi
     touch "$UPDATE_LOCK"
@@ -534,20 +561,79 @@ update_atolye() {
       rm -f "$UPDATE_LOCK"
       die "Kütüphaneler kurulamadı (şirket ağı npm erişimini engelliyor olabilir). Önceki sürüme (${before:0:7}) geri dönüldü."
     fi
+    printf '{"version":"%s","commit":"%s","tarih":"%s"}\n' "$old_ver" "$before" "$(date '+%Y-%m-%dT%H:%M:%S')" > "$PREV_FILE"
     ok "Güncellendi: ${before:0:7} → ${after:0:7}"
   else
     update_from_archive || return 1
   fi
-  rm -f "$UPDATE_LOCK"
+  new_ver="$(ver_of "$INSTALL_DIR")"
   install_env
   [ -d "$APP_BUNDLE" ] && enable_shortcut >/dev/null
-  if is_running; then
-    stop_atolye >/dev/null
-    wait_port_free || true
-    TARAYICI_ACMA=1
-    start_atolye
+  if ! is_running; then rm -f "$UPDATE_LOCK"; return 0; fi
+  # Yeni sürüm gerçekten açılıyor mu? Açılmazsa (çökerse) önceki sürüme dönülür; o sürüm bir daha kendiliğinden kurulmaz
+  stop_atolye >/dev/null
+  wait_port_free || true
+  TARAYICI_ACMA=1
+  : > "$LOG_FILE"
+  step 'Yeni sürüm başlatılıyor…'
+  if start_server 60 && { local i; for ((i = 0; i < 30; i++)); do is_atolye_http "$(get_port)" && break; sleep 0.5; done; is_atolye_http "$(get_port)"; }; then
+    rm -f "$UPDATE_LOCK"
+    ok "Çalışıyor: $(get_url)"
     dim 'Tarayıcıda sayfayı yenileyin.'
+    return 0
   fi
+  warn 'Yeni sürüm başlatılamadı. Son kayıtlar:'
+  tail -15 "$LOG_FILE" 2>/dev/null | sed 's/^/    /'
+  stop_atolye >/dev/null; wait_port_free || true
+  echo "$new_ver" > "$ROLLED_FILE"
+  rm -f "$UPDATE_LOCK"
+  if restore_previous; then
+    start_server 45 >/dev/null && ok "Önceki sürüme ($old_ver) dönüldü, Atölye yeniden çalışıyor." && return 1
+    die "Yeni sürüm ($new_ver) açılmadı; önceki sürüme ($old_ver) dönüldü ama Atölye başlatılamadı. Uygulamalar klasöründeki Atölye ile açın."
+  fi
+  die "Yeni sürüm ($new_ver) açılmadı ve önceki sürüme dönülemedi. Kayıtlar: $LOG_FILE"
+}
+
+# Önceki sürümü yerine koyar (git: kayıtlı commit; arşiv: .onceki-surum altındaki dosyalar). Kişisel verilere dokunmaz.
+restore_previous() {
+  [ -f "$PREV_FILE" ] || return 1
+  if [ -d "$INSTALL_DIR/.git" ]; then
+    local commit
+    commit="$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$PREV_FILE")"
+    [ -n "$commit" ] || return 1
+    (cd "$INSTALL_DIR" && git reset --keep --quiet "$commit" && npm install --no-audit --no-fund --loglevel=error >/dev/null 2>&1) || return 1
+  else
+    [ -d "$PREV_DIR/src" ] || return 1
+    local item
+    for item in "$PREV_DIR"/* "$PREV_DIR"/.env.example; do
+      [ -e "$item" ] || continue
+      rm -rf "${INSTALL_DIR:?}/$(basename "$item")"
+      mv "$item" "$INSTALL_DIR/"
+    done
+    rm -rf "$PREV_DIR"
+    (cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error >/dev/null 2>&1)
+  fi
+  rm -f "$PREV_FILE"
+  return 0
+}
+
+# Elle geri dönüş: "bash atolye.sh geri-don"
+undo_update() {
+  is_atolye_dir "$INSTALL_DIR" || die "Kurulum bulunamadı: $INSTALL_DIR"
+  [ -f "$UPDATE_LOCK" ] && [ -z "$(find "$UPDATE_LOCK" -mmin +15 2>/dev/null)" ] && die 'Bir güncelleme şu an sürüyor; bitmesini bekleyin.'
+  [ -f "$PREV_FILE" ] || die 'Dönülecek önceki sürüm kaydı yok (bu kurulumda henüz bu özelliği bilen bir güncelleme yapılmamış).'
+  require_node
+  local current was=0
+  current="$(ver_of "$INSTALL_DIR")"
+  step "Önceki sürüme dönülüyor ($current → $(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$PREV_FILE"))…"
+  is_running && was=1
+  touch "$UPDATE_LOCK"
+  [ "$was" = 1 ] && { stop_atolye >/dev/null; wait_port_free || true; }
+  if ! restore_previous; then rm -f "$UPDATE_LOCK"; die 'Önceki sürüme dönülemedi: klasörde elle yapılmış değişiklikler olabilir.'; fi
+  echo "$current" > "$ROLLED_FILE"
+  rm -f "$UPDATE_LOCK"
+  ok "Önceki sürüme dönüldü: $(ver_of "$INSTALL_DIR")"
+  if [ "$was" = 1 ]; then TARAYICI_ACMA=1; start_atolye; fi
 }
 
 ver_of() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -1; }
@@ -564,7 +650,9 @@ update_from_archive() {
   if [ "$latest" = "$current" ] && [ "${ATOLYE_ZORLA:-}" != 1 ]; then rm -rf "$tmp"; ok "Zaten güncel ($current)"; return 0; fi
   touch "$UPDATE_LOCK"
   step "Güncelleniyor: $current → $latest"
-  backup="$tmp/yedek"
+  # Eski dosyalar .onceki-surum altında kalır: yeni sürüm açılmazsa ya da "geri-don" ile dönülür (bir sonraki güncellemeye kadar)
+  backup="$PREV_DIR"
+  rm -rf "$backup"
   mkdir -p "$backup"
   for item in src public scripts chrome-eklentisi package.json package-lock.json atolye.sh atolye.ps1 README.md LICENSE .env.example; do
     [ -e "$INSTALL_DIR/$item" ] && mv "$INSTALL_DIR/$item" "$backup/"
@@ -575,10 +663,11 @@ update_from_archive() {
   if ! (cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error); then
     for item in "$backup"/* "$backup"/.env.example; do [ -e "$item" ] || continue; rm -rf "$INSTALL_DIR/$(basename "$item")"; mv "$item" "$INSTALL_DIR/"; done
     (cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error >/dev/null 2>&1)
-    rm -rf "$tmp"; rm -f "$UPDATE_LOCK"
+    rm -rf "$tmp" "$backup"; rm -f "$UPDATE_LOCK"
     die "Kütüphaneler kurulamadı (şirket ağı npm erişimini engelliyor olabilir). Önceki sürüme ($current) geri dönüldü."
   fi
   rm -rf "$tmp"
+  printf '{"version":"%s","commit":"","tarih":"%s"}\n' "$current" "$(date '+%Y-%m-%dT%H:%M:%S')" > "$PREV_FILE"
   ok "Güncellendi: $current → $latest"
 }
 
@@ -664,6 +753,7 @@ case "$KOMUT" in
   masaustu-kapat) disable_window ;;
   ayarlar) show_settings ;;
   kosullar) terms_lines ;;
+  geri-don) undo_update ;;
   kaldir) uninstall_atolye ;;
   yardim) sed -n '2,27p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//' ;;
 esac

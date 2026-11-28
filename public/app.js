@@ -2430,7 +2430,9 @@ function settingsApp() {
     toggle('autostart', T('Mac açılışında arka planda başlat'), T('Bilgisayar açıldığında Atölye hazır olur; kapalıysa ilk açılış birkaç saniye sürer.')),
     el('div', { class: 'links-actions' },
       el('span', { class: 'settings-version', text: T('Atölye sürümü: {v}', { v: d.version || '?' }) }),
-      el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } })),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
+      rollbackButton()),
+    ...settingsGecis(),
   ];
   return [
     a.supported ? [
@@ -2443,8 +2445,65 @@ function settingsApp() {
     ] : sNote(T('Masaüstü uygulaması, kısayol ve otomatik başlatma seçenekleri yalnızca Windows ve Mac kurulumunda kullanılabilir.')),
     el('div', { class: 'links-actions' },
       el('span', { class: 'settings-version', text: T('Atölye sürümü: {v}', { v: d.version || '?' }) }),
-      el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } })),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
+      rollbackButton()),
+    ...settingsGecis(),
   ];
+}
+
+// Atölye 1.0 geçişine hazırlık raporu (sunucu: src/gecis/onrapor.js). Geçişin bu bilgisayarda ne bulacağını gösterir;
+// diske rapor dışında hiçbir şey yazılmamıştır. "Raporu kopyala" sorun bildirmek içindir (gizli değer içermez).
+function settingsGecis() {
+  if (!settingsUi.gecis) {
+    settingsUi.gecis = { loading: true };
+    fetch('/api/gecis/on-rapor').then((r) => r.json()).catch(() => ({})).then((d) => { settingsUi.gecis = { rapor: d.rapor || null }; if (settingsUi.tab === 'app') renderSettings(); });
+  }
+  const g = settingsUi.gecis;
+  const r = g.rapor;
+  const head = el('div', { class: 'command-head', text: T('Atölye 1.0 geçişine hazırlık') });
+  const run = el('button', { type: 'button', class: 'btn ghost', text: g.running ? T('Hazırlanıyor…') : r ? T('Yeniden denetle') : T('Şimdi denetle'), disabled: g.running, onclick: async () => {
+    settingsUi.gecis = { ...g, running: true }; renderSettings();
+    const d = await fetch('/api/gecis/on-rapor', { method: 'POST' }).then((x) => x.json()).catch(() => ({}));
+    settingsUi.gecis = { rapor: d.rapor || r }; renderSettings();
+  } });
+  if (g.loading) return [head, sNote(T('Yükleniyor…'))];
+  if (!r) return [head, sNote(T('Atölye 1.0\'a geçişte sohbetleriniz ve ayarlarınız yeni yapıya aktarılacak. Bu denetim geçişi hiçbir şeyi değiştirmeden dener ve bu bilgisayarda ne bulduğunu gösterir. Birkaç dakika içinde kendiliğinden yapılır.')), el('div', { class: 'links-actions' }, run)];
+  const access = { gateway: T('şirket gateway\'i ({host})', { host: r.claude.sunucu }), 'api-anahtari': T('API anahtarı'), abonelik: T('claude.ai aboneliği'), 'bulut-saglayici': T('bulut sağlayıcı (Bedrock / Vertex)'), yok: T('kullanılmıyor') }[r.claude.tur] || r.claude.tur;
+  const o = r.oturumlar;
+  const lines = [
+    T('Claude erişimi: {v}', { v: access }),
+    T('Claude sohbetleri: {n} (aktarılabilir: {ok}, sorunlu: {bad}{unread})', { n: o.toplam, ok: o.donusturulebilen + o.bos, bad: o.sorunlu, unread: o.okunamayan ? `, ${T('okunamayan: {n}', { n: o.okunamayan })}` : '' }),
+    T('Bağlantılar: {v}', { v: r.baglantilar.servisler.join(', ') || T('yok') }),
+    r.disk.yeterli === false ? T('Disk: geçiş için yaklaşık {need} MB gerekiyor, {free} MB boş. Yer açmanız gerekecek.', { need: r.disk.gerekenMB, free: r.disk.bosMB }) : T('Disk: yeterli'),
+  ];
+  const warn = r.claude.tur === 'abonelik'
+    ? T('claude.ai aboneliği Atölye 1.0\'da kullanılamayacak. Sohbetleriniz yine aktarılacak; Claude\'u bir API anahtarı ya da şirket gateway\'iyle kullanmaya devam edebilir, GitHub Copilot ya da yerel bir model seçebilirsiniz.')
+    : r.claude.tur === 'bulut-saglayici' ? T('Bedrock / Vertex ayarı 1.0\'a kendiliğinden aktarılamayacak; geçişten sonra Ayarlar\'dan bağlantı eklemeniz gerekecek.') : '';
+  return [
+    head,
+    el('div', { class: 'links-result' }, lines.map((t) => el('div', { text: t }))),
+    warn && sNote(warn, 'err'),
+    el('div', { class: 'links-actions' },
+      el('span', { class: 'settings-version', text: T('Son denetim: {at}', { at: fmtDateTime(r.olusturma) }) }),
+      run,
+      el('button', { type: 'button', class: 'btn ghost', text: T('Raporu kopyala'), onclick: async () => {
+        try { await navigator.clipboard.writeText(JSON.stringify(r, null, 2)); setNote(T('Rapor kopyalandı. Gizli bilgi (token, parola, sohbet içeriği) içermez.'), 'ok'); } catch { setNote(T('Kopyalanamadı.'), 'err'); }
+      } })),
+  ];
+}
+
+// "Önceki sürüme dön": son güncelleme bir sorun çıkardıysa (atolye.ps1 / atolye.sh geri-don). Yalnızca kurulum betiğiyle
+// kurulmuş ve önceki sürümü saklanmış kurulumda görünür.
+function rollbackButton() {
+  const u = settingsUi.update;
+  if (!u?.canApply || !u.previous) return null;
+  return el('button', { type: 'button', class: 'btn ghost', text: T('Önceki sürüme dön ({v})', { v: u.previous }), onclick: async () => {
+    if (!confirm(T('Atölye {v} sürümüne dönecek ve yeniden başlayacak. Ayarlarınız ve sohbetleriniz korunur; bu sürüm bir daha kendiliğinden kurulmaz. Devam edilsin mi?', { v: u.previous }))) return;
+    const r = await fetch('/api/update/rollback', { method: 'POST' }).then((x) => x.json()).catch(() => ({ started: false }));
+    if (!r.started) { setNote(T('Önceki sürüme dönüş başlatılamadı.'), 'err'); return; }
+    settingsDlg.close();
+    refreshJourney();
+  } });
 }
 
 function settingsClaude() {
@@ -2828,7 +2887,8 @@ $('#settingsBtn').onclick = async () => {
   settingsUi.note = null;
   settingsUi.usage = null;
   benefitUi.status = null;
-  await Promise.all([loadSettings(), loadEngines(true)]);
+  settingsUi.gecis = null;
+  [settingsUi.update] = await Promise.all([fetch('/api/update').then((r) => r.json()).catch(() => null), loadSettings(), loadEngines(true)]);
   renderSettings();
   settingsDlg.showModal();
 };
@@ -5459,6 +5519,7 @@ async function applyUpdate(u) {
   btn.disabled = true;
   status.textContent = T('Güncelleniyor… Atölye birazdan yeniden başlayacak.');
   const r = await fetch('/api/update/apply', { method: 'POST' }).then((x) => x.json()).catch(() => ({ started: false }));
+  if (r.started) refreshJourney();
   const end = Date.now() + 5 * 60_000;
   while (r.started && Date.now() < end) {
     await new Promise((res) => setTimeout(res, 4000));
@@ -5468,6 +5529,72 @@ async function applyUpdate(u) {
   btn.disabled = false;
   status.textContent = T('Güncelleme tamamlanamadı ya da Atölye yeniden başlamadı. Atölye çalışıyorsa nedeni kenar çubuğundaki "Kayıtlar" penceresinde yazar; çalışmıyorsa masaüstündeki Atölye kısayoluyla başlatın.');
 }
+// ---------- Güncelleme yolculuğu şeridi ----------
+// Güncelleme sürerken, çalışan işlerin bitmesi beklenirken, bir deneme olmadığında ya da güncelleme bittiğinde üstte
+// tek bir şerit görünür (bkz. src/guncelleme-yolu.js). Kullanıcıdan yalnızca kendisinin yapabileceği şey istenir;
+// gerisini Atölye yapar. Sunucu yeni sürümle dönünce sayfa kendiliğinden yenilenir.
+const journeyUi = { timer: null, lostSince: 0, current: null };
+const journeyBar = el('div', { class: 'journey-bar', id: 'journeyBar', role: 'status', 'aria-live': 'polite', hidden: true });
+document.body.append(journeyBar);
+const uiLocale = () => (getLang() === 'en' ? 'en-GB' : 'tr-TR');
+const fmtClock = (ms) => new Date(ms).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
+function fmtDateTime(v) { return new Date(v).toLocaleString(uiLocale()); }
+
+async function refreshJourney() {
+  clearTimeout(journeyUi.timer);
+  const j = await fetch('/api/guncelleme').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (j) {
+    // Sunucu yeni sürümle döndü: sayfa yeni sürümün dosyalarıyla açılsın
+    if (journeyUi.current && j.current !== journeyUi.current) { location.reload(); return; }
+    journeyUi.current = j.current;
+    journeyUi.lostSince = 0;
+  } else if (journeyUi.current && !journeyUi.lostSince) {
+    journeyUi.lostSince = Date.now();
+  }
+  renderJourney(j);
+  // Güncelleme sürerken sık, değilse seyrek bakılır
+  const active = !j || j.bekleyen?.durum === 'suruyor';
+  journeyUi.timer = setTimeout(refreshJourney, active ? 4000 : 60_000);
+}
+
+function renderJourney(j) {
+  const b = j?.bekleyen;
+  const parts = [];
+  let kind = 'info';
+  if (!j && journeyUi.lostSince) {
+    // Sunucu yeniden başlarken kısa süre cevap gelmez; 3 dakikayı geçerse kullanıcının yapması gereken tek şey söylenir
+    if (Date.now() - journeyUi.lostSince > 3 * 60_000) {
+      kind = 'warn';
+      parts.push(el('span', { text: T('Atölye yeniden başlamadı. Masaüstündeki (Mac\'te Uygulamalar klasöründeki) Atölye kısayoluyla açın; güncelleme kaldığı yerden sürer.') }));
+    } else {
+      parts.push(el('span', { class: 'spinner' }), el('span', { text: T('Atölye yeniden başlıyor… Bu sayfayı kapatmayın; birazdan kendiliğinden yenilenecek.') }));
+    }
+  } else if (b?.durum === 'suruyor') {
+    parts.push(el('span', { class: 'spinner' }), el('span', { text: T('Atölye güncelleniyor ({from} → {to}). Kapatmayın; birkaç dakika sürebilir, sayfa kendiliğinden yenilenecek.', { from: j.current, to: b.hedef }) }));
+  } else if (b?.durum === 'bosta-bekliyor') {
+    parts.push(el('span', { text: T('Atölye {to} sürümüne geçmeye hazır. Çalışan işler bitince kendiliğinden güncellenecek; sizin bir şey yapmanız gerekmiyor.', { to: b.hedef }) }));
+  } else if (b?.durum === 'basarisiz') {
+    kind = 'warn';
+    parts.push(el('span', { text: b.tukendi
+      ? T('{to} sürümüne güncelleme {n} kez denendi, olmadı. Atölye {current} ile sorunsuz çalışmaya devam ediyor.', { to: b.hedef, n: b.deneme, current: j.current })
+      : T('{to} sürümüne güncelleme bu sefer olmadı; Atölye {current} ile çalışmaya devam ediyor. Saat {clock} civarında kendiliğinden yeniden denenecek.', { to: b.hedef, current: j.current, clock: b.sonraki ? fmtClock(b.sonraki) : '?' }) }));
+    const detail = el('div', { class: 'journey-detail', hidden: true, text: `${b.sonHata || T('Nedeni kaydedilmedi.')}\n${T('Bize iletmek için kenar çubuğundaki "Kayıtlar" penceresinden "Teams için kopyala"yı kullanın.')}` });
+    parts.push(
+      el('button', { type: 'button', class: 'btn ghost', text: T('Ayrıntı'), onclick: () => { detail.hidden = !detail.hidden; } }),
+      el('button', { type: 'button', class: 'btn', text: T('Şimdi yeniden dene'), onclick: async () => { await fetch('/api/guncelleme/yeniden-dene', { method: 'POST' }).catch(() => {}); refreshJourney(); } }),
+      detail);
+  } else if (j?.sonBasari) {
+    kind = 'ok';
+    const back = j.sonBasari.to && j.sonBasari.from && j.sonBasari.to.localeCompare(j.sonBasari.from, undefined, { numeric: true }) < 0;
+    parts.push(el('span', { text: back ? T('Atölye {to} sürümüne geri döndü.', j.sonBasari) : T('Atölye {to} sürümüne güncellendi.', j.sonBasari) }),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Kapat'), onclick: async () => { journeyBar.hidden = true; await fetch('/api/guncelleme/kapat', { method: 'POST' }).catch(() => {}); } }));
+  }
+  journeyBar.hidden = !parts.length;
+  journeyBar.dataset.kind = kind;
+  journeyBar.replaceChildren(...parts);
+}
+refreshJourney();
+
 $('#updateBtn').onclick = (e) => { e.stopPropagation(); $('#updatePop').hidden = !$('#updatePop').hidden; };
 document.addEventListener('click', (e) => { if (!$('#updateWrap').contains(e.target)) $('#updatePop').hidden = true; });
 checkUpdate();

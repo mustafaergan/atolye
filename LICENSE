@@ -1,21 +1,107 @@
-MIT License
+Atölye Kullanım Lisansı 1.0
 
-Copyright (c) 2026 Mustafa Ergan
+Telif hakkı © 2026 Mustafa Ergan. Tüm hakları saklıdır.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Bu lisans, Atölye yazılımının (kaynak kodu, derlenmiş hâlleri, belgeleri, görselleri ve bunların parçaları; bundan
+sonra "Yazılım") hangi koşullarla kullanılabileceğini belirler. Yazılımı kullanan, kopyalayan ya da kaynak kodunu
+okuyan herkes bu koşulları kabul etmiş sayılır.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. İzin verilenler
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Aşağıdaki koşullara uyduğunuz sürece size ücretsiz, devredilemez, münhasır olmayan, geri alınabilir bir izin verilir:
+
+1. Yazılımı kişisel olarak ya da çalıştığınız kurumun **kendi iç işlerinde** kurmak ve kullanmak.
+2. Kaynak kodunu okumak ve incelemek.
+3. Yalnızca kendi kullanımınız ya da kurumunuzun iç kullanımı için Yazılım'ı değiştirmek (değiştirilmiş hâl de bu
+   lisansa tabidir ve dağıtılamaz).
+4. Yazılım'a hata bildirmek ve katkı önermek (önerilen katkının haklarını telif sahibine devretmiş olursunuz).
+
+2. Yasak olanlar
+
+Telif sahibinin önceden verdiği yazılı izin olmadan:
+
+1. Yazılım'ı ya da değiştirilmiş bir hâlini **yeniden dağıtmak**, yayınlamak, satmak, kiralamak, alt lisanslamak ya da
+   bir hizmet olarak başkalarına sunmak.
+2. Yazılım'ın tamamını ya da bir parçasını **başka bir ürüne, projeye ya da hizmete kopyalamak** veya ondan türev bir
+   ürün geliştirip dağıtmak.
+3. Yazılım'ı ya da herhangi bir parçasını **yapay zekâ veya makine öğrenmesi** amacıyla kullanmak: bir modelin
+   eğitiminde, ince ayarında, değerlendirilmesinde ya da bir veri kümesinde kullanmak; kodu bu amaçla toplu olarak
+   kopyalamak, taramak veya çıkarmak; bir yapay zekâ aracının Yazılım'ı yeniden üretmesini sağlamak.
+4. Telif, lisans ve sahiplik bildirimlerini kaldırmak ya da değiştirmek.
+5. Yazılım'ın adını, logosunu ya da telif sahibinin adını, telif sahibince onaylanmış izlenimi verecek biçimde
+   kullanmak.
+
+3. Üçüncü taraf bileşenler
+
+Yazılım, kendi lisanslarına tabi açık kaynak bileşenler içerir (ör. `node_modules` altındaki paketler). Bu bileşenler
+kendi lisanslarıyla kullanılır; bu lisans onların haklarını kısıtlamaz. Liste `THIRD-PARTY-NOTICES` dosyasındadır.
+Yazılım'ın birlikte çalıştığı ama içermediği programlar (ör. GitHub Copilot CLI, kullanıcının eklediği ajanlar ve
+modeller) kendi koşullarına tabidir.
+
+4. Sona erme
+
+Bu koşullardan birine uymazsanız verilen izin kendiliğinden sona erer. Sona erdiğinde Yazılım'ı kullanmayı bırakmanız
+ve elinizdeki kopyaları silmeniz gerekir.
+
+5. Garanti yok, sorumluluk yok
+
+Yazılım "OLDUĞU GİBİ" sağlanır; açık ya da örtük hiçbir garanti verilmez. Telif sahibi, Yazılım'ın kullanımından ya da
+kullanılamamasından doğan hiçbir zarardan sorumlu değildir.
+
+6. Uygulanacak hukuk
+
+Bu lisans Türkiye Cumhuriyeti hukukuna tabidir.
+
+İzin talepleri için: telif sahibi (iletişim bilgisi README'de).
+
+Atölye License 1.0 (English)
+
+Copyright © 2026 Mustafa Ergan. All rights reserved.
+
+This license sets the terms under which the Atölye software (its source code, compiled forms, documentation, images
+and any part of them; the "Software") may be used. Anyone who uses, copies or reads the source code of the Software is
+deemed to accept these terms. If the Turkish and English texts differ, the Turkish text prevails.
+
+1. Permitted
+
+Provided you comply with these terms, you are granted a free, non-transferable, non-exclusive, revocable permission to:
+
+1. Install and use the Software personally or for the **internal operations** of the organization you work for.
+2. Read and study the source code.
+3. Modify the Software solely for your own use or your organization's internal use (modified versions remain subject
+   to this license and may not be distributed).
+4. Report issues and propose contributions (by proposing a contribution you assign its rights to the copyright holder).
+
+2. Prohibited
+
+Without the prior written permission of the copyright holder, you may not:
+
+1. **Redistribute**, publish, sell, rent, sublicense or offer as a service the Software or a modified version of it.
+2. **Copy** all or any part of the Software **into another product, project or service**, or develop and distribute a
+   derivative product.
+3. Use the Software or any part of it for **artificial intelligence or machine learning** purposes: training,
+   fine-tuning or evaluating a model, or including it in a dataset; bulk copying, scraping or extracting the code for
+   such purposes; or enabling an AI tool to reproduce the Software.
+4. Remove or alter copyright, license or ownership notices.
+5. Use the name or logo of the Software or the name of the copyright holder in a way that suggests endorsement.
+
+3. Third-party components
+
+The Software includes open-source components under their own licenses (e.g. packages under `node_modules`). Those
+components are used under their own licenses, and this license does not restrict their rights. See
+`THIRD-PARTY-NOTICES`. Programs the Software works with but does not include (e.g. GitHub Copilot CLI, agents and
+models added by the user) are subject to their own terms.
+
+4. Termination
+
+If you fail to comply with any of these terms, the permission granted ends automatically. You must then stop using the
+Software and delete your copies.
+
+5. No warranty, no liability
+
+The Software is provided "AS IS", without any express or implied warranty. The copyright holder is not liable for any
+damage arising from the use of, or inability to use, the Software.
+
+6. Governing law
+
+This license is governed by the laws of the Republic of Türkiye.

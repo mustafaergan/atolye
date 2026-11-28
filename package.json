@@ -1,6 +1,9 @@
 {
   "name": "atolye",
-  "version": "0.51.0",
+  "version": "0.52.0",
+  "guncelleme": {
+    "dal": "surum-1"
+  },
   "description": "Claude Agent SDK üzerinde çalışan, kurumsal gateway uyumlu yerel kodlama arayüzü",
   "main": "src/server.js",
   "type": "module",
@@ -10,7 +13,7 @@
   "scripts": {
     "start": "node src/cli.js",
     "dev": "node --watch src/cli.js",
-    "test": "node --experimental-test-module-mocks --test --test-force-exit test/permissions.test.mjs test/manager.test.mjs test/spend.test.mjs test/i18n.test.mjs test/store.test.mjs test/copilot.test.mjs test/server.test.mjs test/integrations.test.mjs test/update.test.mjs test/repo.test.mjs test/proxy.test.mjs test/copilot-quota.test.mjs test/devtools.test.mjs test/session.test.mjs test/browser.test.mjs test/attachments.test.mjs test/testauto.test.mjs test/outlook.test.mjs test/teams.test.mjs test/oracle-client.test.mjs test/database.test.mjs test/workmode.test.mjs test/commands.test.mjs test/settings.test.mjs test/places.test.mjs test/handoff.test.mjs test/benefit.test.mjs test/kurulum.test.mjs test/kopru.test.mjs test/fikirhane.test.mjs test/tomcat.test.mjs test/chrome.test.mjs test/eklenti-paketi.test.mjs test/tempo.test.mjs test/claude-auth.test.mjs test/jobs.test.mjs",
+    "test": "node --experimental-test-module-mocks --test --test-force-exit test/permissions.test.mjs test/manager.test.mjs test/spend.test.mjs test/i18n.test.mjs test/store.test.mjs test/copilot.test.mjs test/server.test.mjs test/integrations.test.mjs test/update.test.mjs test/repo.test.mjs test/proxy.test.mjs test/copilot-quota.test.mjs test/devtools.test.mjs test/session.test.mjs test/browser.test.mjs test/attachments.test.mjs test/testauto.test.mjs test/outlook.test.mjs test/teams.test.mjs test/oracle-client.test.mjs test/database.test.mjs test/workmode.test.mjs test/commands.test.mjs test/settings.test.mjs test/places.test.mjs test/handoff.test.mjs test/benefit.test.mjs test/kurulum.test.mjs test/kopru.test.mjs test/fikirhane.test.mjs test/tomcat.test.mjs test/chrome.test.mjs test/eklenti-paketi.test.mjs test/tempo.test.mjs test/claude-auth.test.mjs test/jobs.test.mjs test/guncelleme-yolu.test.mjs test/gecis-onrapor.test.mjs",
     "paket": "node scripts/paket.mjs",
     "paket:tam": "node scripts/paket.mjs --tam",
     "eklenti": "node scripts/eklenti-paketi.mjs"
@@ -25,7 +28,7 @@
     "web-ui"
   ],
   "author": "Mustafa Ergan",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.322",
     "dompurify": "^3.4.17",

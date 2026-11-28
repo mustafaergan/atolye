@@ -1,0 +1,12 @@
+# Atölye — yapay zekâ kullanım bildirimi / AI usage notice
+#
+# Bu depodaki kod ve belgeler Atölye Kullanım Lisansı 1.0 ile korunur (bkz. LICENSE). Yapay zekâ ya da makine
+# öğrenmesi modellerinin eğitiminde, ince ayarında, değerlendirilmesinde ya da bir veri kümesinde kullanılması ve bu
+# amaçla toplu olarak kopyalanması, taranması ya da çıkarılması yasaktır.
+#
+# The code and documents in this repository are protected by the Atölye License 1.0 (see LICENSE). Using them to
+# train, fine-tune or evaluate artificial intelligence or machine learning models, including them in a dataset, or
+# bulk copying, scraping or extracting them for such purposes is prohibited.
+
+User-Agent: *
+Disallow: /

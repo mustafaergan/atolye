@@ -1,0 +1,168 @@
+// Güncelleme yolculuğu: kullanıcı iki ayrı güncellemeyle uğraşmasın, hiçbir adım yarıda kalıp onu mağdur etmesin.
+//
+// Kayıt: ~/.atolye/guncelleme-durumu.json (ATOLYE_STATE_FILE verilmişse onun klasöründe). Her adım bitince yazılır;
+// Atölye kapanır, bilgisayar kapanır ya da güncelleyici sunucuyu yeniden başlatırsa bir sonraki açılışta kaldığı yerden
+// devam edilir:
+//   bekleyen: { hedef, durum, deneme, baslangic, sonHata, elle }   sürmekte olan ya da yeniden denenecek güncelleme
+//     durum: 'bosta-bekliyor' (çalışan işler bitince başlayacak) | 'suruyor' (güncelleyici çalışıyor) |
+//            'basarisiz' (olmadı; Atölye son sağlıklı sürümle çalışıyor, sonra yeniden denenecek)
+//   sonSurum: Atölye'nin en son açıldığı sürüm (sürüm değiştiyse güncelleme bitmiş demektir)
+//   sonBasari: { from, to, at, kapatildi }  ekranda "güncellendi" bildirimi için
+//
+// Otomatik güncelleme (createAutoUpdater): depodaki yeni sürüm kendini "otomatik" işaretlemişse (package.json
+// "guncelleme.otomatik": true, ör. 1.0 geçişi) Atölye onu kullanıcıya sormadan kurar; ama yalnızca boştayken
+// (sohbet turu, bekleyen onay, arka plan işi, zamanlanmış iş yokken). Başarısız denemeden sonra artan aralıklarla en
+// çok 3 kez yeniden dener; olmazsa kullanıcıya ne yapacağını söyler. Kullanıcının geri döndüğü sürüm bir daha
+// kendiliğinden kurulmaz.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const MAX_DENEME = 3;
+export const BEKLEME_MS = [30 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000]; // 1., 2., 3. denemeden sonra
+const SURUYOR_ZAMAN_ASIMI_MS = 20 * 60_000; // güncelleyici bu sürede sonuçlanmadıysa yarıda kalmıştır
+
+export const stateFile = (env = process.env) => path.join(
+  env.ATOLYE_STATE_FILE ? path.dirname(env.ATOLYE_STATE_FILE) : path.join(os.homedir(), '.atolye'),
+  'guncelleme-durumu.json',
+);
+
+function readState(file) {
+  try {
+    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return d && typeof d === 'object' ? d : {};
+  } catch { return {}; }
+}
+function writeState(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+  fs.renameSync(tmp, file); // yarım yazılmış dosya kalmaz
+}
+
+/**
+ * Güncelleme yolculuğunun kaydı. current: şu an çalışan sürüm. failureReason(): son güncelleme denemesinin
+ * çıktısından kısa bir neden (atolye-guncelle.log).
+ */
+export function createJourney({ file = stateFile(), current, now = () => Date.now(), failureReason = () => '' } = {}) {
+  let s = readState(file);
+  const save = () => { try { writeState(file, s); } catch (err) { console.warn(`[güncelleme] durum yazılamadı: ${err.message}`); } };
+
+  // Açılış: önceki açılıştan bu yana ne oldu?
+  const prev = typeof s.sonSurum === 'string' ? s.sonSurum : null;
+  const b = s.bekleyen;
+  if (prev && prev !== current) {
+    // Sürüm değişti: güncelleme (ya da geri dönüş) tamamlandı
+    s.sonBasari = { from: prev, to: current, at: new Date(now()).toISOString(), kapatildi: false };
+    if (b && b.hedef === current) s.bekleyen = null;
+    console.log(`[güncelleme] ${prev} → ${current} tamamlandı`);
+  }
+  if (s.bekleyen && s.bekleyen.durum === 'suruyor' && s.bekleyen.hedef !== current) {
+    // Güncelleyici çalıştı ama Atölye hâlâ eski sürümde açıldı: deneme başarısız (güncelleyici geri döndü ya da yarıda kaldı)
+    s.bekleyen = { ...s.bekleyen, durum: 'basarisiz', sonHata: failureReason() || s.bekleyen.sonHata || '', bitis: now() };
+    console.warn(`[güncelleme] ${current} → ${s.bekleyen.hedef} denemesi olmadı (${s.bekleyen.deneme}. deneme)`);
+  }
+  s.sonSurum = current;
+  save();
+
+  return {
+    get state() { return s; },
+    /** Güncelleme bekleniyor: çalışan işler bitince başlayacak */
+    waiting(hedef) {
+      if (s.bekleyen?.hedef === hedef && s.bekleyen.durum !== 'basarisiz') return;
+      s.bekleyen = { hedef, durum: 'bosta-bekliyor', deneme: s.bekleyen?.hedef === hedef ? s.bekleyen.deneme || 0 : 0, sonHata: s.bekleyen?.hedef === hedef ? s.bekleyen.sonHata || '' : '' };
+      save();
+    },
+    /** Güncelleyici başlatıldı */
+    started(hedef, { elle = false } = {}) {
+      const deneme = (s.bekleyen?.hedef === hedef ? s.bekleyen.deneme || 0 : 0) + 1;
+      s.bekleyen = { hedef, durum: 'suruyor', deneme, baslangic: now(), sonHata: s.bekleyen?.sonHata || '', elle };
+      save();
+    },
+    /** Güncelleyici başlatılamadı (ör. betik yok) */
+    failed(hedef, reason) {
+      s.bekleyen = { ...(s.bekleyen || { hedef, deneme: 1 }), hedef, durum: 'basarisiz', sonHata: String(reason || ''), bitis: now() };
+      save();
+    },
+    /** Sürmekte görünen ama süresi aşılmış deneme yarıda kalmış sayılır */
+    expireStale() {
+      if (s.bekleyen?.durum === 'suruyor' && now() - (s.bekleyen.baslangic || 0) > SURUYOR_ZAMAN_ASIMI_MS) {
+        s.bekleyen = { ...s.bekleyen, durum: 'basarisiz', sonHata: failureReason() || 'Güncelleme yarıda kaldı', bitis: now() };
+        save();
+      }
+    },
+    /** Yeniden deneme zamanı geldi mi? (otomatik güncelleme için) */
+    canRetry(hedef) {
+      const x = s.bekleyen;
+      if (!x || x.hedef !== hedef || x.durum !== 'basarisiz') return true;
+      if ((x.deneme || 0) >= MAX_DENEME) return false;
+      return now() - (x.bitis || 0) >= BEKLEME_MS[Math.max(0, (x.deneme || 1) - 1)];
+    },
+    /** Kullanıcı "Yeniden dene" dedi: deneme sayısı sıfırlanır */
+    resetAttempts() {
+      if (s.bekleyen) { s.bekleyen = { ...s.bekleyen, deneme: 0, durum: 'bosta-bekliyor' }; save(); }
+    },
+    dismissSuccess() {
+      if (s.sonBasari) { s.sonBasari.kapatildi = true; save(); }
+    },
+    clear() { s.bekleyen = null; save(); },
+    /** Arayüze giden özet: şeritte ne gösterileceği */
+    view() {
+      const x = s.bekleyen;
+      const out = { current, bekleyen: null, sonBasari: null };
+      if (x) {
+        const tukendi = x.durum === 'basarisiz' && (x.deneme || 0) >= MAX_DENEME;
+        const sonraki = x.durum === 'basarisiz' && !tukendi ? (x.bitis || 0) + BEKLEME_MS[Math.max(0, (x.deneme || 1) - 1)] : null;
+        out.bekleyen = { hedef: x.hedef, durum: x.durum, deneme: x.deneme || 0, sonHata: x.sonHata || '', tukendi, sonraki, elle: Boolean(x.elle) };
+      }
+      // "Güncellendi" bildirimi bir gün görünür ya da kullanıcı kapatana kadar
+      if (s.sonBasari && !s.sonBasari.kapatildi && now() - Date.parse(s.sonBasari.at) < 24 * 60 * 60_000) out.sonBasari = { from: s.sonBasari.from, to: s.sonBasari.to };
+      return out;
+    },
+  };
+}
+
+/**
+ * Otomatik güncelleyici. Her tickMs'de: depodaki sürüm otomatik işaretliyse, kurulabiliyorsa, geri dönülmüş sürüm
+ * değilse ve yeniden deneme zamanı geldiyse; Atölye boştaysa güncelleyiciyi başlatır, değilse "boşta bekliyor" yazar.
+ *   check(): checkUpdate sonucu (önbellekli)   apply(): applyUpdate   isIdle(): çalışan iş yok mu
+ */
+export function createAutoUpdater({ journey, check, apply, isIdle, tickMs = 60_000, log = console }) {
+  let busy = false;
+  async function tick() {
+    if (busy) return;
+    busy = true;
+    try {
+      journey.expireStale();
+      const u = await check();
+      if (!u?.available || !u.auto || !u.canApply || u.skipped || !u.latest) return;
+      if (journey.state.bekleyen?.durum === 'suruyor') return;
+      if (!journey.canRetry(u.latest)) return;
+      if (!isIdle()) { journey.waiting(u.latest); return; }
+      const r = apply();
+      if (r?.started) {
+        journey.started(u.latest);
+        log.log(`[güncelleme] otomatik güncelleme başlatıldı: ${u.current} → ${u.latest}`);
+      } else {
+        journey.failed(u.latest, 'Güncelleyici başlatılamadı');
+      }
+    } catch (err) {
+      log.warn?.(`[güncelleme] otomatik güncelleme denetimi: ${err.message}`);
+    } finally { busy = false; }
+  }
+  const first = setTimeout(tick, Math.min(tickMs, 15_000));
+  const timer = setInterval(tick, tickMs);
+  first.unref?.();
+  timer.unref?.();
+  return { tick, stop() { clearTimeout(first); clearInterval(timer); } };
+}
+
+/** atolye-guncelle.log'un son anlamlı satırları: başarısız denemenin kısa nedeni (anahtarlar zaten yazılmaz) */
+export function updateLogReason(file) {
+  let raw;
+  try { raw = fs.readFileSync(file); } catch { return ''; }
+  let text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString('utf16le') : raw.toString('utf8');
+  text = text.replace(/^﻿/, '');
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^(!|✗|HATA|Hata)/.test(l) || /başarısız|açılmadı|dönüldü|indirilemedi|kurulamadı/i.test(l));
+  return lines.slice(-3).join(' ').replace(/^[!✗]\s*/, '').slice(0, 400);
+}

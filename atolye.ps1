@@ -16,7 +16,9 @@
     kisayol-ac      Masaüstü kısayolunu ekler.            kisayol-kapat   Masaüstü kısayolunu kaldırır.
     masaustu-ac     Atölye'yi kendi penceresinde açan masaüstü uygulamasını hazırlar (görev çubuğuna sabitlenebilir).
     masaustu-kapat  Masaüstü uygulamasını kaldırır; Atölye tarayıcıda açılır.
-    kaldir          Atölye'yi kaldırır: durdurur, kısayolları ve otomatik başlatmayı siler, paketle
+    geri-don        Son güncellemeden önceki sürüme döner (kişisel verilere dokunmaz). Otomatik güncelleme, geri
+                    dönülen sürümü bir daha kendiliğinden kurmaz; "Şimdi güncelle" ile yine kurulabilir.
+    kaldir         Atölye'yi kaldırır: durdurur, kısayolları ve otomatik başlatmayı siler, paketle
                     kurulmuşsa kurulum klasörünü de siler (onay ister; -Evet ile sormaz). Git ile
                     indirilmiş klasörlere ve ~/.claude içindeki sohbet geçmişine dokunmaz.
 
@@ -30,7 +32,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('kur', 'baslat', 'durdur', 'guncelle', 'durum', 'otomatik-ac', 'otomatik-kapat', 'kisayol-ac', 'kisayol-kapat', 'masaustu-ac', 'masaustu-kapat', 'ayarlar', 'kosullar', 'kaldir')]
+  [ValidateSet('kur', 'baslat', 'durdur', 'guncelle', 'durum', 'otomatik-ac', 'otomatik-kapat', 'kisayol-ac', 'kisayol-kapat', 'masaustu-ac', 'masaustu-kapat', 'ayarlar', 'kosullar', 'geri-don', 'kaldir')]
   [string]$Komut = 'kur',
 
   # Kurulum klasörü. Script zaten bir Atölye klasörünün içindeyse o klasör kullanılır.
@@ -102,6 +104,11 @@ $LogFile = Join-Path $InstallDir 'atolye.log'
 # Güncelleme sürerken duran işaret dosyası (bkz. "Güncelleme kilidi")
 $UpdateLock = Join-Path $InstallDir '.guncelleniyor'
 $ScriptPath = Join-Path $InstallDir 'atolye.ps1'
+# Geri dönüş: son güncellemeden önceki sürümün kaydı (git: commit; paket: dosyaları .onceki-surum altında) ve
+# geri dönülen sürüm işareti (Atölye o sürümü bir daha kendiliğinden kurmaz)
+$PrevFile = Join-Path $InstallDir '.onceki-surum.json'
+$PrevDir = Join-Path $InstallDir '.onceki-surum'
+$RolledBackFile = Join-Path $InstallDir '.geri-donulen-surum'
 # Testlerde gerçek Masaüstü/Başlangıç klasörlerine dokunmamak için değiştirilebilir
 # Windows, klasör yoksa ya da grup ilkesiyle kapatılmışsa GetFolderPath için boş yol döndürür.
 # Önce oluşturmayı dener, sonra bilinen varsayılan yola düşer; o da olmazsa $null döner ve
@@ -311,7 +318,10 @@ function Get-TermsLines {
     '   üzerinden getirilen veriler, sorduğunuz sorularla birlikte seçtiğiniz yapay',
     '   zekâ hizmetine gönderilir. Hangi verinin gönderilebileceğine şirketinizin',
     '   kuralları çerçevesinde siz karar verirsiniz.',
-    '5) Atölye MIT lisansıyla, olduğu gibi ve hiçbir garanti verilmeden sunulur.',
+    '5) Atölye, Atölye Kullanım Lisansı ile (LICENSE dosyası; telif hakkı Mustafa',
+    '   Ergan, tüm hakları saklıdır) olduğu gibi ve hiçbir garanti verilmeden',
+    '   sunulur. Kişisel ve kurum içi kullanım serbesttir; yeniden dağıtım, başka',
+    '   ürüne kopyalama ve yapay zekâ eğitiminde kullanım yasaktır.',
     '   Kurulumdan ve kullanımdan doğacak tüm sorumluluk (veri paylaşımı, lisans',
     '   ve şirket kurallarına uygunluk, yapılan işlemler ve sonuçları dahil)',
     '   kurulumu yapan ve kullanan kişiye aittir; yazılımı geliştirenler sorumlu',
@@ -321,7 +331,7 @@ function Get-TermsLines {
 
 function Confirm-Terms {
   # Koşullar değiştiğinde sürüm artırılır; eski sürümü kabul etmiş olanlara yeniden sorulur
-  $termsVersion = '2'
+  $termsVersion = '3' # 3: 0.52.0, MIT yerine Atölye Kullanım Lisansı
   $marker = Join-Path (Join-Path $HOME '.atolye') 'kullanim-kosullari-kabul.txt'
   if ((Test-Path $marker) -and ((Get-Content $marker -Raw -Encoding UTF8) -match "Koşul sürümü: $termsVersion\b")) {
     Write-Ok "Kullanım koşulları daha önce kabul edilmiş ($((Get-Item $marker).LastWriteTime.ToString('yyyy-MM-dd')))"
@@ -1021,22 +1031,94 @@ function Repair-Install {
   }
 }
 
+function Get-InstalledVersion {
+  try { return [string](Get-Content (Join-Path $InstallDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version } catch { return '' }
+}
+
+# Güncelleme dalı: kurulu sürümün package.json'ındaki "guncelleme.dal" (yoksa main). Böylece güncellemeler basamaklı
+# yapılabilir: ör. 0.52 "surum-1" dalını izler, 1.0'a ancak 0.52'den geçilir (bkz. GECIS-PLANI). ATOLYE_UPDATE_BRANCH
+# ile değiştirilebilir. O dal depoda yoksa main kullanılır.
+function Get-UpdateBranch {
+  if ($env:ATOLYE_UPDATE_BRANCH) { return $env:ATOLYE_UPDATE_BRANCH }
+  try {
+    $p = Get-Content (Join-Path $InstallDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($p.guncelleme -and $p.guncelleme.dal -and ([string]$p.guncelleme.dal -match '^[\w.-]+$')) { return [string]$p.guncelleme.dal }
+  } catch { }
+  return 'main'
+}
+function Get-RawPackageUrl($branch) { return "https://raw.githubusercontent.com/mustafaergan/atolye/$branch/package.json" }
+
+# Geri dönüş kaydı: güncellemeden önceki sürüm (git kurulumunda commit de)
+function Save-PrevInfo([string]$version, [string]$commit) {
+  try { Set-Content $PrevFile (@{ version = $version; commit = $commit; tarih = (Get-Date -Format s) } | ConvertTo-Json) -Encoding UTF8 } catch { }
+}
+function Set-RolledBack([string]$version) {
+  try { Set-Content $RolledBackFile $version -Encoding ASCII } catch { }
+}
+
+# Yeni sürüm gerçekten açılıyor mu? Sunucu başlatılır; port ve sayfa cevabı beklenir.
+# Dönen: started (açıldı), crashed (süreç çalıştı ama açılmadı: sorun yeni sürümde). İkisi de $false ise süreç hiç
+# çalışmamıştır (kayıt dosyası boş: ör. güvenlik yazılımı gizli pencereden başlatmayı engelledi); sürümün suçu değildir.
+function Test-NewVersionStarts {
+  $eskiHata = $script:HataFirlat
+  $script:HataFirlat = $true   # bu adımdaki hatalar betiği sonlandırmaz
+  $started = $false
+  $crashed = $false
+  try {
+    $script:TarayiciAcma = $true
+    Write-Step 'Yeni sürüm başlatılıyor…'
+    Remove-Item $LogFile -Force -ErrorAction SilentlyContinue
+    try {
+      Resolve-PortConflict -Auto
+      $started = Start-Server 10
+      # Yavaş bilgisayarda (yeni dosyalar taranırken) açılış uzayabilir: süreç yaşıyorsa iki dakikaya kadar beklenir;
+      # süreç kapandıysa (çöktüyse) beklenmez
+      for ($i = 0; -not $started -and $i -lt 120 -and @(Get-ServerProcess).Count; $i++) { Start-Sleep -Seconds 1; $started = Test-Running }
+      # Port dinleniyor ama sayfa cevap vermiyorsa da açılmış sayılmaz
+      if ($started) {
+        $started = $false
+        for ($i = 0; $i -lt 30 -and -not $started; $i++) { if (Test-AtolyeHttp (Get-Port)) { $started = $true } else { Start-Sleep -Milliseconds 500 } }
+      }
+    } catch { $started = $false }
+    if (-not $started) {
+      Write-Warn 'Yeni sürüm başlatılamadı.'
+      $logText = ''
+      try { if (Test-Path $LogFile) { $logText = [string](Get-Content $LogFile -Raw -Encoding UTF8) } } catch { }
+      if ($logText.Trim()) { Write-Host '  Son kayıtlar:'; ($logText -split "`r?`n" | Select-Object -Last 15) | ForEach-Object { Write-Host "    $_" } }
+      $crashed = [bool]$logText.Trim() -or [bool]@(Get-ServerProcess).Count
+    }
+  } finally { $script:HataFirlat = $eskiHata }
+  return @{ started = $started; crashed = $crashed }
+}
+
 function Update-PackageInstall {
   $info = Read-PaketInfo $InstallDir
   $current = (Get-Content (Join-Path $InstallDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
-  $zipUrl = if ($env:ATOLYE_UPDATE_ZIP) { $env:ATOLYE_UPDATE_ZIP } else { ($RepoUrl -replace '\.git$', '') + '/archive/refs/heads/main.zip' }
+  $repoWeb = ($RepoUrl -replace '\.git$', '')
+  $branch = Get-UpdateBranch
+  # İzlenen dal yoksa (henüz yayınlanmadıysa) main'e düşülür
+  $zipUrls = if ($env:ATOLYE_UPDATE_ZIP) { @($env:ATOLYE_UPDATE_ZIP) } else { @(@("$repoWeb/archive/refs/heads/$branch.zip", "$repoWeb/archive/refs/heads/main.zip") | Select-Object -Unique) }
   $tmp = Join-Path $env:TEMP ('atolye-guncelle-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force $tmp | Out-Null
   try {
     Write-Step 'Son sürüm indiriliyor…'
     $zip = Join-Path $tmp 'atolye.zip'
-    try {
-      [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-      $oldProgress = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
-      Invoke-WebRequest -Uri $zipUrl -OutFile $zip -UseBasicParsing -TimeoutSec 120
-      $ProgressPreference = $oldProgress
-    } catch {
-      Stop-WithError "Son sürüm indirilemedi ($zipUrl): $($_.Exception.Message). Ağ bu adrese izin vermiyor olabilir; yeni paketi elle indirip Kur.bat ile kurabilirsiniz."
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $downloaded = $false
+    $lastError = ''
+    foreach ($zipUrl in $zipUrls) {
+      try {
+        $oldProgress = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+        try { Invoke-WebRequest -Uri $zipUrl -OutFile $zip -UseBasicParsing -TimeoutSec 120 } finally { $ProgressPreference = $oldProgress }
+        $downloaded = $true
+        break
+      } catch {
+        $lastError = "$zipUrl`: $($_.Exception.Message)"
+        # Dal yoksa (404) sıradaki adres denenir; ağ hatasında da denenir (aynı sonuç verirse aşağıda durulur)
+      }
+    }
+    if (-not $downloaded) {
+      Stop-WithError "Son sürüm indirilemedi ($lastError). Ağ bu adrese izin vermiyor olabilir; yeni paketi elle indirip Kur.bat ile kurabilirsiniz."
     }
     Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
     $src = Get-ChildItem (Join-Path $tmp 'x') -Directory | Select-Object -First 1
@@ -1131,39 +1213,16 @@ function Update-PackageInstall {
     #    Yeni sürüm açılırken çöküyorsa (kayıt dosyasına yazıp kapanıyorsa) önceki sürüme dönülür ve o başlatılır.
     #    Süreç hiç çalışmadıysa (kayıt dosyası boş: ör. güvenlik yazılımı gizli pencereden başlatmayı engelledi) sorun
     #    sürümde değildir: yeni sürüm yerinde kalır; Atölye penceresi ya da masaüstü kısayolu onu başlatır.
-    $eskiHata = $script:HataFirlat
-    $script:HataFirlat = $true   # bu adımdaki hatalar betiği sonlandırmaz, aşağıda ele alınır
     try { Install-EnvFile } catch { }
     $started = $true
     $crashed = $false
     if ($wasRunning) {
-      $script:TarayiciAcma = $true
-      Write-Step 'Yeni sürüm başlatılıyor…'
-      Remove-Item $LogFile -Force -ErrorAction SilentlyContinue
-      $started = $false
-      try {
-        Resolve-PortConflict -Auto
-        $started = Start-Server 10
-        # Yavaş bilgisayarda (yeni dosyalar taranırken) açılış uzayabilir: süreç yaşıyorsa iki dakikaya kadar beklenir;
-        # süreç kapandıysa (çöktüyse) beklenmez
-        for ($i = 0; -not $started -and $i -lt 120 -and @(Get-ServerProcess).Count; $i++) { Start-Sleep -Seconds 1; $started = Test-Running }
-        # Port dinleniyor ama sayfa cevap vermiyorsa da açılmış sayılmaz
-        if ($started) {
-          $started = $false
-          for ($i = 0; $i -lt 30 -and -not $started; $i++) { if (Test-AtolyeHttp (Get-Port)) { $started = $true } else { Start-Sleep -Milliseconds 500 } }
-        }
-      } catch { $started = $false }
-      if (-not $started) {
-        Write-Warn 'Yeni sürüm başlatılamadı.'
-        $logText = ''
-        try { if (Test-Path $LogFile) { $logText = [string](Get-Content $LogFile -Raw -Encoding UTF8) } } catch { }
-        if ($logText.Trim()) { Write-Host '  Son kayıtlar:'; ($logText -split "`r?`n" | Select-Object -Last 15) | ForEach-Object { Write-Host "    $_" } }
-        # Kayıt dosyasına bir şey yazıldıysa ya da süreç asılı kaldıysa sunucu çalıştırıldı ama açılamadı: sorun yeni sürümde
-        $crashed = [bool]$logText.Trim() -or [bool]@(Get-ServerProcess).Count
-      }
+      $check = Test-NewVersionStarts
+      $started = $check.started
+      $crashed = $check.crashed
     }
-    $script:HataFirlat = $eskiHata
     if ($crashed) {
+      Set-RolledBack $new.version
       Write-Step "Önceki sürüme ($($current.version)) dönülüyor…"
       Stop-Atolye
       foreach ($p in @(Get-ServerProcess)) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -1178,7 +1237,19 @@ function Update-PackageInstall {
       Stop-WithError "Yeni sürüm ($($new.version)) bu bilgisayarda açılmadı; önceki sürüme ($($current.version)) dönüldü$(if ($back) { ' ve Atölye yeniden çalışıyor.' } else { '. Atölye başlatılamadı: masaüstündeki Atölye kısayoluyla açın.' })"
     }
 
-    # 4) Temizlik: eski klasörler ancak yenisi yerine geçtikten (ve açıldıktan) sonra silinir (silinemezse zararsızdır)
+    # 4) Eski sürüm silinmez, ".onceki-surum" altına alınır: "geri-don" ile bir sonraki güncellemeye kadar dönülebilir.
+    #    Saklanamazsa (disk, kilit) eski klasörler silinir; geri dönüş o güncelleme için yapılamaz ama zararsızdır.
+    try {
+      if (Test-Path $PrevDir) { Remove-Item $PrevDir -Recurse -Force }
+      New-Item -ItemType Directory -Force $PrevDir | Out-Null
+      foreach ($d in $dirs) { $old = Join-Path $InstallDir "$d.eski"; if (Test-Path $old) { Move-WithRetry $old (Join-Path $PrevDir $d) } }
+      if (Test-Path $rootBackup) { Move-WithRetry $rootBackup (Join-Path $PrevDir 'kok') }
+      Save-PrevInfo ([string]$current.version) ''
+    } catch {
+      Write-Warn "Önceki sürüm geri dönüş için saklanamadı: $($_.Exception.Message)"
+      Remove-Item $PrevDir -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-Item $PrevFile -Force -ErrorAction SilentlyContinue
+    }
     foreach ($d in $dirs) { Remove-Item (Join-Path $InstallDir "$d.eski") -Recurse -Force -ErrorAction SilentlyContinue }
     Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
     Get-ChildItem $InstallDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike '*\node_modules\*' } | Unblock-File -ErrorAction SilentlyContinue
@@ -1211,12 +1282,21 @@ function Update-Atolye {
     return
   }
   # Önce yalnızca indirilir (git fetch): bu adım başarısız olursa çalışan sürüme hiç dokunulmamış olur.
+  $oldVersion = Get-InstalledVersion
   Push-Location $InstallDir
   try {
     $before = (git rev-parse HEAD)
     Write-Step 'Son sürüm indiriliyor…'
     git fetch --quiet
     if ($LASTEXITCODE -ne 0) { Stop-WithError 'Son sürüm indirilemedi (git fetch). Çalışan sürüme dokunulmadı.' }
+    # Basamaklı güncelleme: kurulu sürüm başka bir dalı izliyorsa (package.json "guncelleme.dal") ve o dal depoda
+    # varsa, bu klasör artık o dalı izler. Dal henüz yoksa main'de kalınır.
+    $branch = Get-UpdateBranch
+    cmd /d /c "git rev-parse --verify --quiet refs/remotes/origin/$branch >nul 2>&1"
+    if ($LASTEXITCODE -eq 0) {
+      cmd /d /c "git branch --quiet --set-upstream-to=origin/$branch >nul 2>&1"
+      if ($LASTEXITCODE -eq 0 -and $branch -ne 'main') { Write-Ok "Güncelleme dalı: $branch" }
+    }
     $target = (git rev-parse '@{u}')
     if ($LASTEXITCODE -ne 0 -or -not $target) { Stop-WithError 'Bu klasör bir uzak dalı izlemiyor; güncelleme yapılamadı.' }
     if ($before -eq $target) {
@@ -1235,19 +1315,91 @@ function Update-Atolye {
       Stop-WithError "Kütüphaneler kurulamadı (şirket ağı npm erişimini engelliyor olabilir). Önceki sürüme ($($before.Substring(0, 7))) geri dönüldü; Atölye çalışmaya devam ediyor."
     }
   } finally { Pop-Location }
-  Write-Ok "Güncellendi: $($before.Substring(0, 7)) → $($target.Substring(0, 7))"
+  $newVersion = Get-InstalledVersion
+  Save-PrevInfo $oldVersion $before
+  Write-Ok "Güncellendi: $($before.Substring(0, 7)) → $($target.Substring(0, 7))$(if ($newVersion -and $newVersion -ne $oldVersion) { " ($oldVersion → $newVersion)" })"
   Install-EnvFile
   if (Test-DesktopApp) { [void](Build-DesktopApp) }
   if (-not (Test-ClaudeConnection -Quiet)) { Write-Warn "Claude bağlantı ayarı bulunamadı; '$ScriptPath durum' ile kontrol edin." }
-  # Atölye yalnızca en sonda, her şey hazır olduktan sonra yeniden başlatılır
+  # Atölye yalnızca en sonda, her şey hazır olduktan sonra yeniden başlatılır. Yeni sürüm açılmazsa (çökerse) önceki
+  # commit'e dönülür ve o başlatılır; geri dönülen sürüm bir daha kendiliğinden kurulmaz.
   $wasRunning = Test-Running
-  if ($wasRunning) {
+  if (-not $wasRunning) { return }
+  Set-UpdateLock
+  try {
     Stop-Atolye
     [void](Wait-PortFree)
-    $script:TarayiciAcma = $true
-    Start-Atolye
+    $check = Test-NewVersionStarts
+    if ($check.crashed) {
+      Write-Step "Önceki sürüme ($oldVersion) dönülüyor…"
+      Stop-Atolye
+      foreach ($p in @(Get-ServerProcess)) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+      [void](Wait-PortFree)
+      Set-RolledBack $newVersion
+      $restored = $false
+      Push-Location $InstallDir
+      try {
+        git reset --keep --quiet $before
+        if ($LASTEXITCODE -eq 0) { cmd /d /c 'npm install --no-audit --no-fund --loglevel=error >nul 2>&1'; $restored = $true; Write-Ok 'Önceki sürüm geri yüklendi' }
+      } catch { } finally { Pop-Location }
+      $back = $false
+      if ($restored) { try { $back = Start-Server 45 } catch { } }
+      Stop-WithError "Yeni sürüm ($newVersion) bu bilgisayarda açılmadı; $(if ($restored) { "önceki sürüme ($oldVersion) dönüldü" } else { 'önceki sürüme dönülemedi (git reset başarısız)' })$(if ($back) { ' ve Atölye yeniden çalışıyor.' } else { '. Atölye başlatılamadı: masaüstündeki Atölye kısayoluyla açın.' })"
+    }
+    if (-not $check.started) {
+      Stop-WithError "Yeni sürüm ($newVersion) kuruldu ama Atölye yeniden başlatılamadı (sunucu süreci çalıştırılamadı; güvenlik yazılımı engellemiş olabilir). Masaüstündeki Atölye kısayoluyla açın."
+    }
+    Write-Ok "Çalışıyor: $(Get-Url)"
     Write-Host '  Tarayıcıda sayfayı yenileyin.' -ForegroundColor Gray
-  }
+  } finally { Clear-UpdateLock }
+}
+
+# Son güncellemeden önceki sürüme döner. Git kurulumunda önceki commit'e, paket kurulumunda ".onceki-surum" altında
+# saklanan dosyalara dönülür. Kişisel verilere (~/.atolye, ~/.claude) dokunulmaz. Dönülen sürüm işaretlenir:
+# otomatik güncelleme onu bir daha kendiliğinden kurmaz.
+function Undo-Update {
+  if (-not (Test-AtolyeDir $InstallDir)) { Stop-WithError "Kurulum bulunamadı: $InstallDir" }
+  if (Test-UpdateLock) { Stop-WithError 'Bir güncelleme şu an sürüyor; bitmesini bekleyin.' }
+  if (-not (Test-Path $PrevFile)) { Stop-WithError 'Dönülecek önceki sürüm kaydı yok (bu kurulumda henüz bu özelliği bilen bir güncelleme yapılmamış).' }
+  $prev = Get-Content $PrevFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  $current = Get-InstalledVersion
+  $isGit = Test-Path (Join-Path $InstallDir '.git')
+  if ($isGit -and -not $prev.commit) { Stop-WithError 'Önceki sürümün commit kaydı yok; geri dönülemiyor.' }
+  if (-not $isGit -and -not (Test-Path (Join-Path $PrevDir 'src'))) { Stop-WithError 'Önceki sürümün dosyaları bulunamadı; geri dönülemiyor.' }
+  Write-Step "Önceki sürüme dönülüyor: $current → $($prev.version)"
+  $wasRunning = Test-Running
+  Set-UpdateLock
+  try {
+    if ($wasRunning) { Stop-Atolye; [void](Wait-PortFree) }
+    if ($isGit) {
+      Push-Location $InstallDir
+      try {
+        git reset --keep --quiet $prev.commit
+        if ($LASTEXITCODE -ne 0) { Stop-WithError 'Önceki sürüme dönülemedi: klasörde elle yapılmış değişiklikler olabilir (git status ile bakın).' }
+        cmd /d /c 'npm install --no-audit --no-fund --loglevel=error'
+      } finally { Pop-Location }
+    } else {
+      foreach ($d in @('src', 'public', 'scripts', 'node_modules')) {
+        $saved = Join-Path $PrevDir $d
+        if (-not (Test-Path $saved)) { continue }
+        $cur = Join-Path $InstallDir $d
+        if (Test-Path "$cur.eski") { Remove-Item "$cur.eski" -Recurse -Force }
+        if (Test-Path $cur) { Rename-WithRetry $cur "$d.eski" }
+        Move-WithRetry $saved $cur
+        Remove-Item "$cur.eski" -Recurse -Force -ErrorAction SilentlyContinue
+      }
+      $kok = Join-Path $PrevDir 'kok'
+      if (Test-Path $kok) { Get-ChildItem $kok -Force | ForEach-Object { Copy-Item $_.FullName -Destination $InstallDir -Force } }
+      Remove-Item $PrevDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Set-RolledBack $current
+    Remove-Item $PrevFile -Force -ErrorAction SilentlyContinue
+    Write-Ok "Önceki sürüme dönüldü: $(Get-InstalledVersion)"
+    if ($wasRunning) {
+      $script:TarayiciAcma = $true
+      if (Start-Server 45) { Write-Ok "Çalışıyor: $(Get-Url)" } else { Write-Warn 'Atölye başlatılamadı; masaüstündeki Atölye kısayoluyla açın.' }
+    }
+  } finally { Clear-UpdateLock }
 }
 
 # Kurulum sırasında: depoda daha yeni bir sürüm varsa Atölye başlatılmadan önce güncellenir. Bu adım kurulumu
@@ -1258,11 +1410,15 @@ function Update-DuringInstall {
   $current = $null
   try {
     $current = [string](Get-Content (Join-Path $InstallDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
-    $url = if ($env:ATOLYE_UPDATE_URL) { $env:ATOLYE_UPDATE_URL } else { 'https://raw.githubusercontent.com/mustafaergan/atolye/main/package.json' }
+    # İzlenen dal (basamaklı güncelleme) önce; yoksa main
+    $urls = if ($env:ATOLYE_UPDATE_URL) { @($env:ATOLYE_UPDATE_URL) } else { @(@((Get-RawPackageUrl (Get-UpdateBranch)), (Get-RawPackageUrl 'main')) | Select-Object -Unique) }
     Write-Step 'Güncelleme denetleniyor…'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $oldProgress = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
-    try { $res = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 8 } finally { $ProgressPreference = $oldProgress }
+    $res = $null
+    foreach ($url in $urls) {
+      $oldProgress = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+      try { $res = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 8; break } catch { if ($url -eq $urls[-1]) { throw } } finally { $ProgressPreference = $oldProgress }
+    }
     $body = if ($res.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($res.Content) } else { [string]$res.Content }
     $latest = [string]($body | ConvertFrom-Json).version
     if ([version]$latest -le [version]$current) { Write-Ok "Sürüm güncel ($current)"; return }
@@ -1401,6 +1557,7 @@ try {
     'masaustu-kapat' { Disable-DesktopApp }
     'ayarlar' { Show-Settings }
     'kosullar' { Get-TermsLines | ForEach-Object { Write-Output $_ } }
+    'geri-don' { Undo-Update }
     'kaldir' { Uninstall-Atolye }
   }
 } finally {

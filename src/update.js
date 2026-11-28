@@ -11,10 +11,35 @@ import { httpsGet } from './oracle-client.js';
 import { parseProxy } from './proxy.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_URL = 'https://raw.githubusercontent.com/mustafaergan/atolye/main/package.json';
-const API_URL = 'https://api.github.com/repos/mustafaergan/atolye/contents/package.json?ref=main';
+const rawUrl = (branch) => `https://raw.githubusercontent.com/mustafaergan/atolye/${branch}/package.json`;
+const apiUrl = (branch) => `https://api.github.com/repos/mustafaergan/atolye/contents/package.json?ref=${branch}`;
 const CACHE_MS = 24 * 60 * 60 * 1000; // günde bir kez
 let cache = null;
+
+const readPkg = (root = ROOT) => JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+
+/**
+ * Güncelleme dalı: kurulu sürümün package.json'ındaki "guncelleme.dal" (yoksa main). Basamaklı güncelleme bununla
+ * yapılır: ör. 0.52 "surum-1" dalını izler; 1.0 orada yayınlanır ve ona yalnızca 0.52 geçer (bkz. atolye.ps1
+ * Get-UpdateBranch). ATOLYE_UPDATE_BRANCH ile değiştirilebilir.
+ */
+export function updateBranch(pkg = (() => { try { return readPkg(); } catch { return {}; } })(), env = process.env) {
+  const b = env.ATOLYE_UPDATE_BRANCH || pkg?.guncelleme?.dal;
+  return typeof b === 'string' && /^[\w.-]+$/.test(b) ? b : 'main';
+}
+
+/** Kullanıcının (ya da güncelleyicinin) geri döndüğü sürüm: Atölye bu sürümü bir daha kendiliğinden kurmaz */
+export function rolledBackVersion(root = ROOT) {
+  try { return fs.readFileSync(path.join(root, '.geri-donulen-surum'), 'utf8').trim(); } catch { return ''; }
+}
+/** Kullanıcı güncellemeyi elle başlattığında "geri dönülen sürüm" işareti kalkar (o sürümü bilerek istiyor) */
+export function clearRolledBack(root = ROOT) {
+  try { fs.rmSync(path.join(root, '.geri-donulen-surum'), { force: true }); } catch { /* yoksa sorun değil */ }
+}
+/** Geri dönülebilecek önceki sürüm (atolye.ps1 / atolye.sh güncellemeden önce yazar); yoksa null */
+export function previousVersion(root = ROOT) {
+  try { return String(JSON.parse(fs.readFileSync(path.join(root, '.onceki-surum.json'), 'utf8').replace(/^﻿/, '')).version || '') || null; } catch { return null; }
+}
 
 /** a > b ise pozitif (yalnızca sayısal parçalar karşılaştırılır: 0.10.0 > 0.9.2) */
 export function compareVersions(a, b) {
@@ -33,20 +58,21 @@ const canApply = () => (process.platform === 'win32' && fs.existsSync(path.join(
  * Güncellemeyi başlatır: "atolye.ps1 guncelle" son sürümü çeker, paketleri kurar ve Atölye'yi yeniden başlatır.
  * Betik Atölye'yi durduracağı için bu sürecin alt süreci olmamalıdır; "start" ile bağımsız başlatılır.
  */
-export function applyUpdate() {
+export function applyUpdate({ command = 'guncelle' } = {}) {
   if (!canApply()) return { started: false };
+  if (!['guncelle', 'geri-don'].includes(command)) return { started: false };
   if (process.platform === 'darwin') {
     // Araya giren kabuk hemen çıkar: güncelleyici bu sürecin torunu olarak kalmaz (Atölye durdurulurken onunla
     // birlikte kapatılmasın diye). Çıktı: atolye-guncelle.log
     const sh = path.join(ROOT, 'atolye.sh').replace(/'/g, `'\\''`);
-    const child = spawn('/bin/bash', ['-c', `nohup /bin/bash '${sh}' guncelle < /dev/null > /dev/null 2>&1 &`],
+    const child = spawn('/bin/bash', ['-c', `nohup /bin/bash '${sh}' ${command} < /dev/null > /dev/null 2>&1 &`],
       { cwd: ROOT, detached: true, stdio: 'ignore', env: { ...process.env, ATOLYE_SORMA: '1', ATOLYE_GUNCELLEME_KAYDI: '1' } });
     child.unref();
     return { started: true };
   }
   const script = path.join(ROOT, 'atolye.ps1');
   const child = spawn(process.env.ComSpec || 'cmd.exe',
-    ['/d', '/s', '/c', `"start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${script}" guncelle"`],
+    ['/d', '/s', '/c', `"start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${script}" ${command}"`],
     { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, env: { ...process.env, ATOLYE_SORMA: '1', ATOLYE_GUNCELLEME_KAYDI: '1' } }); // çıktı: atolye-guncelle.log
   child.unref();
   return { started: true };
@@ -80,10 +106,12 @@ async function readText(url, accept, env = process.env) {
 }
 
 export async function checkUpdate({ force = false } = {}) {
-  const current = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  const pkg = readPkg();
+  const current = pkg.version;
   // Git ile indirilmişse "atolye.ps1 guncelle", paketten kurulmuşsa yeni paket
   const how = fs.existsSync(path.join(ROOT, '.git')) ? 'git' : 'paket';
-  const base = { current, latest: null, available: false, how, canApply: canApply() };
+  const branch = updateBranch(pkg);
+  const base = { current, latest: null, available: false, how, canApply: canApply(), branch, previous: previousVersion(), rolledBack: rolledBackVersion() || null };
   if (process.env.ATOLYE_UPDATE_CHECK === '0') return base;
   if (!force && cache && Date.now() - cache.at < CACHE_MS) return { ...base, ...cache.value };
   let value = {};
@@ -95,24 +123,35 @@ export async function checkUpdate({ force = false } = {}) {
     // Olağan adres (raw.githubusercontent.com) dosyayı birkaç dakika önbellekte tutar. Kullanıcı elle denetlediğinde
     // önce önbelleksiz GitHub API'si sorulur ki yeni gönderilmiş sürüm hemen görülsün; o yanıt vermezse (saatlik
     // istek sınırı, ağ engeli) olağan adrese dönülür.
+    // İzlenen dal önce; o dal depoda yoksa (henüz yayınlanmadıysa: HTTP 404) main'e düşülür
     const custom = process.env.ATOLYE_UPDATE_URL;
-    const sources = custom ? [[custom, 'application/json']] : [...(force ? [[API_URL, 'application/vnd.github.raw+json']] : []), [DEFAULT_URL, 'application/json']];
+    const branches = [...new Set([branch, 'main'])];
+    const sources = custom ? [[custom, 'application/json']]
+      : branches.flatMap((b) => [...(force ? [[apiUrl(b), 'application/vnd.github.raw+json']] : []), [rawUrl(b), 'application/json']]);
     const errors = [];
     for (const [url, accept] of sources) {
       try {
         const r = await readText(url, accept);
         if (!r.text) { errors.push(`${new URL(url).host}: ${r.error}`); continue; }
-        const latest = String(JSON.parse(r.text).version || '');
-        if (/^\d+\.\d+\.\d+/.test(latest)) { value = { latest, available: compareVersions(latest, current) > 0 }; break; }
+        const remote = JSON.parse(r.text);
+        const latest = String(remote.version || '');
+        if (/^\d+\.\d+\.\d+/.test(latest)) {
+          // auto: yeni sürüm kendini "otomatik" işaretlemişse (ör. 1.0 geçişi) Atölye boşta olduğunda kendisi kurar;
+          // skipped: kullanıcının geri döndüğü sürüm kendiliğinden yeniden kurulmaz
+          value = { latest, available: compareVersions(latest, current) > 0, auto: remote?.guncelleme?.otomatik === true, skipped: latest === base.rolledBack };
+          break;
+        }
       } catch (err) { errors.push(`${new URL(url).host}: ${err.message}`); }
     }
     // Okunamadıysa nedeni arayüze ve kayıtlara verilir (ör. şirket ağı GitHub'a doğrudan çıkışa izin vermiyor)
     if (!value.latest && errors.length) value = { reason: errors.join(' | ').slice(0, 300) };
   } catch { /* ağ yok / engelli: bildirim gösterilmez */ }
   cache = { at: Date.now(), value };
-  console.log(`[güncelleme] kurulu ${current}, depodaki ${value.latest || `okunamadı${value.reason ? ` (${value.reason})` : ''}`}`);
+  console.log(`[güncelleme] kurulu ${current}, depodaki ${value.latest || `okunamadı${value.reason ? ` (${value.reason})` : ''}`}${branch !== 'main' ? ` (dal: ${branch})` : ''}`);
   return { ...base, ...value };
 }
+/** Testler için: önbelleği boşaltır */
+export function clearUpdateCache() { cache = null; }
 
 /** Bir sonraki günlük denetim anı: yerel saatle "hour":00 (o an geçtiyse ertesi gün) */
 export function nextDailyAt(now, hour = 9) {

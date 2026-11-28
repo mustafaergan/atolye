@@ -1,0 +1,155 @@
+// Basamaklı güncelleme ve güncelleme yolculuğu: izlenen dal, otomatik güncelleme, boşta bekleme, başarısız denemede
+// geri dönüş ve yeniden deneme, kaldığı yerden sürme. Ağ ve güncelleyici taklit edilir; gerçek ~/.atolye'ye dokunulmaz.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-guncelleme-'));
+process.env.ATOLYE_STATE_FILE = path.join(DIR, 'durum.json');
+delete process.env.ATOLYE_UPDATE_URL;
+delete process.env.ATOLYE_UPDATE_BRANCH;
+delete process.env.ATOLYE_UPDATE_CHECK;
+
+const { updateBranch, checkUpdate, clearUpdateCache, previousVersion, rolledBackVersion } = await import('../src/update.js');
+const { createJourney, createAutoUpdater, updateLogReason, MAX_DENEME, BEKLEME_MS } = await import('../src/guncelleme-yolu.js');
+
+test('güncelleme dalı: package.json "guncelleme.dal", ortam değişkeni önce; geçersiz ad main olur', () => {
+  assert.equal(updateBranch({ guncelleme: { dal: 'surum-1' } }, {}), 'surum-1');
+  assert.equal(updateBranch({}, {}), 'main');
+  assert.equal(updateBranch({ guncelleme: { dal: '../kotu dal' } }, {}), 'main');
+  assert.equal(updateBranch({ guncelleme: { dal: 'surum-1' } }, { ATOLYE_UPDATE_BRANCH: 'deneme' }), 'deneme');
+  // Bu sürümün kendisi surum-1 dalını izler (1.0'a ancak 0.52'den geçilsin)
+  assert.equal(updateBranch(), 'surum-1');
+});
+
+test('denetim: önce izlenen dal; dal yoksa (404) main; "otomatik" işareti ve geri dönülen sürüm okunur', async () => {
+  const real = globalThis.fetch;
+  const asked = [];
+  let surum1 = null; // null: dal yok
+  globalThis.fetch = async (url) => {
+    asked.push(String(url));
+    const body = String(url).includes('/surum-1/') ? surum1 : String(url).includes('/main/') ? { version: '0.52.0' } : null;
+    if (!body) return new Response('Not Found', { status: 404 });
+    return new Response(JSON.stringify(body), { status: 200 });
+  };
+  try {
+    clearUpdateCache();
+    let u = await checkUpdate();
+    assert.equal(u.branch, 'surum-1');
+    assert.equal(u.latest, '0.52.0', 'dal yokken main okunur');
+    assert.equal(u.available, false);
+    assert.ok(asked[0].includes('/surum-1/') && asked.some((a) => a.includes('/main/')));
+
+    surum1 = { version: '1.0.0', guncelleme: { otomatik: true } };
+    clearUpdateCache();
+    asked.length = 0;
+    u = await checkUpdate();
+    assert.equal(u.latest, '1.0.0');
+    assert.equal(u.available, true);
+    assert.equal(u.auto, true);
+    assert.equal(u.skipped, false);
+    assert.ok(!asked.some((a) => a.includes('/main/')), 'dal varken main sorulmaz');
+  } finally {
+    globalThis.fetch = real;
+    clearUpdateCache();
+  }
+});
+
+test('geri dönüş kayıtları: PowerShell\'in BOM\'lu JSON\'u ve geri dönülen sürüm okunur', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-kok-'));
+  assert.equal(previousVersion(root), null);
+  fs.writeFileSync(path.join(root, '.onceki-surum.json'), '﻿{"version":"0.51.0","commit":"abc","tarih":"2026-11-29T10:00:00"}\r\n');
+  assert.equal(previousVersion(root), '0.51.0');
+  fs.writeFileSync(path.join(root, '.geri-donulen-surum'), '1.0.0\r\n');
+  assert.equal(rolledBackVersion(root), '1.0.0');
+});
+
+const journeyAt = (name, current, t, reason = 'Yeni sürüm (1.0.0) bu bilgisayarda açılmadı; önceki sürüme (0.52.0) dönüldü') =>
+  createJourney({ file: path.join(DIR, name), current, now: () => t.now, failureReason: () => reason });
+
+test('yolculuk: güncelleyici çalıştı ve yeni sürüm açıldı → tamamlandı, "güncellendi" bildirimi bir gün görünür', () => {
+  const t = { now: Date.parse('2026-11-29T10:00:00Z') };
+  let j = journeyAt('y1.json', '0.52.0', t);
+  j.started('1.0.0');
+  assert.equal(j.view().bekleyen.durum, 'suruyor');
+  t.now += 60_000;
+  j = journeyAt('y1.json', '1.0.0', t); // sunucu yeni sürümle açıldı
+  assert.equal(j.view().bekleyen, null);
+  assert.deepEqual(j.view().sonBasari, { from: '0.52.0', to: '1.0.0' });
+  j.dismissSuccess();
+  assert.equal(j.view().sonBasari, null);
+});
+
+test('yolculuk: güncelleyici geri döndüyse deneme başarısız sayılır; artan aralıkla en çok 3 kez yeniden denenir', () => {
+  const t = { now: Date.parse('2026-11-29T10:00:00Z') };
+  let j = journeyAt('y2.json', '0.52.0', t);
+  for (let n = 1; n <= MAX_DENEME; n++) {
+    assert.equal(j.canRetry('1.0.0'), true, `${n}. deneme yapılabilir`);
+    j.started('1.0.0');
+    t.now += 90_000;
+    j = journeyAt('y2.json', '0.52.0', t); // eski sürümle açıldı: güncelleyici geri döndü
+    const v = j.view().bekleyen;
+    assert.equal(v.durum, 'basarisiz');
+    assert.equal(v.deneme, n);
+    assert.match(v.sonHata, /açılmadı/);
+    if (n < MAX_DENEME) {
+      assert.equal(j.canRetry('1.0.0'), false, 'bekleme süresi dolmadan denenmez');
+      t.now += BEKLEME_MS[n - 1];
+    }
+  }
+  assert.equal(j.view().bekleyen.tukendi, true);
+  t.now += 24 * 60 * 60_000;
+  assert.equal(j.canRetry('1.0.0'), false, '3 denemeden sonra kendiliğinden denenmez');
+  j.resetAttempts(); // kullanıcı "Şimdi yeniden dene"
+  assert.equal(j.canRetry('1.0.0'), true);
+});
+
+test('yolculuk: süresi aşılmış "sürüyor" kaydı yarıda kalmış sayılır (ör. elektrik kesildi)', () => {
+  const t = { now: Date.parse('2026-11-29T10:00:00Z') };
+  const j = journeyAt('y3.json', '0.52.0', t, '');
+  j.started('1.0.0');
+  t.now += 25 * 60_000;
+  j.expireStale();
+  assert.equal(j.view().bekleyen.durum, 'basarisiz');
+  assert.match(j.view().bekleyen.sonHata, /yarıda/);
+});
+
+test('otomatik güncelleme: yalnızca "otomatik" sürüm, boştayken; meşgulken bekler, geri dönülmüş sürümü kurmaz', async () => {
+  const t = { now: Date.parse('2026-11-29T10:00:00Z') };
+  const j = journeyAt('y4.json', '0.52.0', t);
+  let u = { current: '0.52.0', latest: '1.0.0', available: true, auto: true, canApply: true, skipped: false };
+  let idle = false;
+  const applied = [];
+  const quiet = { log() {}, warn() {} };
+  const au = createAutoUpdater({ journey: j, check: async () => u, apply: () => { applied.push(u.latest); return { started: true }; }, isIdle: () => idle, tickMs: 3_600_000, log: quiet });
+  try {
+    await au.tick();
+    assert.equal(applied.length, 0, 'meşgulken kurulmaz');
+    assert.equal(j.view().bekleyen.durum, 'bosta-bekliyor');
+    idle = true;
+    await au.tick();
+    assert.deepEqual(applied, ['1.0.0']);
+    assert.equal(j.view().bekleyen.durum, 'suruyor');
+    await au.tick();
+    assert.equal(applied.length, 1, 'sürerken ikinci kez başlatılmaz');
+
+    j.clear();
+    u = { ...u, skipped: true };
+    await au.tick();
+    assert.equal(applied.length, 1, 'geri dönülen sürüm kendiliğinden kurulmaz');
+    u = { ...u, skipped: false, auto: false };
+    await au.tick();
+    assert.equal(applied.length, 1, '"otomatik" işaretsiz sürüm kullanıcıya bırakılır');
+  } finally { au.stop(); }
+});
+
+test('güncelleme kaydından neden: PowerShell UTF-16 kaydında hata satırları bulunur', () => {
+  const file = path.join(DIR, 'atolye-guncelle.log');
+  const text = '**********************\nWindows PowerShell transcript start\n  > Son sürüm indiriliyor…\n  ✓ Güncellendi\n  ! Yeni sürüm başlatılamadı.\n  ✗ Yeni sürüm (1.0.0) bu bilgisayarda açılmadı; önceki sürüme (0.52.0) dönüldü ve Atölye yeniden çalışıyor.\n';
+  fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
+  const r = updateLogReason(file);
+  assert.match(r, /açılmadı/);
+  assert.ok(!r.includes('indiriliyor'));
+});

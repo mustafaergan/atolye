@@ -2,7 +2,7 @@
 // isteklerde Host/Origin kontrolü yapılır (DNS rebinding ve başka sitelerin
 // yerel sunucuya WebSocket açmasına karşı).
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -24,7 +24,9 @@ import { claudeLogin } from './claude-auth.js';
 import { cleanJob, createScheduler, nextRun } from './jobs.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
-import { applyUpdate, checkUpdate } from './update.js';
+import { applyUpdate, checkUpdate, clearRolledBack, previousVersion } from './update.js';
+import { createAutoUpdater, createJourney, updateLogReason } from './guncelleme-yolu.js';
+import { buildReport, readReport, scheduleReport, writeReport } from './gecis/onrapor.js';
 import * as repo from './repo.js';
 import { recentLog } from './log.js';
 import { oneShot, shortTitle } from './title.js';
@@ -99,6 +101,29 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     },
   });
   if (process.env.ATOLYE_JOBS === '0') scheduler.stop();
+
+  // Güncelleme yolculuğu (bkz. guncelleme-yolu.js): adımlar kaydedilir, kesilirse kaldığı yerden sürer; "otomatik"
+  // işaretli sürüm Atölye boştayken kendiliğinden kurulur. Boşta: sohbet turu, onay bekleyen soru, arka plan işi ve
+  // çalışan zamanlanmış iş yok (güncelleme sunucuyu yeniden başlatır; yarıdaki işler kesilmesin).
+  const journey = createJourney({
+    // Testler yalıtılmış klasör vermediyse gerçek ~/.atolye'ye yazılmaz
+    ...(process.env.NODE_TEST_CONTEXT && !process.env.ATOLYE_STATE_FILE ? { file: path.join(os.tmpdir(), `atolye-test-guncelleme-${process.pid}.json`) } : {}),
+    current: JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version,
+    failureReason: () => updateLogReason(path.join(ROOT, 'atolye-guncelle.log')),
+  });
+  const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id));
+  const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT
+    ? null
+    : createAutoUpdater({ journey, check: () => checkUpdate(), apply: () => applyUpdate(), isIdle });
+
+  // 1.0 geçişine hazırlık raporu (kuru çalıştırma; bkz. gecis/onrapor.js): diske rapor dışında hiçbir şey yazmaz
+  const gecisRaporu = () => buildReport({
+    root: ROOT,
+    dirs: [...new Set([...store.get().projects, GENERAL_DIR, defaultCwd].filter(Boolean))],
+    jobs: store.jobs(),
+    version: journey.state.sonSurum,
+  });
+  if (!process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS_RAPORU !== '0') scheduleReport({ build: gecisRaporu, version: journey.state.sonSurum });
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const isAllowedOrigin = (origin) =>
     !origin || origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
@@ -440,9 +465,38 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Yeni Atölye sürümü var mı? (sağ üstteki "Güncelleme var" bildirimi)
   app.get('/api/update', wrap(async (req, res) => res.json(await checkUpdate({ force: req.query.refresh === '1' }))));
   app.post('/api/update/apply', wrap(async (_req, res) => {
+    // Kullanıcı bilerek istiyor: daha önce geri dönülmüş sürüm olsa da kurulur
+    const u = await checkUpdate();
+    clearRolledBack();
     const r = applyUpdate();
+    if (r.started && u.latest) journey.started(u.latest, { elle: true });
     console.log(`[güncelleme] arayüzden başlatıldı: ${r.started ? 'evet (çıktı: atolye-guncelle.log)' : 'başlatılamadı'}`);
     res.json(r);
+  }));
+  // Önceki sürüme dön (atolye.ps1 / atolye.sh geri-don)
+  app.post('/api/update/rollback', wrap(async (_req, res) => {
+    const prev = previousVersion();
+    if (!prev) return res.json({ started: false, error: 'no-previous' });
+    const r = applyUpdate({ command: 'geri-don' });
+    if (r.started) journey.started(prev, { elle: true });
+    console.log(`[güncelleme] önceki sürüme dönüş arayüzden başlatıldı (${prev}): ${r.started ? 'evet' : 'başlatılamadı'}`);
+    res.json(r);
+  }));
+  // Güncelleme yolculuğunun ekrandaki şeridi
+  app.get('/api/guncelleme', wrap(async (_req, res) => res.json({ ...journey.view(), bosta: isIdle() })));
+  app.post('/api/guncelleme/yeniden-dene', wrap(async (_req, res) => {
+    journey.resetAttempts();
+    autoUpdater?.tick();
+    res.json({ ok: true, ...journey.view() });
+  }));
+  app.post('/api/guncelleme/kapat', wrap(async (_req, res) => { journey.dismissSuccess(); res.json({ ok: true }); }));
+  // 1.0 geçişine hazırlık raporu: son hazırlanan (yoksa null) ya da şimdi yeniden hazırlanan
+  app.get('/api/gecis/on-rapor', wrap(async (_req, res) => res.json({ rapor: readReport() })));
+  app.post('/api/gecis/on-rapor', wrap(async (_req, res) => {
+    const rapor = await gecisRaporu();
+    writeReport(rapor);
+    console.log(`[geçiş] hazırlık raporu elle hazırlandı: ${rapor.oturumlar.toplam} oturum, ${rapor.sureMs} ms`);
+    res.json({ rapor });
   }));
 
   // Jira / Confluence / Bitbucket bağlantıları (bkz. integrations.js). API anahtarı arayüze geri gönderilmez.
