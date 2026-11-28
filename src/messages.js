@@ -114,6 +114,7 @@ export const EN = {
   "Motor bir dakika içinde yanıt vermedi. {detail}": "The engine did not respond within a minute. {detail}",
   "Program başladı ama ACP konuşmadı ({detail}). Komutun ajanı ACP kipinde başlattığından emin olun (ör. --acp, --experimental-acp).": "The program started but did not speak ACP ({detail}). Make sure the command starts the agent in ACP mode (e.g. --acp, --experimental-acp).",
   "Komut bulunamadı: {detail}. Programın kurulu olduğunu ve PATH'te bulunduğunu kontrol edin; değilse tam yolunu yazın.": "Command not found: {detail}. Check that the program is installed and on PATH; otherwise write its full path.",
+  "Programın son iletisi: {detail}": "The program's last message: {detail}",
 };
 
 export const normalizeLang = (lang) => (lang === 'en' ? 'en' : 'tr');

@@ -115,3 +115,17 @@ test('yönetici: acp oturumu motorun kimliğiyle açılır ve listede o motorla 
   manager.closeAll?.();
   entry.agent.close();
 });
+
+test('açılışta çöken motor: programın son hata iletisi kullanıcıya gösterilir', async () => {
+  const events = [];
+  const s = new CopilotSession({
+    cwd: process.cwd(),
+    acp: { id: 'm2', ad: 'Çöken', komut: `"${process.execPath}" -e "console.error('Error: eksik paket win32-x64'); process.exit(1)"`, ortam: {} },
+    emit: (e) => events.push(e),
+  });
+  s.start();
+  await until(() => events.some((e) => e.type === 'error'));
+  const err = events.find((e) => e.type === 'error');
+  assert.match(err.message, /Çöken/);
+  assert.match(err.message, /eksik paket win32-x64/);
+});

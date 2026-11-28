@@ -128,13 +128,25 @@ export class AcpConnection {
       }
     });
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (d) => { if (process.env.ATOLYE_DEBUG) process.stderr.write(`[copilot] ${d}`); });
+    // Hata çıktısının sonu saklanır: ajan açılışta çökerse (eksik bağımlılık, eski Node, kimlik) sebep kullanıcıya gösterilir
+    this.stderrTail = '';
+    child.stderr.on('data', (d) => {
+      this.stderrTail = (this.stderrTail + d).slice(-4000);
+      if (process.env.ATOLYE_DEBUG) process.stderr.write(`[copilot] ${d}`);
+    });
     child.on('exit', (code) => {
-      for (const w of this.waiting.values()) w.reject(new Error(`ACP ajanı kapandı (kod ${code})`));
+      const tail = this.lastError();
+      for (const w of this.waiting.values()) w.reject(new Error(`ACP ajanı kapandı (kod ${code})${tail ? `: ${tail}` : ''}`));
       this.waiting.clear();
       onExit?.(code);
     });
     child.on('error', (err) => onExit?.(err));
+  }
+
+  /** Hata çıktısının son birkaç anlamlı satırı (en çok 600 karakter); yoksa boş */
+  lastError() {
+    const lines = this.stderrTail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    return lines.slice(-6).join(' | ').slice(-600);
   }
 
   #write(obj) {
@@ -316,7 +328,11 @@ export class CopilotSession {
         if (this.closed || this.conn !== conn) return;
         this.#setBusy(false);
         this.#cancelPending();
-        this.emit({ type: 'error', message: this.acp ? msg(this.lang, '{name} beklenmedik şekilde kapandı', { name: this.agentName }) : msg(this.lang, 'Copilot CLI beklenmedik şekilde kapandı') });
+        const tail = conn.lastError();
+        if (tail) console.warn(`${this.tag} kapandı: ${tail}`);
+        this.emit({ type: 'error', message: this.acp
+          ? msg(this.lang, '{name} beklenmedik şekilde kapandı', { name: this.agentName }) + (tail ? `\n${msg(this.lang, 'Programın son iletisi: {detail}', { detail: tail })}` : '')
+          : msg(this.lang, 'Copilot CLI beklenmedik şekilde kapandı') });
         this.emit({ type: 'session_ended' });
         this.closed = true;
       },
