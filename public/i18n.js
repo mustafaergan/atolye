@@ -1229,7 +1229,7 @@ export const EN = {
   "Motor": "Engine",
   "{name} başlatılıyor… Hazır olunca mesajınız gönderilir.": "Starting {name}… Your message will be sent when it is ready.",
   "Motorlar": "Engines",
-  "Bilgisayarınızda kurulu, ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye'ye motor olarak ekleyin. Atölye programı kurmaz; siz kurarsınız, burada yalnızca nasıl başlatılacağını yazarsınız. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.": "Add a coding agent installed on your computer that supports ACP (Agent Client Protocol) as an engine in Atölye. Atölye does not install the program; you install it and only write here how to start it. Each engine you add becomes a separate option in the engine picker at the top.",
+  "ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye'ye motor olarak ekleyin: nasıl başlatılacağını ve isterseniz nasıl kurulacağını siz yazarsınız. Atölye kendiliğinden hiçbir şey kurmaz; program bu bilgisayarda yoksa yalnızca sizin yazdığınız kurulum komutunu çalıştırır. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.": "Add a coding agent that supports ACP (Agent Client Protocol) as an engine in Atölye: you write how to start it and, if you like, how to install it. Atölye never installs anything on its own; if the program is missing on this computer, it only runs the install command you wrote. Each engine you add becomes a separate option in the engine picker at the top.",
   "ortam": "environment",
   "Motor kaldırıldı. Oturumlarının kayıtları listede kalır.": "Engine removed. Its sessions stay in the list.",
   "Henüz motor eklemediniz.": "You have not added any engines yet.",
@@ -1244,6 +1244,11 @@ export const EN = {
   "Ajan": "Agent",
   "{who} yanıt verdi (ACP {p}). Ekleyebilirsiniz.": "{who} responded (ACP {p}). You can add it.",
   "Giriş yöntemleri: {list}. Gerekirse programın kendi girişini terminalde yapın.": "Sign-in methods: {list}. If needed, sign in with the program itself in a terminal.",
+  "Kurulum komutu (isteğe bağlı)": "Install command (optional)",
+  "Program bu bilgisayarda bulunamazsa Atölye bu komutu bir kez çalıştırır (ör. npm install -g paket-adı). Program zaten kuruluysa hiç çalıştırılmaz.": "If the program is not found on this computer, Atölye runs this command once (e.g. npm install -g package-name). If the program is already installed, it is not run.",
+  "kurulum": "install",
+  "Deneniyor… Program yoksa önce kurulum komutu çalışır; bu birkaç dakika sürebilir.": "Testing… If the program is missing, the install command runs first; this can take a few minutes.",
+  "Program kuruldu.": "The program was installed.",
 };
 
 const STORE_KEY = 'atolye:lang';

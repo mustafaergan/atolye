@@ -16,7 +16,7 @@ import { copilotEnv } from './proxy.js';
 import { validWork } from './workmode.js';
 import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
-import { spawnMotor } from './motorlar.js';
+import { ensureInstalled, spawnMotor } from './motorlar.js';
 
 export const PROTOCOL_VERSION = 1;
 const isWin = process.platform === 'win32';
@@ -314,6 +314,13 @@ export class CopilotSession {
   async #boot() {
     const t0 = Date.now();
     const args = ['--acp', '--stdio', ...(this.contextTier === 'long_context' ? ['--context', 'long_context'] : []), ...this.extraDirs.flatMap((d) => ['--add-dir', d])];
+    // Eklenen motorun programı bu bilgisayarda yoksa ve kullanıcı kurulum komutu yazdıysa önce o çalışır (bir kez)
+    if (this.acp) {
+      await ensureInstalled(this.acp, {
+        onStart: () => this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: msg(this.lang, '{name} bu bilgisayarda bulunamadı; kurulum komutu çalıştırılıyor. Bu birkaç dakika sürebilir…', { name: this.agentName }) } }),
+      });
+      if (this.closed) return;
+    }
     const child = this.acp
       ? spawnMotor(this.acp, { cwd: this.cwd })
       : spawnCopilot(args, { cwd: this.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: copilotEnv() });
@@ -923,6 +930,8 @@ function killTree(child) {
 /** Eklenen motorun hatası: kimlik doğrulaması isteniyorsa ne yapılacağı söylenir, yoksa ajanın kendi iletisi */
 function acpError(err, lang, name) {
   const text = String(err?.message || err || '');
+  if (err?.code === 'motor-install-failed' || err?.code === 'motor-install-timeout') return msg(lang, '{name} kurulamadı: {detail}. Ayarlar > Motorlar\'daki kurulum komutunu kontrol edin ya da programı terminalden kurun.', { name, detail: String(err.detail || '').slice(0, 400) });
+  if (err?.code === 'motor-install-no-command') return msg(lang, 'Kurulum komutu çalıştı ama {detail} komutu hâlâ bulunamıyor. Atölye\'yi yeniden başlatın (yeni kurulan programlar ancak yeniden başlatılan programlarda görünür) ya da komutun tam yolunu yazın.', { detail: err.detail || '' });
   if (err?.code === -32000 || /auth|login|unauthor|credential|api key/i.test(text)) return msg(lang, '{name} kimlik doğrulaması istiyor: {detail}. Programın kendi girişini terminalde yapın ya da Ayarlar > Motorlar\'da anahtarını ortam değişkeni olarak ekleyin.', { name, detail: text.slice(0, 200) });
   if (err?.code === 'ENOENT' || /not recognized|bulunamad|ENOENT|cannot find/i.test(text)) return msg(lang, '{name} başlatılamadı: komut bulunamadı. Ayarlar > Motorlar\'daki komutu ve programın kurulu olduğunu kontrol edin.', { name });
   return msg(lang, '{name}: {detail}', { name, detail: text.slice(0, 300) });

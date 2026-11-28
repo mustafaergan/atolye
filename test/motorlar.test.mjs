@@ -129,3 +129,70 @@ test('açılışta çöken motor: programın son hata iletisi kullanıcıya gös
   assert.match(err.message, /Çöken/);
   assert.match(err.message, /eksik paket win32-x64/);
 });
+
+// ---------- Kurulum komutu ----------
+const KUR = fileURLToPath(new URL('./fixtures/sahte-kurulum.mjs', import.meta.url));
+/** Henüz var olmayan bir ajan yolu ve onu oluşturan kurulum komutu; runs(): kurulumun kaç kez çalıştığı */
+const kurulumlu = (ad) => {
+  const hedef = path.join(HOME, 'bin', `${ad}${process.platform === 'win32' ? '.cmd' : ''}`);
+  const sayac = path.join(HOME, `${ad}.sayac`);
+  fs.mkdirSync(path.dirname(hedef), { recursive: true });
+  return {
+    cfg: { komut: `"${hedef}"`, kurulum: `"${process.execPath}" "${KUR}" "${hedef}" "${sayac}" "${process.execPath}" "${FAKE}"`, ortam: {} },
+    runs: () => (fs.existsSync(sayac) ? fs.readFileSync(sayac, 'utf8').length : 0),
+  };
+};
+
+test('kurulum: program varsa kurulum komutu hiç çalışmaz', async () => {
+  const sayac = path.join(HOME, 'var.sayac');
+  const r = await motorlar.ensureInstalled({ komut: KOMUT, kurulum: `"${process.execPath}" "${KUR}" "${path.join(HOME, 'gereksiz')}" "${sayac}" x y`, ortam: {} });
+  assert.equal(r.installed, false);
+  assert.ok(!fs.existsSync(sayac), 'kurulum çalışmamalıydı');
+});
+
+test('kurulum: program yoksa kurulum komutu bir kez çalışır, sonra bağlantı denemesi geçer', async () => {
+  const { cfg, runs } = kurulumlu('ajan1');
+  const r = await motorlar.test(cfg);
+  assert.equal(r.installed, true);
+  assert.equal(r.name, 'sahte-copilot');
+  assert.equal(runs(), 1);
+  // İkinci denemede program artık var: kurulum yeniden çalışmaz
+  const r2 = await motorlar.test(cfg);
+  assert.equal(r2.installed, false);
+  assert.equal(runs(), 1);
+});
+
+test('kurulum: başarısız kurulumun çıktısı hataya eklenir; kurulum komutu yoksa hiçbir şey çalışmaz', async () => {
+  const yok = path.join(HOME, 'bin', 'hic-yok.cmd');
+  await assert.rejects(
+    // npm gibi renkli çıktı: renk kodları hataya taşınmaz
+    motorlar.ensureInstalled({ komut: `"${yok}"`, kurulum: `"${process.execPath}" -e "console.error('\\x1b[31mE404 paket bulunamadi\\x1b[39m'); process.exit(3)"`, ortam: {} }),
+    (err) => err.code === 'motor-install-failed' && /E404 paket bulunamadi/.test(err.detail) && /kodu 3/.test(err.detail) && !err.detail.includes('\x1b'),
+  );
+  assert.deepEqual(await motorlar.ensureInstalled({ komut: `"${yok}"`, kurulum: '', ortam: {} }), { installed: false });
+});
+
+test('kurulum: oturum açılırken program yoksa önce kurulur, kullanıcıya bildirilir, sonra oturum çalışır', async () => {
+  const { cfg, runs } = kurulumlu('ajan2');
+  const events = [];
+  const s = new CopilotSession({
+    cwd: process.cwd(),
+    acp: { id: 'm3', ad: 'Kurulan', ...cfg },
+    emit: (e) => { events.push(e); if (e.type === 'permission') setTimeout(() => s.answer(e.id, { behavior: 'allow' }), 5); },
+  });
+  s.start();
+  s.send('testleri çalıştır');
+  await until(() => sdk(events, 'result').length, 30_000);
+  assert.equal(runs(), 1);
+  const notice = sdk(events, 'system').find((m) => m.subtype === 'local_command_output');
+  assert.match(notice.content, /Kurulan bu bilgisayarda bulunamadı; kurulum komutu çalıştırılıyor/);
+  assert.ok(!events.some((e) => e.type === 'error'));
+  s.close();
+});
+
+test('kayıt: kurulum komutu saklanır ve arayüze gider', () => {
+  const st = motorlar.save({ ad: 'K', komut: KOMUT, kurulum: '  npm install -g paket-adi  ', ortam: '' });
+  const m = st.motorlar.find((x) => x.ad === 'K');
+  assert.equal(m.kurulum, 'npm install -g paket-adi');
+  motorlar.remove(m.id);
+});

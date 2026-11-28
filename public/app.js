@@ -2625,11 +2625,11 @@ function settingsMotorlar() {
   const editing = draft && list.find((m) => m.id === draft.id);
   const applied = async (r) => { if (r.status) { settingsUi.motorlar.list = r.status.motorlar; await loadEngines(true); } };
   const out = [
-    el('p', { class: 'links-intro', text: T('Bilgisayarınızda kurulu, ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye\'ye motor olarak ekleyin. Atölye programı kurmaz; siz kurarsınız, burada yalnızca nasıl başlatılacağını yazarsınız. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.') }),
+    el('p', { class: 'links-intro', text: T('ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye\'ye motor olarak ekleyin: nasıl başlatılacağını ve isterseniz nasıl kurulacağını siz yazarsınız. Atölye kendiliğinden hiçbir şey kurmaz; program bu bilgisayarda yoksa yalnızca sizin yazdığınız kurulum komutunu çalıştırır. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.') }),
     list.length ? el('div', { class: 'command-list' }, list.map((m) => el('div', { class: 'command-row' },
-      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain', text: m.ad }), el('div', { class: 'c-prompt', text: m.komut + (m.ortam.length ? ` · ${T('ortam')}: ${m.ortam.join(', ')}` : '') })),
+      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain', text: m.ad }), el('div', { class: 'c-prompt', text: m.komut + (m.kurulum ? ` · ${T('kurulum')}: ${m.kurulum}` : '') + (m.ortam.length ? ` · ${T('ortam')}: ${m.ortam.join(', ')}` : '') })),
       el('div', { class: 'c-actions' },
-        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.motorDraft = { id: m.id, ad: m.ad, komut: m.komut, ortam: '' }; setNote(''); } }),
+        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.motorDraft = { id: m.id, ad: m.ad, komut: m.komut, kurulum: m.kurulum || '', ortam: '' }; setNote(''); } }),
         el('button', { type: 'button', class: 'btn ghost', text: T('Kaldır'), onclick: async () => {
           const r = await sCall(`/api/settings/motorlar/${encodeURIComponent(m.id)}`, null, 'DELETE');
           await applied(r);
@@ -2639,29 +2639,31 @@ function settingsMotorlar() {
       : sNote(T('Henüz motor eklemediniz.')),
   ];
   if (!draft) {
-    out.push(el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('+ Motor ekle'), onclick: () => { settingsUi.motorDraft = { id: '', ad: '', komut: '', ortam: '' }; setNote(''); } })));
+    out.push(el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('+ Motor ekle'), onclick: () => { settingsUi.motorDraft = { id: '', ad: '', komut: '', kurulum: '', ortam: '' }; setNote(''); } })));
     return out;
   }
   const ad = sInput(draft.ad, { placeholder: T('Seçicide görünecek ad'), maxlength: '40' });
   const komut = sInput(draft.komut, { placeholder: 'gemini --experimental-acp' });
   const ortam = el('textarea', { rows: '3', spellcheck: 'false', placeholder: editing?.ortam.length ? T('Kayıtlı: {names} (değiştirmek için hepsini yeniden yazın; silmek için - yazın)', { names: editing.ortam.join(', ') }) : 'GEMINI_API_KEY=...' });
   ortam.value = draft.ortam || '';
-  const keep = () => Object.assign(draft, { ad: ad.value, komut: komut.value, ortam: ortam.value });
+  const kurulum = sInput(draft.kurulum, { placeholder: 'npm install -g paket-adi' });
+  const keep = () => Object.assign(draft, { ad: ad.value, komut: komut.value, kurulum: kurulum.value, ortam: ortam.value });
   out.push(
     el('div', { class: 'command-head', text: editing ? T('{name} düzenleniyor', { name: editing.ad }) : T('Yeni motor') }),
     sField(T('Komut'), komut, T('Ajanı ACP kipinde başlatan komut. Örnekler: gemini --experimental-acp · opencode acp · goose acp · copilot --acp --stdio. Program PATH\'te değilse tam yolunu yazın.')),
     sField(T('Ad'), ad),
+    sField(T('Kurulum komutu (isteğe bağlı)'), kurulum, T('Program bu bilgisayarda bulunamazsa Atölye bu komutu bir kez çalıştırır (ör. npm install -g paket-adı). Program zaten kuruluysa hiç çalıştırılmaz.')),
     sField(T('Ortam değişkenleri (isteğe bağlı)'), ortam, T('Her satıra bir AD=değer. Ajanın istediği API anahtarı gibi değerler yalnızca bu bilgisayarda, ~/.atolye2/motorlar.json içinde durur.')),
     el('div', { class: 'links-actions' },
       el('button', { type: 'button', class: 'btn', text: T('Bağlantıyı dene'), onclick: async () => {
-        keep(); setNote(T('Deneniyor… Program ilk kez çalışıyorsa bir dakika kadar sürebilir.'));
-        const r = await sCall('/api/settings/motorlar/test', { id: draft.id || undefined, komut: komut.value, ortam: ortam.value });
+        keep(); setNote(kurulum.value.trim() ? T('Deneniyor… Program yoksa önce kurulum komutu çalışır; bu birkaç dakika sürebilir.') : T('Deneniyor… Program ilk kez çalışıyorsa bir dakika kadar sürebilir.'));
+        const r = await sCall('/api/settings/motorlar/test', { id: draft.id || undefined, komut: komut.value, kurulum: kurulum.value, ortam: ortam.value });
         const who = [r.name, r.version].filter(Boolean).join(' ') || T('Ajan');
-        setNote(r.ok ? T('{who} yanıt verdi (ACP {p}). Ekleyebilirsiniz.', { who, p: r.protocol ?? '?' }) + (r.auth?.length ? ` ${T('Giriş yöntemleri: {list}. Gerekirse programın kendi girişini terminalde yapın.', { list: r.auth.join(', ') })}` : '') : r.error, r.ok ? 'ok' : 'err');
+        setNote(r.ok ? (r.installed ? `${T('Program kuruldu.')} ` : '') + T('{who} yanıt verdi (ACP {p}). Ekleyebilirsiniz.', { who, p: r.protocol ?? '?' }) + (r.auth?.length ? ` ${T('Giriş yöntemleri: {list}. Gerekirse programın kendi girişini terminalde yapın.', { list: r.auth.join(', ') })}` : '') : r.error, r.ok ? 'ok' : 'err');
       } }),
       el('button', { type: 'button', class: 'btn primary', text: editing ? T('Kaydet') : T('Ekle'), onclick: async () => {
         keep();
-        const r = await sCall('/api/settings/motorlar', { id: draft.id || undefined, ad: ad.value, komut: komut.value, ortam: ortam.value });
+        const r = await sCall('/api/settings/motorlar', { id: draft.id || undefined, ad: ad.value, komut: komut.value, kurulum: kurulum.value, ortam: ortam.value });
         await applied(r);
         if (r.ok) settingsUi.motorDraft = null;
         setNote(r.ok ? T('Kaydedildi. Üstteki motor seçicisinden seçebilirsiniz.') : r.error, r.ok ? 'ok' : 'err');

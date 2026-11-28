@@ -303,6 +303,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'too-many-motors': msg(lang, 'En fazla {n} motor eklenebilir', { n: motorlar.MAX_MOTOR }),
     'motor-no-command': msg(lang, 'Komut bulunamadı: {detail}. Programın kurulu olduğunu ve PATH\'te bulunduğunu kontrol edin; değilse tam yolunu yazın.', { detail: err.detail || '' }),
     'motor-start': msg(lang, 'Motor başlatılamadı: {detail}', { detail: err.detail || '' }),
+    'motor-install-failed': msg(lang, 'Kurulum komutu başarısız oldu: {detail}', { detail: err.detail || '' }),
+    'motor-install-timeout': msg(lang, 'Kurulum 15 dakikada bitmedi ve durduruldu. {detail}', { detail: err.detail || '' }),
+    'motor-install-no-command': msg(lang, 'Kurulum komutu çalıştı ama {detail} komutu hâlâ bulunamıyor. Atölye\'yi yeniden başlatın ya da komutun tam yolunu yazın.', { detail: err.detail || '' }),
     'motor-timeout': msg(lang, 'Motor bir dakika içinde yanıt vermedi. {detail}', { detail: err.detail || '' }),
     'motor-no-acp': msg(lang, 'Program başladı ama ACP konuşmadı ({detail}). Komutun ajanı ACP kipinde başlattığından emin olun (ör. --acp, --experimental-acp).', { detail: err.detail || '' }),
   })[err.code] || err.message;
@@ -335,8 +338,10 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const saved = req.body?.id ? motorlar.motorConfig(String(req.body.id)) : null;
     const text = String(req.body?.ortam ?? '').trim();
     const ortam = text === '-' ? {} : text ? motorlar.parseEnv(text) : saved?.ortam || {};
-    const r = await motorlar.test({ komut: String(req.body?.komut || ''), ortam }, { cwd: defaultCwd });
-    console.log(`[ayarlar] motor denendi: ${r.name || '?'} ${r.version || ''}`);
+    // Program yoksa formdaki kurulum komutu (boşsa kayıtlı olan) önce çalışır
+    const kurulum = String(req.body?.kurulum ?? '').trim() || saved?.kurulum || '';
+    const r = await motorlar.test({ komut: String(req.body?.komut || ''), kurulum, ortam }, { cwd: defaultCwd });
+    console.log(`[ayarlar] motor denendi: ${r.name || '?'} ${r.version || ''}${r.installed ? ' (önce kuruldu)' : ''}`);
     return r;
   }));
   app.post('/api/settings/copilot', guard(async (req) => ({ ok: true, status: settings.saveCopilot(req.body || {}) })));

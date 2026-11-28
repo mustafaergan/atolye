@@ -1,13 +1,15 @@
 // Kullanıcının eklediği motorlar: ACP (Agent Client Protocol) konuşan herhangi bir komut satırı ajanı.
 // Örnekler: Claude Code'un ACP bağdaştırıcısı, Gemini CLI (--experimental-acp), OpenCode (acp), Goose (acp).
-// Atölye bu programları kurmaz ve içinde taşımaz; kullanıcı kendisi kurar, burada yalnızca nasıl başlatılacağını yazar.
+// Atölye bu programları içinde taşımaz ve kendiliğinden hiçbir şey kurmaz. Kullanıcı isterse motorla birlikte kendi
+// kurulum komutunu yazar (ör. npm install -g <paket>); program bu bilgisayarda bulunamazsa Atölye o komutu bir kez
+// çalıştırır, bulunursa hiç çalıştırmaz (bkz. ensureInstalled).
 // Her motor, motor seçicisinde ayrı bir satır olur ve Copilot'la aynı ACP istemcisiyle çalışır (bkz. copilot.js).
 //
-// Kayıt: ~/.atolye2/motorlar.json  { "motorlar": [{ id, ad, komut, ortam: { AD: değer } }] }  (ATOLYE_MOTORLAR_FILE)
+// Kayıt: ~/.atolye2/motorlar.json  { "motorlar": [{ id, ad, komut, kurulum, ortam: { AD: değer } }] }  (ATOLYE_MOTORLAR_FILE)
 // "ortam" motorun sürecine verilen ek ortam değişkenleridir (ör. bir API anahtarı); arayüze değerleri gönderilmez.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { veriKlasoru } from './veri.js';
 
 export const MAX_MOTOR = 10;
@@ -65,7 +67,7 @@ function read() {
     const d = JSON.parse(fs.readFileSync(file(), 'utf8'));
     return (Array.isArray(d?.motorlar) ? d.motorlar : [])
       .filter((m) => m && typeof m.id === 'string' && typeof m.komut === 'string' && m.komut.trim())
-      .map((m) => ({ id: m.id, ad: String(m.ad || '').trim() || m.komut.trim().split(/\s+/)[0], komut: m.komut.trim(), ortam: m.ortam && typeof m.ortam === 'object' ? m.ortam : {} }));
+      .map((m) => ({ id: m.id, ad: String(m.ad || '').trim() || m.komut.trim().split(/\s+/)[0], komut: m.komut.trim(), kurulum: typeof m.kurulum === 'string' ? m.kurulum.trim() : '', ortam: m.ortam && typeof m.ortam === 'object' ? m.ortam : {} }));
   } catch {
     return [];
   }
@@ -80,7 +82,7 @@ function write(list) {
 
 /** Arayüze giden liste: ortam değişkenlerinin yalnızca adları */
 export function status() {
-  return { motorlar: read().map((m) => ({ id: m.id, ad: m.ad, komut: m.komut, ortam: Object.keys(m.ortam) })) };
+  return { motorlar: read().map((m) => ({ id: m.id, ad: m.ad, komut: m.komut, kurulum: m.kurulum, ortam: Object.keys(m.ortam) })) };
 }
 
 /** Kayıtlı motor (yoksa null) */
@@ -91,8 +93,9 @@ export function motorConfig(id) {
 /**
  * Ekler ya da (id verilmişse) günceller. ortam metni boş bırakılırsa var olan değişkenler korunur; "-" yazılırsa silinir.
  */
-export function save({ id, ad, komut, ortam } = {}) {
+export function save({ id, ad, komut, kurulum, ortam } = {}) {
   const line = String(komut || '').trim().slice(0, 500);
+  const install = String(kurulum || '').trim().slice(0, 500);
   if (!line || !splitCommand(line).length) throw fail('no-command');
   const name = String(ad || '').replace(/\s+/g, ' ').trim().slice(0, 40) || splitCommand(line)[0].split(/[\\/]/).pop();
   const envText = String(ortam ?? '').trim();
@@ -100,10 +103,10 @@ export function save({ id, ad, komut, ortam } = {}) {
   const at = id ? all.findIndex((m) => m.id === id) : -1;
   if (id && at < 0) throw fail('motor-not-found');
   const env = envText === '-' ? {} : envText ? parseEnv(envText) : at >= 0 ? all[at].ortam : {};
-  if (at >= 0) all[at] = { ...all[at], ad: name, komut: line, ortam: env };
+  if (at >= 0) all[at] = { ...all[at], ad: name, komut: line, kurulum: install, ortam: env };
   else {
     if (all.length >= MAX_MOTOR) throw fail('too-many-motors');
-    all.push({ id: Math.random().toString(36).slice(2, 10), ad: name, komut: line, ortam: env });
+    all.push({ id: Math.random().toString(36).slice(2, 10), ad: name, komut: line, kurulum: install, ortam: env });
   }
   write(all);
   return status();
@@ -118,11 +121,27 @@ export function remove(id) {
  * Motorun sürecini başlatır. Windows'ta npx, gemini gibi komutlar .cmd dosyası olduğundan kabuk üzerinden başlatılır;
  * parçalar tırnaklanır. Ortam: Atölye'nin ortamı + motorun kendi değişkenleri; Atölye'nin iç değişkenleri verilmez.
  */
+/**
+ * Motorun ortamı: Atölye'nin ortamı (iç değişkenleri çıkarılmış) + motorun kendi değişkenleri. Windows'ta npm'in genel
+ * klasörü (%APPDATA%\npm) PATH'te yoksa eklenir: Atölye açıkken "npm install -g" ile kurulan program yeniden başlatmadan
+ * bulunsun (Atölye kısayoldan ya da açılışta başlatıldıysa PATH'i eski olabilir).
+ */
+export function motorEnv(cfg, env = process.env) {
+  const base = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(ATOLYE_YEREL_OTURUM|ATOLYE_TEAMS_ANAHTAR|ATOLYE_TEAMS_URL)$/i.test(k)));
+  const out = { ...base, ...(cfg?.ortam || {}) };
+  if (isWin && env.APPDATA) {
+    const key = Object.keys(out).find((k) => k.toUpperCase() === 'PATH') || 'Path';
+    const npmDir = path.join(env.APPDATA, 'npm');
+    const parts = String(out[key] || '').split(';');
+    if (!parts.some((p) => p.replace(/[\\/]+$/, '').toLowerCase() === npmDir.toLowerCase())) out[key] = [...parts.filter(Boolean), npmDir].join(';');
+  }
+  return out;
+}
+
 export function spawnMotor(cfg, { cwd, env = process.env } = {}) {
   const parts = splitCommand(cfg.komut);
   if (!parts.length) throw fail('no-command');
-  const base = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(ATOLYE_YEREL_OTURUM|ATOLYE_TEAMS_ANAHTAR|ATOLYE_TEAMS_URL)$/i.test(k)));
-  const opts = { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...base, ...cfg.ortam } };
+  const opts = { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: motorEnv(cfg, env) };
   if (isWin) {
     const q = (a) => (/^[\w.:\\/@=,+-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`);
     return spawn(parts.map(q).join(' '), { ...opts, shell: true });
@@ -136,6 +155,7 @@ export function spawnMotor(cfg, { cwd, env = process.env } = {}) {
  */
 export async function test(cfg, { cwd = process.cwd(), timeoutMs = 60_000, Connection } = {}) {
   if (!cfg?.komut) throw fail('no-command');
+  const setup = await ensureInstalled(cfg); // program yoksa ve kurulum komutu varsa önce kurulur
   const { AcpConnection, PROTOCOL_VERSION } = Connection ? { AcpConnection: Connection, PROTOCOL_VERSION: 1 } : await import('./copilot.js');
   let child;
   try { child = spawnMotor(cfg, { cwd }); } catch (err) { throw fail('motor-start', { detail: err.message }); }
@@ -157,6 +177,7 @@ export async function test(cfg, { cwd = process.cwd(), timeoutMs = 60_000, Conne
       protocol: init?.protocolVersion ?? null,
       loadSession: Boolean(init?.agentCapabilities?.loadSession),
       auth: (init?.authMethods || []).map((a) => String(a?.name || a?.id || '')).filter(Boolean),
+      installed: setup.installed,
     };
   } catch (err) {
     const detail = (stderr.trim().split(/\r?\n/).slice(-3).join(' ') || err.message || '').slice(0, 300);
@@ -167,4 +188,58 @@ export async function test(cfg, { cwd = process.cwd(), timeoutMs = 60_000, Conne
   } finally {
     conn.close();
   }
+}
+
+// ---------- Kurulum ----------
+// Çıktının son satırları; npm ve node'un renk kodları (ESC[..m) temizlenir
+const tail = (text, n = 8) => String(text || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-n).join(' | ').slice(-800);
+const installing = new Map(); // kurulum komutu -> sürmekte olan kurulum (aynı komut aynı anda iki kez çalışmasın)
+
+/** Komutun programı bu bilgisayarda var mı? Yol verilmişse dosyaya, yalnızca ad verilmişse PATH'e bakılır. */
+export function commandExists(cfg, { env = process.env } = {}) {
+  const exe = splitCommand(cfg.komut)[0] || '';
+  if (!exe) return Promise.resolve(false);
+  if (/[\\/]/.test(exe)) {
+    const tries = isWin && !path.extname(exe) ? ['', '.exe', '.cmd', '.bat'].map((e) => exe + e) : [exe];
+    return Promise.resolve(tries.some((p) => fs.existsSync(p)));
+  }
+  return new Promise((resolve) => {
+    const opts = { timeout: 15_000, windowsHide: true, env: motorEnv(cfg, env) };
+    if (isWin) execFile('where', [exe], opts, (err) => resolve(!err));
+    else execFile('sh', ['-c', 'command -v "$1"', 'sh', exe], opts, (err) => resolve(!err));
+  });
+}
+
+/**
+ * Program bulunamazsa ve motorda kurulum komutu varsa o komutu çalıştırır (en çok 15 dakika), sonra yeniden bakar.
+ * Program zaten varsa hiçbir şey çalıştırılmaz. onStart: kurulum başlamadan hemen önce çağrılır (arayüze bilgi için).
+ * Dönüş: { installed }. Kurulum başarısızsa ya da sonrasında program yine bulunamazsa hata fırlatır.
+ */
+export async function ensureInstalled(cfg, { onStart, timeoutMs = 15 * 60_000, env = process.env } = {}) {
+  if (await commandExists(cfg, { env })) return { installed: false };
+  const cmd = String(cfg.kurulum || '').trim();
+  if (!cmd) return { installed: false }; // kurulum komutu yok: başlatma "komut bulunamadı" der
+  onStart?.();
+  if (!installing.has(cmd)) {
+    const job = new Promise((resolve, reject) => {
+      console.log(`[motor] program bulunamadı, kurulum komutu çalıştırılıyor: ${cmd}`);
+      let out = '';
+      const child = spawn(cmd, { shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: motorEnv(cfg, env) });
+      const add = (d) => { out = (out + d).slice(-8000); };
+      child.stdout.on('data', add);
+      child.stderr.on('data', add);
+      const timer = setTimeout(() => { child.kill(); reject(fail('motor-install-timeout', { detail: tail(out) })); }, timeoutMs);
+      child.on('error', (err) => { clearTimeout(timer); reject(fail('motor-install-failed', { detail: err.message })); });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        console.log(`[motor] kurulum bitti (kod ${code}): ${cmd}`);
+        if (code === 0) resolve();
+        else reject(fail('motor-install-failed', { detail: `çıkış kodu ${code}${out ? `: ${tail(out)}` : ''}` }));
+      });
+    });
+    installing.set(cmd, job.finally(() => installing.delete(cmd)));
+  }
+  await installing.get(cmd);
+  if (!(await commandExists(cfg, { env }))) throw fail('motor-install-no-command', { detail: splitCommand(cfg.komut)[0] });
+  return { installed: true };
 }

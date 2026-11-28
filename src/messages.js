@@ -115,6 +115,12 @@ export const EN = {
   "Program başladı ama ACP konuşmadı ({detail}). Komutun ajanı ACP kipinde başlattığından emin olun (ör. --acp, --experimental-acp).": "The program started but did not speak ACP ({detail}). Make sure the command starts the agent in ACP mode (e.g. --acp, --experimental-acp).",
   "Komut bulunamadı: {detail}. Programın kurulu olduğunu ve PATH'te bulunduğunu kontrol edin; değilse tam yolunu yazın.": "Command not found: {detail}. Check that the program is installed and on PATH; otherwise write its full path.",
   "Programın son iletisi: {detail}": "The program's last message: {detail}",
+  "{name} bu bilgisayarda bulunamadı; kurulum komutu çalıştırılıyor. Bu birkaç dakika sürebilir…": "{name} was not found on this computer; running its install command. This can take a few minutes…",
+  "{name} kurulamadı: {detail}. Ayarlar > Motorlar'daki kurulum komutunu kontrol edin ya da programı terminalden kurun.": "{name} could not be installed: {detail}. Check the install command under Settings > Engines or install the program from a terminal.",
+  "Kurulum komutu çalıştı ama {detail} komutu hâlâ bulunamıyor. Atölye'yi yeniden başlatın (yeni kurulan programlar ancak yeniden başlatılan programlarda görünür) ya da komutun tam yolunu yazın.": "The install command ran but the {detail} command still cannot be found. Restart Atölye (newly installed programs only show up in restarted programs) or write the full path of the command.",
+  "Kurulum komutu başarısız oldu: {detail}": "The install command failed: {detail}",
+  "Kurulum 15 dakikada bitmedi ve durduruldu. {detail}": "The installation did not finish in 15 minutes and was stopped. {detail}",
+  "Kurulum komutu çalıştı ama {detail} komutu hâlâ bulunamıyor. Atölye'yi yeniden başlatın ya da komutun tam yolunu yazın.": "The install command ran but the {detail} command still cannot be found. Restart Atölye or write the full path of the command.",
 };
 
 export const normalizeLang = (lang) => (lang === 'en' ? 'en' : 'tr');
