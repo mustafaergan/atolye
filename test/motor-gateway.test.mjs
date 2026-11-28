@@ -70,7 +70,7 @@ test('motor: gateway\'in ek başlığı her isteğe eklenir; kayıttaki modeller
     await collectUntil(q, (m) => m.type === 'result');
     q.close();
     // Motor oturum kaydını kapanırken diske yazar; test çalıştırıcısı süreci zorla kapatmadan önce bitsin
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 1000));
     assert.equal(srv.requests[0].headers['x-ekip'], 'atolye');
     assert.equal(srv.requests[0].headers['x-api-key'], 'gizli', 'ek başlık yetki başlığını ezmez');
     assert.equal(srv.requests[0].body.model, 'claude-sonnet-5-5');
