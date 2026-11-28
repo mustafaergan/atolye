@@ -1239,7 +1239,7 @@ export const EN = {
   "Yeni motor": "New engine",
   "Ajanı ACP kipinde başlatan komut. Örnekler: gemini --experimental-acp · opencode acp · goose acp · copilot --acp --stdio. Program PATH'te değilse tam yolunu yazın.": "The command that starts the agent in ACP mode. Examples: gemini --experimental-acp · opencode acp · goose acp · copilot --acp --stdio. If the program is not on PATH, write its full path.",
   "Ortam değişkenleri (isteğe bağlı)": "Environment variables (optional)",
-  "Her satıra bir AD=değer. Ajanın istediği API anahtarı gibi değerler yalnızca bu bilgisayarda, ~/.atolye2/motorlar.json içinde durur.": "One NAME=value per line. Values such as an API key the agent needs stay only on this computer, in ~/.atolye2/motorlar.json.",
+  "Her satıra bir AD=değer. Ajanın istediği API anahtarı gibi değerler yalnızca bu bilgisayarda, ~/.atolye/motorlar.json içinde durur.": "One NAME=value per line. Values such as an API key the agent needs stay only on this computer, in ~/.atolye/motorlar.json.",
   "Deneniyor… Program ilk kez çalışıyorsa bir dakika kadar sürebilir.": "Testing… This can take up to a minute if the program runs for the first time.",
   "Ajan": "Agent",
   "{who} yanıt verdi (ACP {p}). Ekleyebilirsiniz.": "{who} responded (ACP {p}). You can add it.",

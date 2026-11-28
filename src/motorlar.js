@@ -5,7 +5,7 @@
 // çalıştırır, bulunursa hiç çalıştırmaz (bkz. ensureInstalled).
 // Her motor, motor seçicisinde ayrı bir satır olur ve Copilot'la aynı ACP istemcisiyle çalışır (bkz. copilot.js).
 //
-// Kayıt: ~/.atolye2/motorlar.json  { "motorlar": [{ id, ad, komut, kurulum, ortam: { AD: değer } }] }  (ATOLYE_MOTORLAR_FILE)
+// Kayıt: ~/.atolye/motorlar.json  { "motorlar": [{ id, ad, komut, kurulum, ortam: { AD: değer } }] }  (ATOLYE_MOTORLAR_FILE)
 // "ortam" motorun sürecine verilen ek ortam değişkenleridir (ör. bir API anahtarı); arayüze değerleri gönderilmez.
 import fs from 'node:fs';
 import path from 'node:path';

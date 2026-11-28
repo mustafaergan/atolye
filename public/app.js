@@ -2653,7 +2653,7 @@ function settingsMotorlar() {
     sField(T('Komut'), komut, T('Ajanı ACP kipinde başlatan komut. Örnekler: gemini --experimental-acp · opencode acp · goose acp · copilot --acp --stdio. Program PATH\'te değilse tam yolunu yazın.')),
     sField(T('Ad'), ad),
     sField(T('Kurulum komutu (isteğe bağlı)'), kurulum, T('Program bu bilgisayarda bulunamazsa Atölye bu komutu bir kez çalıştırır (ör. npm install -g paket-adı). Program zaten kuruluysa hiç çalıştırılmaz.')),
-    sField(T('Ortam değişkenleri (isteğe bağlı)'), ortam, T('Her satıra bir AD=değer. Ajanın istediği API anahtarı gibi değerler yalnızca bu bilgisayarda, ~/.atolye2/motorlar.json içinde durur.')),
+    sField(T('Ortam değişkenleri (isteğe bağlı)'), ortam, T('Her satıra bir AD=değer. Ajanın istediği API anahtarı gibi değerler yalnızca bu bilgisayarda, ~/.atolye/motorlar.json içinde durur.')),
     el('div', { class: 'links-actions' },
       el('button', { type: 'button', class: 'btn', text: T('Bağlantıyı dene'), onclick: async () => {
         keep(); setNote(kurulum.value.trim() ? T('Deneniyor… Program yoksa önce kurulum komutu çalışır; bu birkaç dakika sürebilir.') : T('Deneniyor… Program ilk kez çalışıyorsa bir dakika kadar sürebilir.'));
