@@ -106,6 +106,19 @@ test('yolculuk: güncelleyici geri döndüyse deneme başarısız sayılır; art
   assert.equal(j.canRetry('1.0.0'), true);
 });
 
+test('yolculuk: güncelleyici asıl nedeni sunucu açıldıktan sonra yazarsa neden sonradan da okunur', () => {
+  const t = { now: Date.parse('2026-11-29T10:00:00Z') };
+  let reason = 'Yeni sürüm başlatılamadı.';
+  const make = () => createJourney({ file: path.join(DIR, 'y5.json'), current: '0.52.0', now: () => t.now, failureReason: () => reason });
+  make().started('1.0.1');
+  t.now += 60_000;
+  const j = make(); // eski sürümle açıldı; kayıtta henüz yalnızca uyarı var
+  assert.equal(j.view().bekleyen.sonHata, 'Yeni sürüm başlatılamadı.');
+  reason = 'Yeni sürüm (1.0.1) bu bilgisayarda açılmadı; önceki sürüme (0.52.0) dönüldü ve Atölye yeniden çalışıyor.';
+  t.now += 5_000;
+  assert.match(j.view().bekleyen.sonHata, /açılmadı; önceki sürüme/);
+});
+
 test('yolculuk: süresi aşılmış "sürüyor" kaydı yarıda kalmış sayılır (ör. elektrik kesildi)', () => {
   const t = { now: Date.parse('2026-11-29T10:00:00Z') };
   const j = journeyAt('y3.json', '0.52.0', t, '');

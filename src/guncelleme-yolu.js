@@ -108,6 +108,11 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
     clear() { s.bekleyen = null; save(); },
     /** Arayüze giden özet: şeritte ne gösterileceği */
     view() {
+      // Güncelleyici eski sürümü başlattıktan SONRA asıl nedeni kayda yazar: deneme yeni bittiyse neden yeniden okunur
+      if (s.bekleyen?.durum === 'basarisiz' && now() - (s.bekleyen.bitis || 0) < 10 * 60_000) {
+        const r = failureReason();
+        if (r && r !== s.bekleyen.sonHata) { s.bekleyen = { ...s.bekleyen, sonHata: r }; save(); }
+      }
       const x = s.bekleyen;
       const out = { current, bekleyen: null, sonBasari: null };
       if (x) {
