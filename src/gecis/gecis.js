@@ -144,10 +144,12 @@ export function createMigration({ store, dirs, version, env = process.env, home 
     const localFile = env.ATOLYE_LOCAL_FILE || path.join(dataDir(env), 'yerel-llm.json');
     const raw = readJson(localFile) || { models: [] };
     const existing = (raw.models || []).find((m) => m.kaynak === CLAUDE_KAYNAK);
-    if (existing) { s.gatewayId = existing.id; return step('claude-erisimi', 'tamam', 'kayıt zaten var'); }
+    if (existing) { s.gatewayId = existing.id; s.claudeErisimi ||= 'gateway'; return step('claude-erisimi', 'tamam', 'kayıt zaten var'); }
     if (!access) {
       const credentials = readJson(path.join(claudeDir(env, home), '.credentials.json'))?.claudeAiOauth;
-      s.claudeErisimi = credentials?.accessToken || readJson(claudeJsonFile(env, home))?.oauthAccount ? 'abonelik' : 'yok';
+      const claudeEnv = readJson(path.join(claudeDir(env, home), 'settings.json'))?.env || {};
+      const cloud = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'].some((k) => ['1', 'true'].includes(String(claudeEnv[k] ?? env[k] ?? '').toLowerCase()));
+      s.claudeErisimi = cloud ? 'bulut-saglayici' : credentials?.accessToken || readJson(claudeJsonFile(env, home))?.oauthAccount ? 'abonelik' : 'yok';
       return step('claude-erisimi', 'atlandi', s.claudeErisimi);
     }
     const usage = modelUsage(knownClaudeSessions(dirs(), env), now());

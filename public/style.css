@@ -1104,3 +1104,23 @@ body.resizing { cursor: col-resize; user-select: none; }
 .spinner { width: 14px; height: 14px; flex: none; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: journey-spin .8s linear infinite; }
 @keyframes journey-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+/* Atölye 1.0 karşılama ekranı (geçiş bitince bir kez) */
+.celebrate { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: var(--shadow); overflow: hidden auto; }
+.celebrate::backdrop { background: rgba(20, 18, 12, .45); }
+.celebrate-body { position: relative; padding: 28px 28px 22px; font-size: 14px; line-height: 1.55; }
+.celebrate h2 { margin: 0 0 6px; font-size: 22px; }
+.celebrate h3 { margin: 18px 0 6px; font-size: 15px; }
+.celebrate p { margin: 0 0 8px; }
+.celebrate-lead { font-weight: 600; font-size: 15px; color: var(--accent); }
+.celebrate-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.celebrate-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-left: 22px; position: relative; }
+.celebrate-list li::before { content: "✓"; position: absolute; left: 2px; top: 0; color: var(--ok); font-weight: 700; }
+.celebrate-list li.warn::before { content: "!"; color: var(--warn); }
+.celebrate-list li > span { flex: 1 1 300px; }
+.celebrate-list .btn { padding: 3px 10px; font-size: 12.5px; }
+.celebrate-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.confetti { position: absolute; inset: 0 0 auto 0; height: 100%; pointer-events: none; overflow: hidden; z-index: 1; }
+.confetti i { position: absolute; top: -12px; left: var(--x); width: 7px; height: 12px; border-radius: 2px; background: hsl(var(--h) 80% 58%); transform: rotate(var(--r)); opacity: 0; animation: confetti-fall 2.6s ease-in var(--d) 1 forwards; }
+@keyframes confetti-fall { 0% { opacity: 1; transform: translateY(0) rotate(var(--r)); } 85% { opacity: 1; } 100% { opacity: 0; transform: translateY(520px) rotate(calc(var(--r) + 540deg)); } }
+@media (prefers-reduced-motion: reduce) { .confetti { display: none; } }

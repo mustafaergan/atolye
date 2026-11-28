@@ -28,9 +28,12 @@ test('denetim: önce izlenen dal; dal yoksa (404) main; "otomatik" işareti ve g
   const real = globalThis.fetch;
   const asked = [];
   let surum1 = null; // null: dal yok
+  // Kurulu sürümden bağımsız: main kurulu sürümü, izlenen dal bir sonraki ana sürümü yayınlıyor
+  const cur = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  const next = `${Number(cur.split('.')[0]) + 1}.0.0`;
   globalThis.fetch = async (url) => {
     asked.push(String(url));
-    const body = String(url).includes('/surum-1/') ? surum1 : String(url).includes('/main/') ? { version: '0.52.0' } : null;
+    const body = String(url).includes('/surum-1/') ? surum1 : String(url).includes('/main/') ? { version: cur } : null;
     if (!body) return new Response('Not Found', { status: 404 });
     return new Response(JSON.stringify(body), { status: 200 });
   };
@@ -38,15 +41,15 @@ test('denetim: önce izlenen dal; dal yoksa (404) main; "otomatik" işareti ve g
     clearUpdateCache();
     let u = await checkUpdate();
     assert.equal(u.branch, 'surum-1');
-    assert.equal(u.latest, '0.52.0', 'dal yokken main okunur');
+    assert.equal(u.latest, cur, 'dal yokken main okunur');
     assert.equal(u.available, false);
     assert.ok(asked[0].includes('/surum-1/') && asked.some((a) => a.includes('/main/')));
 
-    surum1 = { version: '1.0.0', guncelleme: { otomatik: true } };
+    surum1 = { version: next, guncelleme: { otomatik: true } };
     clearUpdateCache();
     asked.length = 0;
     u = await checkUpdate();
-    assert.equal(u.latest, '1.0.0');
+    assert.equal(u.latest, next);
     assert.equal(u.available, true);
     assert.equal(u.auto, true);
     assert.equal(u.skipped, false);

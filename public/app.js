@@ -2472,6 +2472,50 @@ function settingsApp() {
 // Atölye 1.0 geçişine hazırlık raporu (sunucu: src/gecis/onrapor.js). Geçişin bu bilgisayarda ne bulacağını gösterir;
 // diske rapor dışında hiçbir şey yazılmamıştır. "Raporu kopyala" sorun bildirmek içindir (gizli değer içermez).
 function settingsGecis() {
+  if (!settingsUi.gecisDurum) {
+    settingsUi.gecisDurum = { loading: true };
+    fetch('/api/gecis').then((r) => r.json()).catch(() => ({})).then((d) => { settingsUi.gecisDurum = d || {}; if (settingsUi.tab === 'app') renderSettings(); });
+  }
+  const gd = settingsUi.gecisDurum;
+  if (gd.loading) return [];
+  if (isV1(gd.surum)) return settingsGecisSonuc(gd);
+  return settingsGecisHazirlik();
+}
+
+function isV1(v) { return Boolean(v) && String(v).localeCompare('1.0.0', undefined, { numeric: true }) >= 0; }
+
+// Atölye 1.0 geçişinin sonucu (sunucu: src/gecis/gecis.js): ne aktarıldı, yedek ne zaman silinecek
+function settingsGecisSonuc(g) {
+  const head = el('div', { class: 'command-head', text: T('Atölye 1.0 geçişi') });
+  if (g.durum === 'suruyor') return [head, sNote(gecisIlerlemeMetni(g))];
+  if (g.durum === 'hata') return [head, sNote(T('Geçiş tamamlanamadı: {e}. Hiçbir şey silinmedi; Atölye bir sonraki açılışta yeniden deneyecek.', { e: g.hata || '?' }), 'err')];
+  if (g.durum !== 'tamam') return [head, sNote(T('Geçiş birazdan kendiliğinden başlayacak.'))];
+  const y = g.yedek;
+  const backupText = !y ? '' : y.var
+    ? T('Geçiş öncesi yedek saklanıyor. {at} tarihinden sonra, Atölye en az 3 kez sorunsuz açıldığında kendiliğinden silinecek (şimdiye kadar {n} açılış).', { at: y.silinecek ? new Date(y.silinecek).toLocaleDateString(uiLocale()) : '?', n: y.acilis })
+    : T('Geçiş öncesi yedek silindi.');
+  return [
+    head,
+    el('div', { class: 'links-result' }, gecisSatirlari(g).map((x) => el('div', { text: x.text }))),
+    backupText && sNote(backupText),
+    el('div', { class: 'links-actions' },
+      el('button', { type: 'button', class: 'btn ghost', text: T('Karşılama ekranını yeniden aç'), onclick: () => { settingsDlg.close(); showCelebration(g); } }),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Raporu kopyala'), onclick: async () => {
+        const d = await fetch('/api/gecis/rapor').then((r) => r.json()).catch(() => ({}));
+        try { await navigator.clipboard.writeText(JSON.stringify(d.rapor || g, null, 2)); setNote(T('Rapor kopyalandı. Gizli bilgi (token, parola, sohbet içeriği) içermez.'), 'ok'); } catch { setNote(T('Kopyalanamadı.'), 'err'); }
+      } }),
+      y?.var && el('button', { type: 'button', class: 'btn ghost', text: T('Yedeği şimdi sil'), onclick: async () => {
+        if (!confirm(T('Geçiş öncesi yedek kalıcı olarak silinecek; geri alınamaz. Atölye ve sohbetleriniz etkilenmez. Silinsin mi?'))) return;
+        const d = await fetch('/api/gecis/yedek-sil', { method: 'POST' }).then((r) => r.json()).catch(() => ({}));
+        settingsUi.gecisDurum = d.ok ? { ...g, ...d } : g;
+        setNote(d.ok ? T('Geçiş öncesi yedek silindi.') : T('Yedek silinemedi.'), d.ok ? 'ok' : 'err');
+        renderSettings();
+      } })),
+  ];
+}
+
+// Atölye 1.0 geçişine hazırlık (0.5x sürümlerinde)
+function settingsGecisHazirlik() {
   if (!settingsUi.gecis) {
     settingsUi.gecis = { loading: true };
     fetch('/api/gecis/on-rapor').then((r) => r.json()).catch(() => ({})).then((d) => { settingsUi.gecis = { rapor: d.rapor || null }; if (settingsUi.tab === 'app') renderSettings(); });
@@ -2972,6 +3016,7 @@ $('#settingsBtn').onclick = async () => {
   settingsUi.motorlar = null; // motor listesi her açılışta sunucudan okunur
   benefitUi.status = null;
   settingsUi.gecis = null;
+  settingsUi.gecisDurum = null;
   [settingsUi.update] = await Promise.all([fetch('/api/update').then((r) => r.json()).catch(() => null), loadSettings(), loadEngines(true)]);
   renderSettings();
   settingsDlg.showModal();
@@ -5627,6 +5672,9 @@ function fmtDateTime(v) { return new Date(v).toLocaleString(uiLocale()); }
 async function refreshJourney() {
   clearTimeout(journeyUi.timer);
   const j = await fetch('/api/guncelleme').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  // 1.0'da sohbetlerin aktarımı arka planda sürer; şerit ilerlemeyi gösterir, bitince karşılama ekranı bir kez açılır
+  journeyUi.gecis = j && isV1(j.current) ? await fetch('/api/gecis').then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+  if (journeyUi.gecis?.kutlama && !journeyUi.celebrated) { journeyUi.celebrated = true; showCelebration(journeyUi.gecis); }
   if (j) {
     // Sunucu yeni sürümle döndü: sayfa yeni sürümün dosyalarıyla açılsın
     if (journeyUi.current && j.current !== journeyUi.current) { location.reload(); return; }
@@ -5637,7 +5685,8 @@ async function refreshJourney() {
   }
   renderJourney(j);
   // Güncelleme sürerken sık, değilse seyrek bakılır
-  const active = !j || j.bekleyen?.durum === 'suruyor';
+  const g = journeyUi.gecis;
+  const active = !j || j.bekleyen?.durum === 'suruyor' || g?.durum === 'suruyor' || (isV1(j.current) && g?.durum === 'yok');
   journeyUi.timer = setTimeout(refreshJourney, active ? 4000 : 60_000);
 }
 
@@ -5667,7 +5716,12 @@ function renderJourney(j) {
       el('button', { type: 'button', class: 'btn ghost', text: T('Ayrıntı'), onclick: () => { detail.hidden = !detail.hidden; } }),
       el('button', { type: 'button', class: 'btn', text: T('Şimdi yeniden dene'), onclick: async () => { await fetch('/api/guncelleme/yeniden-dene', { method: 'POST' }).catch(() => {}); refreshJourney(); } }),
       detail);
-  } else if (j?.sonBasari) {
+  } else if (journeyUi.gecis?.durum === 'suruyor') {
+    parts.push(el('span', { class: 'spinner' }), el('span', { text: gecisIlerlemeMetni(journeyUi.gecis) }));
+  } else if (journeyUi.gecis?.durum === 'hata') {
+    kind = 'warn';
+    parts.push(el('span', { text: T('Atölye 1.0\'a geçiş tamamlanamadı: {e}. Hiçbir şey silinmedi; Atölye bir sonraki açılışta yeniden deneyecek.', { e: journeyUi.gecis.hata || '?' }) }));
+  } else if (j?.sonBasari && !journeyUi.gecis?.kutlama) {
     kind = 'ok';
     const back = j.sonBasari.to && j.sonBasari.from && j.sonBasari.to.localeCompare(j.sonBasari.from, undefined, { numeric: true }) < 0;
     parts.push(el('span', { text: back ? T('Atölye {to} sürümüne geri döndü.', j.sonBasari) : T('Atölye {to} sürümüne güncellendi.', j.sonBasari) }),
@@ -5676,6 +5730,81 @@ function renderJourney(j) {
   journeyBar.hidden = !parts.length;
   journeyBar.dataset.kind = kind;
   journeyBar.replaceChildren(...parts);
+}
+
+function gecisIlerlemeMetni(g) {
+  const o = g.oturumlar;
+  const done = o ? (o.donusturulen || 0) + (o.zatenVar || 0) + (o.bos || 0) + (o.basarisiz || 0) : 0;
+  return o?.toplam
+    ? T('Atölye 1.0\'a geçiliyor: eski Claude sohbetleri aktarılıyor ({done}/{n}). Atölye\'yi kullanmaya devam edebilirsiniz; aktarılanlar listede belirecek.', { done, n: o.toplam })
+    : T('Atölye 1.0\'a geçiliyor: önce yedek alınıyor, sonra ayarlarınız aktarılıyor. Atölye\'yi kullanmaya devam edebilirsiniz.');
+}
+
+// Geçişin kullanıcıya göre değişen sonuç satırları (karşılama ekranı ve Ayarlar). action: satırın yanındaki düğmenin
+// açacağı Ayarlar sekmesi
+function gecisSatirlari(g) {
+  const o = g.oturumlar || {};
+  const n = (o.donusturulen || 0) + (o.zatenVar || 0);
+  const out = [];
+  out.push({ text: o.basarisiz
+    ? T('{n} sohbetiniz aktarıldı ({k} tanesi aktarılamadı; asılları yerinde duruyor, ayrıntı raporda).', { n, k: o.basarisiz })
+    : T('{n} sohbetiniz aktarıldı: başlıkları ve sıralamasıyla; kaldığınız yerden devam edebilirsiniz.', { n }) });
+  const svc = (g.baglantilar || []).join(', ');
+  out.push({ text: svc
+    ? T('Bağlantılarınız ({s}), komutlarınız, zamanlanmış işleriniz ve skill\'leriniz taşındı.', { s: svc })
+    : T('Komutlarınız, zamanlanmış işleriniz ve skill\'leriniz taşındı.') });
+  const c = g.claudeErisimi;
+  if (c === 'gateway' || c === 'api-anahtari') out.push({ text: T('Claude bağlantınız hazır ({s}); hiçbir şey girmenize gerek yok.', { s: g.claudeSunucu || T('API anahtarı') }) });
+  else if (c === 'abonelik') out.push({ warn: true, action: 'local', text: T('claude.ai aboneliği Atölye 1.0\'da kullanılamıyor. Sohbetleriniz aktarıldı; onları Claude\'u bir API anahtarı ya da şirket gateway\'iyle, GitHub Copilot\'la ya da yerel bir modelle sürdürebilirsiniz.') });
+  else if (c === 'bulut-saglayici') out.push({ warn: true, action: 'local', text: T('Bedrock / Vertex ayarınız kendiliğinden aktarılamadı. Claude\'u kullanmaya devam etmek için Ayarlar > Yerel LLM\'den bağlantı ekleyin.') });
+  else if (c === 'gateway-modelsiz') out.push({ warn: true, action: 'local', text: T('Claude gateway\'iniz bulundu ama hangi modelin kullanılacağı belirlenemedi. Ayarlar > Yerel LLM\'den bir model seçin.') });
+  if (g.isler?.durdurulan) out.push({ warn: true, text: T('Claude ile çalışan {n} zamanlanmış iş durduruldu; başka bir motor seçip yeniden açabilirsiniz.', { n: g.isler.durdurulan }) });
+  return out;
+}
+
+async function openSettingsTab(tab) {
+  await $('#settingsBtn').onclick();
+  settingsUi.tab = tab;
+  renderSettings();
+}
+
+// Geçiş bitince bir kez gösterilen karşılama (metin: GECIS-PLANI.md 6a). Ajan bizim, modeller başkalarının: metin
+// "kendi ajanımız" der, "kendi yapay zekâmız" demez.
+function showCelebration(g) {
+  document.querySelector('.celebrate')?.remove();
+  let closed = false;
+  const finish = (then) => async () => {
+    if (closed) return;
+    closed = true;
+    dlg.close();
+    dlg.remove();
+    journeyUi.gecis = { ...(journeyUi.gecis || g), kutlama: false };
+    await fetch('/api/gecis/kutlama', { method: 'POST' }).catch(() => {});
+    refreshJourney();
+    then?.();
+  };
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const confetti = reduce ? null : el('div', { class: 'confetti', 'aria-hidden': 'true' },
+    Array.from({ length: 60 }, (_, i) => el('i', { style: `--x:${Math.round(Math.random() * 100)}%;--d:${(Math.random() * 1.2).toFixed(2)}s;--r:${Math.round(Math.random() * 360)}deg;--h:${[12, 45, 150, 205, 280][i % 5]}` })));
+  const dlg = el('dialog', { class: 'celebrate', 'aria-labelledby': 'celebrateTitle' },
+    confetti,
+    el('div', { class: 'celebrate-body' },
+      el('h2', { id: 'celebrateTitle', text: T('Atölye 1.0\'a hoş geldiniz 🎉') }),
+      el('p', { class: 'celebrate-lead', text: T('Atölye artık kendi ajanıyla çalışıyor.') }),
+      el('p', { text: T('Bugüne kadar Atölye\'de işi başka bir şirketin ajan yazılımı yürütüyordu. Artık dosyalarınızı okuyan, komutları çalıştıran, araçları kullanan ve işi adım adım bitiren ajanı Atölye kendisi geliştiriyor. Bu, sizin ihtiyaçlarınıza göre çok daha hızlı geliştirebileceğimiz, kendi yolunu kendisi çizen daha güçlü bir Atölye demek. Hangi modelle çalışacağınızı ise siz seçiyorsunuz: Claude, GitHub Copilot, yerel modeller ya da kendi eklediğiniz bir ajan.') }),
+      el('h3', { text: T('Verileriniz yerinde') }),
+      el('ul', { class: 'celebrate-list' }, gecisSatirlari(g).map((s) => el('li', { class: s.warn ? 'warn' : 'ok' },
+        el('span', { text: s.text }),
+        s.action && el('button', { type: 'button', class: 'btn ghost', text: T('Seçenekleri gör'), onclick: finish(() => openSettingsTab(s.action)) })))),
+      el('h3', { text: T('Önce yedek, sonra geçiş') }),
+      el('p', { text: T('Verileriniz bizim için her şeyden önce gelir. Bu yüzden geçişi tek bir kurala göre yaptık: hiçbir şeyi riske atma. Değişecek her dosyanın önce yedeğini aldık ve yedeğin sağlam olduğunu tek tek doğruladık; doğrulanmadan tek adım atılmadı. Sonra yalnızca kopyaladık: eski dosyalarınızın hiçbirini silmedik ya da değiştirmedik. Bilgisayarınızdaki Claude Code eskisi gibi çalışmaya devam ediyor. Geçişin her adımını kaydettik ve sonunda her şeyin yerinde olduğunu denetledik.') }),
+      el('p', { text: T('Yedeğiniz 14 gün boyunca saklanacak; Atölye 1.0 sorunsuz çalıştıkça kendiliğinden silinecek. Bir sorun olursa Ayarlar\'dan tek tıkla önceki sürüme dönebilirsiniz; hiçbir şey kaybetmezsiniz.') }),
+      el('div', { class: 'celebrate-actions' },
+        el('button', { type: 'button', class: 'btn', text: T('Hadi başlayalım'), onclick: finish() }),
+        el('button', { type: 'button', class: 'btn ghost', text: T('Geçiş raporunu gör'), onclick: finish(() => openSettingsTab('app')) }))));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish()(); });
+  document.body.append(dlg);
+  dlg.showModal();
 }
 refreshJourney();
 
