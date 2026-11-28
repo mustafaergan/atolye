@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { bridge, looksOpenAI, openaiEndpoint, openaiModelsUrl, upstreamHeaders } from './kopru.js';
 import { gate as teamsGate } from './teams.js';
+import { agFetch } from './ag.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
@@ -362,7 +363,7 @@ export function localEnv(cfg, env = process.env) {
 
 async function getJson(url, key, timeoutMs) {
   // anthropic-version: Anthropic uyumlu sunucular (api.anthropic.com, gateway'ler) model listesini bu başlık olmadan vermez
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'anthropic-version': '2023-06-01', ...(key ? { authorization: `Bearer ${key}`, 'x-api-key': key, 'api-key': key } : {}) } });
+  const res = await agFetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'anthropic-version': '2023-06-01', ...(key ? { authorization: `Bearer ${key}`, 'x-api-key': key, 'api-key': key } : {}) } });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -411,7 +412,7 @@ async function testAnthropic({ url, model, key }) {
   if (!m) return listOnly(models, 'anthropic');
   let res;
   try {
-    res = await fetch(`${u}/v1/messages`, {
+    res = await agFetch(`${u}/v1/messages`, {
       method: 'POST',
       signal: AbortSignal.timeout(120_000),
       headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': key || 'yerel', authorization: `Bearer ${key || 'yerel'}` },
@@ -432,7 +433,7 @@ async function testOpenAI({ url, model, key }) {
   if (!m) return listOnly(models, 'openai');
   let res;
   try {
-    res = await fetch(openaiEndpoint(u), { method: 'POST', signal: AbortSignal.timeout(120_000), headers: upstreamHeaders(key), body: JSON.stringify({ model: m, ...TEST_MESSAGE }) });
+    res = await agFetch(openaiEndpoint(u), { method: 'POST', signal: AbortSignal.timeout(120_000), headers: upstreamHeaders(key), body: JSON.stringify({ model: m, ...TEST_MESSAGE }) });
   } catch (err) {
     throw fail('unreachable', { detail: netDetail(err) });
   }

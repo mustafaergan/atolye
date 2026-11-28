@@ -24,6 +24,7 @@ import { compactText, SessionFile, storeDir } from './kayit.js';
 import { expandCommand, loadCommands } from './komutlar.js';
 import { connectAll, mcpToolDefinitions, parseMcpToolName, RESOURCE_TOOLS } from './mcp.js';
 import { AUTH_MODES, createMessage, parseCustomHeaders, retryable } from './model.js';
+import { agFetch } from '../ag.js';
 import { Checkpoints } from './noktalar.js';
 import { extractTextToolCalls, normalizeCall } from './onarim.js';
 import { atolyeDir, engineConfig, mcpServers, permissionRules, ruleMatches, shortSystemPrompt, systemPrompt } from './sistem.js';
@@ -554,6 +555,8 @@ class Query {
           baseUrl: this.conn.baseUrl, token: this.conn.token, body, signal: this.turn?.ac.signal, auth: this.authMode,
           // Gateway'in ek başlıkları ve bekleme süresi (Claude ayarlarındaki ANTHROPIC_CUSTOM_HEADERS / API_TIMEOUT_MS)
           headers: parseCustomHeaders(this.env.ATOLYE_MOTOR_BASLIKLAR),
+          // Şirket proxy'si (Atölye'nin ayarı ya da HTTPS_PROXY); NO_PROXY'deki yerel sunuculara doğrudan
+          fetchImpl: (u, o) => agFetch(u, o, this.env),
           ...(Number(this.env.ATOLYE_MOTOR_BEKLEME) > 0 ? { idleMs: Number(this.env.ATOLYE_MOTOR_BEKLEME) } : {}),
           onEvent: (ev) => {
             if (ev.type === 'content_block_delta') streamed = true;

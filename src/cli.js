@@ -7,6 +7,10 @@ import { createServer } from './server.js';
 import fs from 'node:fs';
 import { installLogCapture, recordUpdateLog } from './log.js';
 import { startDailyCheck } from './update.js';
+import { useSystemCA } from './ag.js';
+
+// Şirket ağı: sistemin sertifika deposu (TLS denetimi yapan ağlarda şirketin kök sertifikası) bütün dış isteklere
+useSystemCA();
 
 installLogCapture(); // arayüzdeki "Kayıtlar" sayfası için
 
