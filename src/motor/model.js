@@ -120,7 +120,23 @@ export function authHeaders(token, mode = 'both') {
   return { 'x-api-key': token, authorization: `Bearer ${token}` };
 }
 
-export async function createMessage({ baseUrl, token, body, signal, onEvent = () => {}, fetchImpl = fetch, idleMs = IDLE_MS, auth = 'both' }) {
+/**
+ * Gateway'in istediği ek başlıklar: Claude Code'un ANTHROPIC_CUSTOM_HEADERS biçimi (satır başına "Ad: değer").
+ * Geçersiz satırlar atlanır; içerik ve yetki başlıklarının üstüne yazılamaz.
+ */
+export function parseCustomHeaders(text) {
+  const out = {};
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const i = line.indexOf(':');
+    if (i <= 0) continue;
+    const name = line.slice(0, i).trim();
+    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name) || /^(content-type|content-length|host|x-api-key|authorization|anthropic-version)$/i.test(name)) continue;
+    out[name] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+
+export async function createMessage({ baseUrl, token, body, signal, onEvent = () => {}, fetchImpl = fetch, idleMs = IDLE_MS, auth = 'both', headers = {} }) {
   const url = `${String(baseUrl).replace(/\/+$/, '')}/v1/messages`;
   // Bekleme bekçisi: sunucu idleMs boyunca hiç veri göndermezse istek kesilir (takılan yerel sunucu oturumu kilitlemesin)
   const idle = new AbortController();
@@ -137,6 +153,7 @@ export async function createMessage({ baseUrl, token, body, signal, onEvent = ()
         method: 'POST',
         signal: sig,
         headers: {
+          ...headers,
           'content-type': 'application/json',
           'anthropic-version': VERSION,
           ...authHeaders(token, auth),

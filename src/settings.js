@@ -136,13 +136,58 @@ export const MAX_LOCAL = 10;
 const localFile = () => process.env.ATOLYE_LOCAL_FILE || path.join(stateDir(), 'yerel-llm.json');
 /** Sunucu türü: adres /chat/completions ile bitiyorsa her zaman OpenAI uyumludur */
 const kindOf = (url, kind) => (looksOpenAI(url) || kind === 'openai' ? 'openai' : 'anthropic');
-function readLocal() {
+// ---------- Claude (gateway): ayarlara canlı bağlı kayıt ----------
+// 1.0 geçişi şirket gateway'ini (ya da API anahtarını) kullananlar için "kaynak: claude-ayarlari" türünde tek bir kayıt
+// oluşturur. Adres ve token kayda KOPYALANMAZ: her kullanımda, Atölye 0.51'in Claude Code'a verdiği yerlerden ve aynı
+// sırayla okunur: Atölye'nin .env'i (Ayarlar'dan girilen), ~/.claude/settings.json "env", ortam değişkenleri. Böylece
+// şirket token'ı yenilediğinde Atölye kendiliğinden yenisini kullanır ve terminaldeki claude ile hep aynı ayarı paylaşır.
+export const CLAUDE_KAYNAK = 'claude-ayarlari';
+function parseEnvText(text) {
+  const out = {};
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m && !line.trim().startsWith('#')) out[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+  return out;
+}
+/** Claude erişimi: { url, key, headers, timeoutMs, model, kaynak } (token yoksa null). Değerler yalnızca bellekte kalır. */
+export function claudeSettingsAccess({ env = process.env, home = os.homedir(), file = envFile() } = {}) {
+  let dotenv = {};
+  try { dotenv = parseEnvText(fs.readFileSync(file, 'utf8')); } catch { /* .env yok */ }
+  let claude = {};
+  try { claude = JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json'), 'utf8'))?.env || {}; } catch { /* yok */ }
+  for (const [kaynak, vars] of [['.env', dotenv], ['settings.json', claude], ['ortam', env]]) {
+    const key = vars.ANTHROPIC_AUTH_TOKEN || vars.ANTHROPIC_API_KEY;
+    if (!key || !String(key).trim()) continue;
+    const timeout = Number(vars.API_TIMEOUT_MS);
+    return {
+      url: vars.ANTHROPIC_BASE_URL || 'https://api.anthropic.com',
+      key: String(key).trim(),
+      headers: vars.ANTHROPIC_CUSTOM_HEADERS || '',
+      timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : null,
+      model: vars.ANTHROPIC_MODEL || '',
+      kaynak,
+    };
+  }
+  return null;
+}
+
+/** Saklanan liste (yerel-llm.json olduğu gibi; canlı bağlı kaydın adresi/anahtarı burada yoktur) */
+function readLocalRaw() {
   try {
     const d = JSON.parse(fs.readFileSync(localFile(), 'utf8'));
-    return (Array.isArray(d?.models) ? d.models : []).filter((m) => m && m.id && httpUrl(m.url) && m.model).map((m) => ({ ...m, kind: kindOf(m.url, m.kind) }));
+    return (Array.isArray(d?.models) ? d.models : []).filter((m) => m && m.id);
   } catch {
     return [];
   }
+}
+/** Kullanılan liste: canlı bağlı kaydın adresi ve token'ı o an okunur; adresi ya da modeli olmayan kayıt atlanır */
+function readLocal() {
+  return readLocalRaw().map((m) => {
+    if (m.kaynak !== CLAUDE_KAYNAK) return m;
+    const a = claudeSettingsAccess();
+    return { ...m, url: localUrl(a?.url || 'https://api.anthropic.com', 'anthropic'), key: a?.key || '', headers: a?.headers || '', timeoutMs: a?.timeoutMs || null, kind: 'anthropic', bagli: Boolean(a) };
+  }).filter((m) => httpUrl(m.url) && m.model).map((m) => ({ ...m, kind: kindOf(m.url, m.kind) }));
 }
 const writeLocal = (models) => { fs.mkdirSync(path.dirname(localFile()), { recursive: true }); fs.writeFileSync(localFile(), `${JSON.stringify({ models }, null, 2)}\n`); };
 // OpenAI uyumlu sunucuda adres yazıldığı gibi kalır (uç nokta kopru.js içinde hesaplanır)
@@ -157,23 +202,39 @@ export function localConfig(id) {
 
 /** Arayüze giden liste (anahtarlar gönderilmez) */
 export function localStatus() {
-  const models = readLocal().map((m) => ({ id: m.id, name: m.name || m.model, url: m.url, model: m.model, kind: m.kind, hasKey: Boolean(m.key) }));
+  const models = readLocal().map((m) => ({
+    id: m.id, name: m.name || m.model, url: m.url, model: m.model, kind: m.kind, hasKey: Boolean(m.key),
+    ...(m.kaynak ? { kaynak: m.kaynak, bagli: m.bagli } : {}),
+    ...(Array.isArray(m.models) && m.models.length ? { models: m.models } : {}),
+  }));
   return { configured: models.length > 0, models };
 }
 
 /** Yeni yerel model ekler ya da (id verilmişse) var olanı günceller. Anahtar boş bırakılırsa var olan korunur. */
 export function saveLocal({ id, name, url, model, key, kind } = {}) {
+  const all = readLocalRaw();
+  // Canlı bağlı Claude kaydında adres yazılmadıysa yalnızca ad ve varsayılan model değişir (bağlantı ayarlardan sürer).
+  // Adres yazılırsa kayıt sabit bir kayda döner (kullanıcı kendi adresini ve anahtarını girdi).
+  const live = id ? all.find((x) => x.id === id && x.kaynak === CLAUDE_KAYNAK) : null;
+  if (live && !String(url || '').trim()) {
+    const mm = String(model || '').trim().slice(0, 120) || live.model;
+    Object.assign(live, { name: String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || live.name, model: mm });
+    writeLocal(all);
+    return localStatus();
+  }
   const type = kindOf(url, kind);
   const u = localUrl(url, type);
   const m = String(model || '').trim().slice(0, 120);
   if (!u) throw fail('bad-url');
   if (!m) throw fail('no-model');
-  const all = readLocal();
   const k = String(key || '').trim();
   const label = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || m;
   const at = id ? all.findIndex((x) => x.id === id) : -1;
   if (id && at < 0) throw fail('local-not-found');
-  if (at >= 0) all[at] = { ...all[at], name: label, url: u, model: m, kind: type, ...(k ? { key: k } : {}) };
+  if (at >= 0) {
+    const { kaynak, ...rest } = all[at];
+    all[at] = { ...rest, name: label, url: u, model: m, kind: type, ...(k ? { key: k } : {}) };
+  }
   else {
     if (all.length >= MAX_LOCAL) throw fail('too-many-local');
     all.push({ id: Math.random().toString(36).slice(2, 10), name: label, url: u, model: m, kind: type, key: k });
@@ -183,7 +244,7 @@ export function saveLocal({ id, name, url, model, key, kind } = {}) {
 }
 
 export function removeLocal(id) {
-  writeLocal(readLocal().filter((m) => m.id !== id));
+  writeLocal(readLocalRaw().filter((m) => m.id !== id));
   return localStatus();
 }
 
@@ -237,7 +298,7 @@ export function importLocal({ data, pass } = {}) {
       throw fail('bad-pass');
     }
   };
-  const all = readLocal();
+  const all = readLocalRaw(); // canlı bağlı kaydın o an okunan adresi/anahtarı dosyaya yazılmasın
   let added = 0;
   let updated = 0;
   for (const raw of d.models.slice(0, 50)) {
@@ -264,7 +325,8 @@ export function importLocal({ data, pass } = {}) {
  */
 export function localEnv(cfg, env = process.env) {
   let host = '';
-  try { host = new URL(cfg.url).hostname; } catch { /* yoksay */ }
+  // Bilgisayardaki ya da yerel ağdaki sunucu proxy'ye gönderilmez; uzaktaki gateway (canlı bağlı Claude kaydı) gönderilir
+  try { if (!cfg.kaynak) host = new URL(cfg.url).hostname; } catch { /* yoksay */ }
   const noProxy = [...new Set([...(env.NO_PROXY || env.no_proxy || '').split(',').map((s) => s.trim()).filter(Boolean), 'localhost', '127.0.0.1', host].filter(Boolean))].join(',');
   const viaBridge = cfg.kind === 'openai';
   return {
@@ -285,6 +347,11 @@ export function localEnv(cfg, env = process.env) {
     // Store sürümü: yerel motor bağlam penceresini sunucudan öğrensin (bkz. motor/baglam.js)
     ATOLYE_YEREL_ADRES: cfg.url || '',
     ATOLYE_YEREL_TUR: cfg.kind || 'anthropic',
+    // Gateway'in istediği ek başlıklar (ANTHROPIC_CUSTOM_HEADERS biçimi: satır başına "Ad: değer"), bekleme süresi
+    // (API_TIMEOUT_MS) ve kayıttaki model listesi (alttaki model seçicisi): yalnızca kayıtta varsa
+    ...(cfg.headers ? { ATOLYE_MOTOR_BASLIKLAR: cfg.headers } : {}),
+    ...(cfg.timeoutMs ? { ATOLYE_MOTOR_BEKLEME: String(cfg.timeoutMs) } : {}),
+    ...(Array.isArray(cfg.models) && cfg.models.length ? { ATOLYE_YEREL_MODELLER: JSON.stringify(cfg.models.slice(0, 30)) } : {}),
     // Teams araçlarının Atölye sunucusuna ulaştığı iç kapı (bkz. teams.js): yalnızca yerel LLM oturumlarına verilir
     ATOLYE_TEAMS_URL: teamsGate.origin ? `${teamsGate.origin}/ic/teams` : '',
     ATOLYE_TEAMS_ANAHTAR: teamsGate.secret,
@@ -294,7 +361,8 @@ export function localEnv(cfg, env = process.env) {
 }
 
 async function getJson(url, key, timeoutMs) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: key ? { authorization: `Bearer ${key}`, 'x-api-key': key, 'api-key': key } : {} });
+  // anthropic-version: Anthropic uyumlu sunucular (api.anthropic.com, gateway'ler) model listesini bu başlık olmadan vermez
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'anthropic-version': '2023-06-01', ...(key ? { authorization: `Bearer ${key}`, 'x-api-key': key, 'api-key': key } : {}) } });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

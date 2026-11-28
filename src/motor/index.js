@@ -23,7 +23,7 @@ import { loadHooks, runHooks } from './kancalar.js';
 import { compactText, SessionFile, storeDir } from './kayit.js';
 import { expandCommand, loadCommands } from './komutlar.js';
 import { connectAll, mcpToolDefinitions, parseMcpToolName, RESOURCE_TOOLS } from './mcp.js';
-import { AUTH_MODES, createMessage, retryable } from './model.js';
+import { AUTH_MODES, createMessage, parseCustomHeaders, retryable } from './model.js';
 import { Checkpoints } from './noktalar.js';
 import { extractTextToolCalls, normalizeCall } from './onarim.js';
 import { atolyeDir, engineConfig, mcpServers, permissionRules, ruleMatches, shortSystemPrompt, systemPrompt } from './sistem.js';
@@ -552,6 +552,9 @@ class Query {
       try {
         const message = await createMessage({
           baseUrl: this.conn.baseUrl, token: this.conn.token, body, signal: this.turn?.ac.signal, auth: this.authMode,
+          // Gateway'in ek başlıkları ve bekleme süresi (Claude ayarlarındaki ANTHROPIC_CUSTOM_HEADERS / API_TIMEOUT_MS)
+          headers: parseCustomHeaders(this.env.ATOLYE_MOTOR_BASLIKLAR),
+          ...(Number(this.env.ATOLYE_MOTOR_BEKLEME) > 0 ? { idleMs: Number(this.env.ATOLYE_MOTOR_BEKLEME) } : {}),
           onEvent: (ev) => {
             if (ev.type === 'content_block_delta') streamed = true;
             if (!stream || !this.options.includePartialMessages) return;
@@ -820,7 +823,11 @@ class Query {
     if (this.effort) this.effortOff = false;
   }
   async supportedModels() {
-    return this.model ? [{ value: this.model, displayName: this.model, description: 'Yerel model', supportsEffort: true, supportedEffortLevels: EFFORTS }] : [];
+    // Kayıt birden çok model taşıyorsa (ör. Claude gateway'i) hepsi seçicide; oturum içinde değiştirilebilir
+    let list = [];
+    try { list = JSON.parse(this.env.ATOLYE_YEREL_MODELLER || '[]'); } catch { list = []; }
+    const all = [...new Set([...(this.model ? [this.model] : []), ...list.filter((m) => typeof m === 'string' && m)])];
+    return all.map((m) => ({ value: m, displayName: m, description: 'Yerel model', supportsEffort: true, supportedEffortLevels: EFFORTS }));
   }
   async supportedCommands() {
     return [

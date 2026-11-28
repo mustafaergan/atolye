@@ -89,7 +89,8 @@ export class AgentSession {
     this.general = general;
     this.role = role;
     this.resume = resume;
-    this.model = (local ? local.model : model) || undefined;
+    // Yerel kayıt birden çok model taşıyorsa (Claude gateway'i) kullanıcının seçtiği model, listede varsa korunur
+    this.model = (local ? (model && Array.isArray(local.models) && local.models.includes(model) ? model : local.model) : model) || undefined;
     this.effort = EFFORTS.includes(effort) ? effort : undefined; // düşünme seviyesi (boş: modelin varsayılanı)
     this.modelInfos = [];
     this.commands = [];

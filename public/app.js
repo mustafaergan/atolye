@@ -588,7 +588,7 @@ function applyEngineUi() {
   const copilot = engine === 'copilot';
   // Model listesi seçili motorun kendi listesidir; Copilot model bildirmiyorsa seçici gizlenir (/model komutu kullanılır)
   // Yerel LLM'de model Ayarlar'da seçilir
-  dom.modelSelect.parentElement.hidden = ((copilot || engine === 'acp') && dom.modelSelect.options.length < 2) || engine === 'yerel';
+  dom.modelSelect.parentElement.hidden = (copilot || engine === 'acp' || engine === 'yerel') && dom.modelSelect.options.length < 2; // yerel kayıt birden çok model taşıyorsa (Claude gateway'i) seçici görünür
   // Harcama göstergesi Claude gateway'inin bütçesidir; Copilot oturumunda gösterilmez (Copilot'un kotası değildir)
   $('#spendWrap').classList.toggle('other-engine', copilot || engine === 'yerel' || engine === 'acp');
   if (copilot && !state.copilotQuota) loadCopilotQuota(); else renderCopilotCredit();
@@ -1436,14 +1436,14 @@ function setMode(mode, notifyServer = true) {
 
 // Model seçimi motor başına saklanır
 const currentEngine = () => state.sessionEngine || state.engine;
-const modelKey = (engine) => (engine === 'copilot' ? 'atolye:model:copilot' : engine === 'acp' ? `atolye:model:acp:${state.sessionLocal || state.motorId || ''}` : 'atolye:model');
+const modelKey = (engine) => (engine === 'copilot' ? 'atolye:model:copilot' : engine === 'acp' ? `atolye:model:acp:${state.sessionLocal || state.motorId || ''}` : engine === 'yerel' ? `atolye:model:yerel:${state.sessionLocal || state.localId || ''}` : 'atolye:model');
 const modelFor = (engine) => store.get(modelKey(engine), '');
 
 function setCapabilities({ models = [], commands = [], effort = null, context = null }) {
   renderEffort(effort);
   renderContextChoice(context);
   state.commands = commands;
-  const copilot = currentEngine() === 'copilot' || currentEngine() === 'acp'; // ACP ajanları her zaman belirli bir model bildirir
+  const copilot = ['copilot', 'acp', 'yerel'].includes(currentEngine()); // bu motorlar her zaman belirli bir model bildirir
   const options = models.filter((m) => m.value && m.value !== 'default').map((m) => el('option', { value: m.value, text: m.name || m.value, title: m.description || '' }));
   // Claude'da "varsayılan" bir seçenektir; Copilot her zaman belirli bir model bildirir
   if (!copilot) options.unshift(el('option', { value: '', text: T('Varsayılan model') }));
@@ -2679,7 +2679,8 @@ function settingsLocal() {
   const draft = settingsUi.localDraft || { id: '', name: '', url: '', model: '', kind: '' };
   const formOpen = Boolean(settingsUi.localDraft);
   const name = sInput(draft.name, { placeholder: T('Listede görünecek ad (boşsa model adı)'), maxlength: '40' });
-  const url = sInput(draft.url, { placeholder: 'http://localhost:11434' });
+  // Canlı bağlı Claude kaydında adres boş kalırsa bağlantı Claude ayarlarından okunmaya devam eder; yazılırsa sabit kayıt olur
+  const url = sInput(draft.url, { placeholder: draft.kaynak ? T('Boş bırakın: Claude ayarlarından okunur') : 'http://localhost:11434' });
   // Sunucu türü: Anthropic uyumlu sunucuya doğrudan, OpenAI uyumlu sunucuya Atölye'nin köprüsüyle bağlanılır
   const kind = el('select', { class: 'links-select' },
     el('option', { value: 'anthropic', text: T('Anthropic uyumlu (Ollama, LM Studio)') }),
@@ -2708,9 +2709,12 @@ function settingsLocal() {
   return [
     el('p', { class: 'links-intro', text: T('Bu bilgisayarda, yerel ağınızda ya da kurumunuzda çalışan modelleri (Ollama, LM Studio, llama.cpp, OpenAI uyumlu gateway vb.) Atölye\'de kullanın. Birden fazla model ekleyebilirsiniz; her biri üstteki motor seçicisinde ayrı bir seçenek olur. Hem Anthropic uyumlu (/v1/messages) hem de OpenAI uyumlu (/chat/completions) sunucular desteklenir. Verileriniz yalnızca yazdığınız adrese gider.') }),
     models.length ? el('div', { class: 'command-list' }, models.map((m) => el('div', { class: 'command-row' },
-      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain', text: m.name }), el('div', { class: 'c-prompt', text: `${m.model} · ${m.kind === 'openai' ? T('OpenAI uyumlu') : T('Anthropic uyumlu')} · ${m.url}` })),
+      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain', text: m.name }), el('div', { class: 'c-prompt', text: m.kaynak
+        // Canlı bağlı Claude kaydı: adres ve token her kullanımda Claude ayarlarından okunur
+        ? `${m.model}${m.models?.length > 1 ? ` (+${m.models.length - 1})` : ''} · ${m.bagli ? T('Claude ayarlarından (canlı): {url}', { url: m.url }) : T('Claude ayarlarında token bulunamadı')}`
+        : `${m.model} · ${m.kind === 'openai' ? T('OpenAI uyumlu') : T('Anthropic uyumlu')} · ${m.url}` })),
       el('div', { class: 'c-actions' },
-        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.localDraft = { id: m.id, name: m.name, url: m.url, model: m.model, kind: m.kind }; setNote(''); } }),
+        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.localDraft = { id: m.id, name: m.name, url: m.kaynak ? '' : m.url, model: m.model, kind: m.kind, kaynak: m.kaynak }; setNote(''); } }),
         el('button', { type: 'button', class: 'btn ghost', text: T('Kaldır'), onclick: async () => {
           const r = await sCall(`/api/settings/local/${encodeURIComponent(m.id)}`, null, 'DELETE');
           await applied(r);

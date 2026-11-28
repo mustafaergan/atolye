@@ -1249,6 +1249,9 @@ export const EN = {
   "kurulum": "install",
   "Deneniyor… Program yoksa önce kurulum komutu çalışır; bu birkaç dakika sürebilir.": "Testing… If the program is missing, the install command runs first; this can take a few minutes.",
   "Program kuruldu.": "The program was installed.",
+  "Boş bırakın: Claude ayarlarından okunur": "Leave empty: read from the Claude settings",
+  "Claude ayarlarından (canlı): {url}": "From the Claude settings (live): {url}",
+  "Claude ayarlarında token bulunamadı": "No token found in the Claude settings",
 };
 
 const STORE_KEY = 'atolye:lang';
