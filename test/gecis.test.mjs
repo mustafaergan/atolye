@@ -194,3 +194,31 @@ test('yedek: 14 gün ve 3 açılıştan önce silinmez, sonra kendiliğinden sil
   assert.ok(!fs.existsSync(dir), '14 gün ve 3+ açılıştan sonra silindi');
   assert.equal(make().view().yedek.var, false);
 });
+
+test('geri dönüş: geçişin değiştirdiği dosyalar geri konur; yeniden 1.0\'a geçilince geçiş baştan ve temiz yapılır', async () => {
+  const u = fakeUser();
+  const { make } = await setup(u);
+  const m = make();
+  await m.run();
+  const firstBackup = m.state.yedek.klasor;
+  const { undoMigration } = await import('../src/gecis/gecis.js');
+  // Kurulum betiği Atölye'yi kapattıktan sonra çağırır
+  const r = undoMigration({ env: u.env });
+  assert.ok(r.geriKonan > 0);
+  assert.match(fs.readFileSync(u.env.ATOLYE_STATE_FILE, 'utf8'), /"engine":"claude"/, 'eski sürüm kendi durum dosyasıyla açılır');
+  assert.ok(!fs.existsSync(u.env.ATOLYE_LOCAL_FILE), 'geçişin eklediği Claude kaydı kalmadı');
+  assert.ok(!fs.existsSync(firstBackup), 'kullanılan yedek kaldırıldı');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(u.atolye, 'gecis.json'), 'utf8')).durum, 'geri-alindi');
+  assert.ok(fs.existsSync(path.join(u.env.ATOLYE_MOTOR_DIR, `${u.id1}.jsonl`)), 'aktarılmış sohbet silinmedi');
+  assert.equal(undoMigration({ env: u.env }).geriKonan, 0, 'ikinci kez çağırmak bir şey yapmaz');
+  // Yeniden 1.0: sunucu yeni açılmış gibi (durum dosyası diskten okunur)
+  const again = await setup(u);
+  again.t.now += 60_000;
+  const m2 = again.make();
+  await m2.onStart();
+  assert.equal(m2.state.durum, 'tamam');
+  assert.equal(m2.state.oturumlar.zatenVar, 1);
+  assert.equal(again.store.localModelOf(u.id1), m2.state.gatewayId, 'sohbet yeniden Claude kaydına bağlandı');
+  assert.equal(again.store.jobs().find((j) => j.id === 'is1').engine, 'yerel');
+  assert.ok(fs.existsSync(m2.state.yedek.klasor) && m2.state.yedek.klasor !== firstBackup, 'yeni yedek alındı');
+});

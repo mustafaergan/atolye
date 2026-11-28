@@ -84,6 +84,24 @@ export function restoreBackup(dir) {
   return m.dosyalar.length;
 }
 
+/**
+ * 1.0'dan 0.5x'e dönülürken (kurulum betiğinin geri-don adımı, Atölye kapalıyken çalışır): geçişin değiştirdiği
+ * dosyalar yedekten geri konur, böylece eski sürüm kendi bildiği dosyalarla açılır. Geçiş "geri alındı" işaretlenir;
+ * yeniden 1.0'a geçilirse baştan (yeni yedekle) yapılır. Aktarılmış sohbetler (yerel-oturumlar) silinmez: eski sürüm
+ * onları okumaz, yeniden geçişte "zaten var" sayılır. Yedek 14 günden sonra silinmişse geri konacak bir şey yoktur.
+ */
+export function undoMigration({ env = process.env, now = () => Date.now() } = {}) {
+  const file = path.join(dataDir(env), 'gecis.json');
+  const s = readJson(file);
+  if (!s || !s.yedek?.klasor || s.yedekSilindi || !['tamam', 'suruyor', 'hata'].includes(s.durum)) return { geriKonan: 0, neden: s ? 'yedek yok' : 'geçiş yapılmamış' };
+  const root = path.join(dataDir(env), 'yedek');
+  if (!path.resolve(s.yedek.klasor).startsWith(path.resolve(root) + path.sep)) return { geriKonan: 0, neden: 'yedek klasörü beklenmedik yerde' };
+  const n = restoreBackup(s.yedek.klasor);
+  writeJsonAtomic(file, { durum: 'geri-alindi', geriAlindi: new Date(now()).toISOString(), kaynakSurum: s.kaynakSurum || null, oncekiGecis: { bitis: s.bitis || null, oturumlar: s.oturumlar || null } });
+  fs.rmSync(s.yedek.klasor, { recursive: true, force: true });
+  return { geriKonan: n };
+}
+
 /** Atölye'nin bildiği klasörlerdeki Claude oturum dosyaları: [{ dir, file, id }] */
 export function knownClaudeSessions(dirs, env = process.env) {
   const out = [];
@@ -241,7 +259,12 @@ export function createMigration({ store, dirs, version, env = process.env, home 
     for (const item of list) {
       try {
         const dest = path.join(target, `${item.id}.jsonl`);
-        if (fs.existsSync(dest)) { o.zatenVar++; continue; }
+        if (fs.existsSync(dest)) {
+          // Daha önce aktarılmış (ör. geri dönüp yeniden 1.0'a geçildi): yalnızca listedeki kaydı eksikse eklenir
+          if (!store.isLocalSession(item.id)) store.recordLocalSession(item.id, s.gatewayId || null);
+          o.zatenVar++;
+          continue;
+        }
         const c = convertClaudeSession(parseJsonl(fs.readFileSync(item.file, 'utf8')));
         if (!c || !c.items.some((i) => i.type)) { o.bos++; continue; }
         fs.rmSync(tmp, { recursive: true, force: true });

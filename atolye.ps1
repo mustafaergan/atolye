@@ -1381,6 +1381,10 @@ function Undo-Update {
   Set-UpdateLock
   try {
     if ($wasRunning) { Stop-Atolye; [void](Wait-PortFree) }
+    # 1.0 geçişinin değiştirdiği ayar dosyaları, eski sürüm kendi bildiği hâlleriyle açılsın diye yedekten geri konur
+    # (Atölye kapalıyken, kod değişmeden önce; betik 1.0 kodunda durur). Hata geri dönüşü durdurmaz.
+    $undo = Join-Path $InstallDir 'src\gecis\geri-al.mjs'
+    if (Test-Path $undo) { & node $undo $prev.version | ForEach-Object { Write-Ok $_ } }
     if ($isGit) {
       Push-Location $InstallDir
       try {

@@ -658,6 +658,8 @@ undo_update() {
   is_running && was=1
   touch "$UPDATE_LOCK"
   [ "$was" = 1 ] && { stop_atolye >/dev/null; wait_port_free || true; }
+  # 1.0 geçişinin değiştirdiği ayar dosyaları yedekten geri konur (bkz. src/gecis/geri-al.mjs)
+  [ -f "$INSTALL_DIR/src/gecis/geri-al.mjs" ] && { node "$INSTALL_DIR/src/gecis/geri-al.mjs" "$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$PREV_FILE")" || true; }
   if ! restore_previous; then rm -f "$UPDATE_LOCK"; die 'Önceki sürüme dönülemedi: klasörde elle yapılmış değişiklikler olabilir.'; fi
   echo "$current" > "$ROLLED_FILE"
   rm -f "$UPDATE_LOCK"
