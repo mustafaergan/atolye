@@ -43,9 +43,9 @@ git -C "$E/calisma" commit -qam 'Deneme 1.0.1: açılışta çöker' && git -C "
 cp "$E/calisma/package.json" "$E/uzak/package.json"
 ps durdur; ps baslat -TarayiciAcma   # önbellekteki sürüm bilgisi tazelensin
 bekle 'çöken 1.0.1 denendi, 0.52ye kendiliğinden dönüldü' 180 '[ "$(echo "$J" | alan current)" = 0.52.0 ] && echo "$J" | grep -q "\"durum\":\"basarisiz\""' || sonuc=1
-J="$(curl -s -m 3 $API/api/guncelleme)"
-echo "  neden: $(echo "$J" | alan sonHata)"
-echo "$J" | grep -q 'açılmadı' && echo '  ✓ şeritte asıl neden yazıyor' || { echo '  ✗ neden yanlış'; sonuc=1; }
+# Güncelleyici asıl nedeni eski sürümü başlattıktan SONRA yazar; şerit onu birkaç saniye içinde okur
+bekle 'şeritte asıl neden yazıyor' 30 'echo "$J" | grep -q "açılmadı"' || sonuc=1
+echo "  neden: $(curl -s -m 3 $API/api/guncelleme | alan sonHata)"
 U="$(curl -s -m 3 $API/api/update)"
 echo "$U" | grep -q '"rolledBack":"1.0.1"' && echo '  ✓ 1.0.1 geri dönülen sürüm' || { echo "  ✗ $U"; sonuc=1; }
 echo "$U" | grep -q '"previous":null' && echo '  ✓ önceki sürüm kaydı şimdiki sürümü göstermiyor' || { echo "  ✗ previous: $U"; sonuc=1; }

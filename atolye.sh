@@ -615,8 +615,9 @@ update_atolye() {
   echo "$new_ver" > "$ROLLED_FILE"
   rm -f "$UPDATE_LOCK"
   if restore_previous; then
-    start_server 45 >/dev/null && ok "Önceki sürüme ($old_ver) dönüldü, Atölye yeniden çalışıyor." && return 1
-    die "Yeni sürüm ($new_ver) açılmadı; önceki sürüme ($old_ver) dönüldü ama Atölye başlatılamadı. Uygulamalar klasöründeki Atölye ile açın."
+    # Windows'taki iletiyle aynı: Atölye'nin güncelleme şeridi nedeni bu satırdan okur
+    start_server 45 >/dev/null && die "Yeni sürüm ($new_ver) bu bilgisayarda açılmadı; önceki sürüme ($old_ver) dönüldü ve Atölye yeniden çalışıyor."
+    die "Yeni sürüm ($new_ver) bu bilgisayarda açılmadı; önceki sürüme ($old_ver) dönüldü ama Atölye başlatılamadı. Uygulamalar klasöründeki Atölye ile açın."
   fi
   die "Yeni sürüm ($new_ver) açılmadı ve önceki sürüme dönülemedi. Kayıtlar: $LOG_FILE"
 }

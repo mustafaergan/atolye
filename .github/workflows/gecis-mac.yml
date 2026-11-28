@@ -1,0 +1,32 @@
+# 1.0 geçişine hazırlık: macOS'ta güncelleme yolculuğu ve paketten kurulum (test/uctan-uca/mac.sh). Her şey yalıtılmış
+# (sahte HOME, yerel git deposu, 127.0.0.1:3292 sahte GitHub); gerçek GitHub'a ya da kullanıcılara hiçbir şey gönderilmez.
+name: macOS güncelleme yolculuğu
+on:
+  push:
+    branches: ['gecis-*']
+  workflow_dispatch:
+
+jobs:
+  yolculuk:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 0.51 (591c177) da gerekli
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Paketler
+        run: npm ci --no-audit --no-fund --loglevel=error
+      - name: Uçtan uca (paketten kurulum, git ve arşiv kurulumunun güncellemesi, geri dönüş, çöken sürüm)
+        env:
+          ATOLYE_E2E_DIR: ${{ runner.temp }}/atolye-uctan-uca
+        run: bash test/uctan-uca/mac.sh
+      - name: Kayıtlar
+        if: always()
+        run: |
+          D="$RUNNER_TEMP/atolye-uctan-uca"
+          for f in "$D"/kurulum-git/atolye.log "$D"/kurulum-git/atolye-guncelle.log "$D"/kurulum-arsiv/atolye.log "$D"/kurulum-arsiv/atolye-guncelle.log "$D"/paket-kur.txt "$D"/g-guncelle.txt; do
+            [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }
+          done; true
