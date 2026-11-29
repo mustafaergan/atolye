@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { bridge, looksOpenAI, openaiEndpoint, openaiModelsUrl, upstreamHeaders } from './kopru.js';
 import { gate as teamsGate } from './teams.js';
 import { agFetch } from './ag.js';
+import { gorunus } from './gorunus.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
@@ -204,7 +205,7 @@ export function localConfig(id) {
 /** Arayüze giden liste (anahtarlar gönderilmez) */
 export function localStatus() {
   const models = readLocal().map((m) => ({
-    id: m.id, name: m.name || m.model, url: m.url, model: m.model, kind: m.kind, hasKey: Boolean(m.key),
+    id: m.id, name: m.name || m.model, url: m.url, model: m.model, kind: m.kind, hasKey: Boolean(m.key), ...gorunus(m),
     ...(m.kaynak ? { kaynak: m.kaynak, bagli: m.bagli } : {}),
     ...(Array.isArray(m.models) && m.models.length ? { models: m.models } : {}),
   }));
@@ -212,14 +213,15 @@ export function localStatus() {
 }
 
 /** Yeni yerel model ekler ya da (id verilmişse) var olanı günceller. Anahtar boş bırakılırsa var olan korunur. */
-export function saveLocal({ id, name, url, model, key, kind } = {}) {
+export function saveLocal({ id, name, url, model, key, kind, simge, renk } = {}) {
   const all = readLocalRaw();
+  const look = gorunus({ simge, renk });
   // Canlı bağlı Claude kaydında adres yazılmadıysa yalnızca ad ve varsayılan model değişir (bağlantı ayarlardan sürer).
   // Adres yazılırsa kayıt sabit bir kayda döner (kullanıcı kendi adresini ve anahtarını girdi).
   const live = id ? all.find((x) => x.id === id && x.kaynak === CLAUDE_KAYNAK) : null;
   if (live && !String(url || '').trim()) {
     const mm = String(model || '').trim().slice(0, 120) || live.model;
-    Object.assign(live, { name: String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || live.name, model: mm });
+    Object.assign(live, { name: String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || live.name, model: mm, ...look });
     writeLocal(all);
     return localStatus();
   }
@@ -234,11 +236,11 @@ export function saveLocal({ id, name, url, model, key, kind } = {}) {
   if (id && at < 0) throw fail('local-not-found');
   if (at >= 0) {
     const { kaynak, ...rest } = all[at];
-    all[at] = { ...rest, name: label, url: u, model: m, kind: type, ...(k ? { key: k } : {}) };
+    all[at] = { ...rest, name: label, url: u, model: m, kind: type, ...look, ...(k ? { key: k } : {}) };
   }
   else {
     if (all.length >= MAX_LOCAL) throw fail('too-many-local');
-    all.push({ id: Math.random().toString(36).slice(2, 10), name: label, url: u, model: m, kind: type, key: k });
+    all.push({ id: Math.random().toString(36).slice(2, 10), name: label, url: u, model: m, kind: type, ...look, key: k });
   }
   writeLocal(all);
   return localStatus();
@@ -268,7 +270,7 @@ export function exportLocal({ pass } = {}) {
   };
   return {
     app: 'atolye', type: 'yerel-llm', version: 1, salt: salt.toString('base64'),
-    models: all.map((m) => ({ name: m.name || m.model, url: m.url, model: m.model, kind: m.kind, ...(m.key ? { key: seal(m.key) } : {}) })),
+    models: all.map((m) => ({ name: m.name || m.model, url: m.url, model: m.model, kind: m.kind, ...gorunus(m), ...(m.key ? { key: seal(m.key) } : {}) })),
   };
 }
 
@@ -310,9 +312,10 @@ export function importLocal({ data, pass } = {}) {
     const k = raw.key ? open(raw.key) : '';
     const label = String(raw.name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || m;
     const at = all.findIndex((x) => x.url === u && x.model === m && x.kind === type);
-    if (at >= 0) { all[at] = { ...all[at], name: label, ...(k ? { key: k } : {}) }; updated += 1; continue; }
+    const look = gorunus(raw);
+    if (at >= 0) { all[at] = { ...all[at], name: label, ...(look.simge || look.renk ? look : {}), ...(k ? { key: k } : {}) }; updated += 1; continue; }
     if (all.length >= MAX_LOCAL) throw fail('too-many-local');
-    all.push({ id: Math.random().toString(36).slice(2, 10), name: label, url: u, model: m, kind: type, key: k });
+    all.push({ id: Math.random().toString(36).slice(2, 10), name: label, url: u, model: m, kind: type, ...look, key: k });
     added += 1;
   }
   if (!added && !updated) throw fail('bad-file');

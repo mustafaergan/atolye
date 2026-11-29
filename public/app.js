@@ -464,18 +464,54 @@ const ENGINE_ICONS = {
   yerel: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>',
   acp: '<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/>',
 };
-/** Motorun küçük simgesi: Claude ve Copilot için çizim, yerel model için adının baş harfi (model bilinmiyorsa çip) */
+// Eklenen motor ve yerel model için seçilebilen simgeler (sunucudaki src/gorunus.js listesiyle aynı adlar; boş = baş harf)
+const SIMGE_CIZIM = {
+  fis: ENGINE_ICONS.acp,
+  robot: ICONS.bot,
+  kivilcim: ICONS.spark,
+  terminal: ICONS.term,
+  kod: '<path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/>',
+  simsek: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+  yildiz: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  kure: ICONS.globe,
+  cip: ENGINE_ICONS.yerel,
+};
+const RENK_ADLARI = { mavi: () => T('Mavi'), yesil: () => T('Yeşil'), turuncu: () => T('Turuncu'), kirmizi: () => T('Kırmızı'), mor: () => T('Mor'), pembe: () => T('Pembe'), camgobegi: () => T('Camgöbeği'), sari: () => T('Sarı') };
+const initial = (name) => (/[\p{L}\p{N}]/u.exec(name || '')?.[0] || '?').toUpperCase();
+/** Kullanıcının seçtiği görünüşle simge: seçilen çizim ya da adın baş harfi; seçilen renk ya da türün rengi */
+function lookIcon(base, item, title) {
+  const cls = `e-icon ${base}${RENK_ADLARI[item.renk] ? ` renk-${item.renk}` : ''}`;
+  if (SIMGE_CIZIM[item.simge]) return el('span', { class: cls, title }, icon(SIMGE_CIZIM[item.simge]));
+  return el('span', { class: `${cls} letter`, title, text: initial(item.name) });
+}
+/** Motorun küçük simgesi: Claude ve Copilot için çizim; yerel model ve eklenen motor için seçilen simge ya da adının baş harfi */
 function engineIcon(engine, local) {
   const e = ENGINE_ICONS[engine] ? engine : 'claude';
   const model = e === 'yerel' ? localModels().find((m) => m.id === local) : null;
   if (e === 'acp') {
     const motor = acpMotors().find((m) => m.id === local);
-    if (motor) return el('span', { class: 'e-icon e-acp letter', title: motor.name, text: (/[\p{L}\p{N}]/u.exec(motor.name)?.[0] || '?').toUpperCase() });
+    if (motor) return lookIcon('e-acp', motor, motor.name);
     return el('span', { class: 'e-icon e-acp', title: T('Motor') }, icon(ENGINE_ICONS.acp));
   }
   const title = e === 'copilot' ? 'GitHub Copilot' : e === 'yerel' ? (model ? T('Yerel: {name}', { name: model.name }) : T('Yerel')) : 'Claude Code';
-  if (model) return el('span', { class: 'e-icon e-yerel letter', title, text: (/[\p{L}\p{N}]/u.exec(model.name)?.[0] || '?').toUpperCase() });
+  if (model) return lookIcon('e-yerel', model, title);
   return el('span', { class: `e-icon e-${e}`, title }, icon(ENGINE_ICONS[e]));
+}
+/** Ayarlar formunda simge ve renk seçimi; seçim taslağa (draft.simge, draft.renk) yazılır, örnekler seçilen renkle çizilir */
+function sLookPicker(draft, base) {
+  const simgeler = ['', ...Object.keys(SIMGE_CIZIM)];
+  const renkler = ['', ...Object.keys(RENK_ADLARI)];
+  const sample = (v) => lookIcon(base, { ...draft, name: draft.name || draft.ad || '', simge: v }, '');
+  const iconRow = el('div', { class: 'look-row', role: 'radiogroup', 'aria-label': T('Simge') });
+  const colorRow = el('div', { class: 'look-row', role: 'radiogroup', 'aria-label': T('Renk') });
+  const paint = () => {
+    iconRow.replaceChildren(...simgeler.map((v) => el('button', { type: 'button', class: 'look-opt', role: 'radio', 'aria-checked': String((draft.simge || '') === v),
+      title: v ? '' : T('Adın baş harfi'), onclick: () => { draft.simge = v; paint(); } }, sample(v))));
+    colorRow.replaceChildren(...renkler.map((v) => el('button', { type: 'button', class: `look-opt${v ? ` renk-${v}` : ` ${base}`}`, role: 'radio', 'aria-checked': String((draft.renk || '') === v),
+      title: v ? RENK_ADLARI[v]() : T('Varsayılan'), onclick: () => { draft.renk = v; paint(); } }, el('span', { class: 'look-swatch' }))));
+  };
+  paint();
+  return sField(T('Simge ve renk'), el('div', { class: 'look-picker' }, iconRow, colorRow), T('Motor seçicisinde ve oturum listesinde böyle görünür.'));
 }
 
 async function loadEngines(refresh = false) {
@@ -2676,9 +2712,9 @@ function settingsMotorlar() {
   const out = [
     el('p', { class: 'links-intro', text: T('ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye\'ye motor olarak ekleyin: nasıl başlatılacağını ve isterseniz nasıl kurulacağını siz yazarsınız. Atölye kendiliğinden hiçbir şey kurmaz; program bu bilgisayarda yoksa yalnızca sizin yazdığınız kurulum komutunu çalıştırır. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.') }),
     list.length ? el('div', { class: 'command-list' }, list.map((m) => el('div', { class: 'command-row' },
-      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain', text: m.ad }), el('div', { class: 'c-prompt', text: m.komut + (m.kurulum ? ` · ${T('kurulum')}: ${m.kurulum}` : '') + (m.ortam.length ? ` · ${T('ortam')}: ${m.ortam.join(', ')}` : '') })),
+      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain' }, lookIcon('e-acp', { ...m, name: m.ad }, ''), m.ad), el('div', { class: 'c-prompt', text: m.komut + (m.kurulum ? ` · ${T('kurulum')}: ${m.kurulum}` : '') + (m.ortam.length ? ` · ${T('ortam')}: ${m.ortam.join(', ')}` : '') })),
       el('div', { class: 'c-actions' },
-        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.motorDraft = { id: m.id, ad: m.ad, komut: m.komut, kurulum: m.kurulum || '', ortam: '' }; setNote(''); } }),
+        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.motorDraft = { id: m.id, ad: m.ad, komut: m.komut, kurulum: m.kurulum || '', ortam: '', simge: m.simge || '', renk: m.renk || '' }; setNote(''); } }),
         el('button', { type: 'button', class: 'btn ghost', text: T('Kaldır'), onclick: async () => {
           const r = await sCall(`/api/settings/motorlar/${encodeURIComponent(m.id)}`, null, 'DELETE');
           await applied(r);
@@ -2701,6 +2737,7 @@ function settingsMotorlar() {
     el('div', { class: 'command-head', text: editing ? T('{name} düzenleniyor', { name: editing.ad }) : T('Yeni motor') }),
     sField(T('Komut'), komut, T('Ajanı ACP kipinde başlatan komut. Örnekler: gemini --experimental-acp · opencode acp · goose acp · copilot --acp --stdio. Program PATH\'te değilse tam yolunu yazın.')),
     sField(T('Ad'), ad),
+    sLookPicker(draft, 'e-acp'),
     sField(T('Kurulum komutu (isteğe bağlı)'), kurulum, T('Program bu bilgisayarda bulunamazsa Atölye bu komutu bir kez çalıştırır (ör. npm install -g paket-adı). Program zaten kuruluysa hiç çalıştırılmaz.')),
     sField(T('Ortam değişkenleri (isteğe bağlı)'), ortam, T('Her satıra bir AD=değer. Ajanın istediği API anahtarı gibi değerler yalnızca bu bilgisayarda, ~/.atolye/motorlar.json içinde durur.')),
     el('div', { class: 'links-actions' },
@@ -2712,7 +2749,7 @@ function settingsMotorlar() {
       } }),
       el('button', { type: 'button', class: 'btn primary', text: editing ? T('Kaydet') : T('Ekle'), onclick: async () => {
         keep();
-        const r = await sCall('/api/settings/motorlar', { id: draft.id || undefined, ad: ad.value, komut: komut.value, kurulum: kurulum.value, ortam: ortam.value });
+        const r = await sCall('/api/settings/motorlar', { id: draft.id || undefined, ad: ad.value, komut: komut.value, kurulum: kurulum.value, ortam: ortam.value, simge: draft.simge || '', renk: draft.renk || '' });
         await applied(r);
         if (r.ok) settingsUi.motorDraft = null;
         setNote(r.ok ? T('Kaydedildi. Üstteki motor seçicisinden seçebilirsiniz.') : r.error, r.ok ? 'ok' : 'err');
@@ -2758,12 +2795,12 @@ function settingsLocal() {
   return [
     el('p', { class: 'links-intro', text: T('Bu bilgisayarda, yerel ağınızda ya da kurumunuzda çalışan modelleri (Ollama, LM Studio, llama.cpp, OpenAI uyumlu gateway vb.) Atölye\'de kullanın. Birden fazla model ekleyebilirsiniz; her biri üstteki motor seçicisinde ayrı bir seçenek olur. Hem Anthropic uyumlu (/v1/messages) hem de OpenAI uyumlu (/chat/completions) sunucular desteklenir. Verileriniz yalnızca yazdığınız adrese gider.') }),
     models.length ? el('div', { class: 'command-list' }, models.map((m) => el('div', { class: 'command-row' },
-      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain', text: m.name }), el('div', { class: 'c-prompt', text: m.kaynak
+      el('div', { class: 'c-main' }, el('div', { class: 'c-name plain' }, lookIcon('e-yerel', m, ''), m.name), el('div', { class: 'c-prompt', text: m.kaynak
         // Canlı bağlı Claude kaydı: adres ve token her kullanımda Claude ayarlarından okunur
         ? `${m.model}${m.models?.length > 1 ? ` (+${m.models.length - 1})` : ''} · ${m.bagli ? T('Claude ayarlarından (canlı): {url}', { url: m.url }) : T('Claude ayarlarında token bulunamadı')}`
         : `${m.model} · ${m.kind === 'openai' ? T('OpenAI uyumlu') : T('Anthropic uyumlu')} · ${m.url}` })),
       el('div', { class: 'c-actions' },
-        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.localDraft = { id: m.id, name: m.name, url: m.kaynak ? '' : m.url, model: m.model, kind: m.kind, kaynak: m.kaynak }; setNote(''); } }),
+        el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.localDraft = { id: m.id, name: m.name, url: m.kaynak ? '' : m.url, model: m.model, kind: m.kind, kaynak: m.kaynak, simge: m.simge || '', renk: m.renk || '' }; setNote(''); } }),
         el('button', { type: 'button', class: 'btn ghost', text: T('Kaldır'), onclick: async () => {
           const r = await sCall(`/api/settings/local/${encodeURIComponent(m.id)}`, null, 'DELETE');
           await applied(r);
@@ -2783,6 +2820,7 @@ function settingsLocal() {
     sField(T('Sunucu türü'), kind, T('Emin değilseniz "Bağlantıyı dene"ye basın; tür kendiliğinden bulunur.')),
     sField(T('Model'), model, T('"Bağlantıyı dene" sunucudaki modelleri listeye getirir.')), list,
     sField(T('Ad'), name),
+    sLookPicker(draft, 'e-yerel'),
     sField(T('API anahtarı (isteğe bağlı)'), key),
     el('div', { class: 'links-actions' },
       el('button', { type: 'button', class: 'btn', text: T('Bağlantıyı dene'), onclick: async () => {
@@ -2797,7 +2835,7 @@ function settingsLocal() {
       } }),
       el('button', { type: 'button', class: 'btn primary', text: editing ? T('Kaydet') : T('Ekle'), onclick: async () => {
         keep();
-        const r = await sCall('/api/settings/local', { id: draft.id || undefined, name: name.value, url: url.value, model: model.value, key: key.value, kind: kind.value });
+        const r = await sCall('/api/settings/local', { id: draft.id || undefined, name: name.value, url: url.value, model: model.value, key: key.value, kind: kind.value, simge: draft.simge || '', renk: draft.renk || '' });
         await applied(r);
         if (r.ok) settingsUi.localDraft = null;
         setNote(r.ok ? T('Kaydedildi. Üstteki motor seçicisinden seçebilirsiniz.') : r.error, r.ok ? 'ok' : 'err');

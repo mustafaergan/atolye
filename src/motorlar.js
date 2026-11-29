@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { veriKlasoru } from './veri.js';
+import { gorunus } from './gorunus.js';
 
 export const MAX_MOTOR = 10;
 const isWin = process.platform === 'win32';
@@ -67,7 +68,7 @@ function read() {
     const d = JSON.parse(fs.readFileSync(file(), 'utf8'));
     return (Array.isArray(d?.motorlar) ? d.motorlar : [])
       .filter((m) => m && typeof m.id === 'string' && typeof m.komut === 'string' && m.komut.trim())
-      .map((m) => ({ id: m.id, ad: String(m.ad || '').trim() || m.komut.trim().split(/\s+/)[0], komut: m.komut.trim(), kurulum: typeof m.kurulum === 'string' ? m.kurulum.trim() : '', ortam: m.ortam && typeof m.ortam === 'object' ? m.ortam : {} }));
+      .map((m) => ({ id: m.id, ad: String(m.ad || '').trim() || m.komut.trim().split(/\s+/)[0], komut: m.komut.trim(), kurulum: typeof m.kurulum === 'string' ? m.kurulum.trim() : '', ...gorunus(m), ortam: m.ortam && typeof m.ortam === 'object' ? m.ortam : {} }));
   } catch {
     return [];
   }
@@ -82,7 +83,7 @@ function write(list) {
 
 /** Arayüze giden liste: ortam değişkenlerinin yalnızca adları */
 export function status() {
-  return { motorlar: read().map((m) => ({ id: m.id, ad: m.ad, komut: m.komut, kurulum: m.kurulum, ortam: Object.keys(m.ortam) })) };
+  return { motorlar: read().map((m) => ({ id: m.id, ad: m.ad, komut: m.komut, kurulum: m.kurulum, simge: m.simge, renk: m.renk, ortam: Object.keys(m.ortam) })) };
 }
 
 /** Kayıtlı motor (yoksa null) */
@@ -93,7 +94,7 @@ export function motorConfig(id) {
 /**
  * Ekler ya da (id verilmişse) günceller. ortam metni boş bırakılırsa var olan değişkenler korunur; "-" yazılırsa silinir.
  */
-export function save({ id, ad, komut, kurulum, ortam } = {}) {
+export function save({ id, ad, komut, kurulum, ortam, simge, renk } = {}) {
   const line = String(komut || '').trim().slice(0, 500);
   const install = String(kurulum || '').trim().slice(0, 500);
   if (!line || !splitCommand(line).length) throw fail('no-command');
@@ -103,10 +104,10 @@ export function save({ id, ad, komut, kurulum, ortam } = {}) {
   const at = id ? all.findIndex((m) => m.id === id) : -1;
   if (id && at < 0) throw fail('motor-not-found');
   const env = envText === '-' ? {} : envText ? parseEnv(envText) : at >= 0 ? all[at].ortam : {};
-  if (at >= 0) all[at] = { ...all[at], ad: name, komut: line, kurulum: install, ortam: env };
+  if (at >= 0) all[at] = { ...all[at], ad: name, komut: line, kurulum: install, ...gorunus({ simge, renk }), ortam: env };
   else {
     if (all.length >= MAX_MOTOR) throw fail('too-many-motors');
-    all.push({ id: Math.random().toString(36).slice(2, 10), ad: name, komut: line, kurulum: install, ortam: env });
+    all.push({ id: Math.random().toString(36).slice(2, 10), ad: name, komut: line, kurulum: install, ...gorunus({ simge, renk }), ortam: env });
   }
   write(all);
   return status();

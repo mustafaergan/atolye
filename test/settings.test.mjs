@@ -81,6 +81,11 @@ test('yerel modeller: birden fazla eklenir, düzenlenir, kaldırılır; anahtar 
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, 'anahtar');
   assert.equal(env.NO_PROXY, 'sirket.example.com,localhost,127.0.0.1,10.0.0.5');
   assert.deepEqual(s.removeLocal(a.id).models.map((m) => m.name), ['Yeni ad']);
+  // Görünüş: seçilen simge ve renk saklanır; listede olmayan değer varsayılana döner
+  let look = s.saveLocal({ id: b.id, name: 'Yeni ad', url: b.url, model: 'deepseek-r1:32b', simge: 'kod', renk: 'mor' }).models.find((m) => m.id === b.id);
+  assert.deepEqual([look.simge, look.renk], ['kod', 'mor']);
+  look = s.saveLocal({ id: b.id, name: 'Yeni ad', url: b.url, model: 'deepseek-r1:32b', simge: 'x"><img', renk: '#fff' }).models.find((m) => m.id === b.id);
+  assert.deepEqual([look.simge, look.renk], ['', '']);
 });
 
 test('yerel model denemesi: model listesi, yanıt, uç nokta yok ve ulaşılamıyor durumları', async () => {

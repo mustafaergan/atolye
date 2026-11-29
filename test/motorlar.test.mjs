@@ -196,3 +196,15 @@ test('kayıt: kurulum komutu saklanır ve arayüze gider', () => {
   assert.equal(m.kurulum, 'npm install -g paket-adi');
   motorlar.remove(m.id);
 });
+
+test('motor görünüşü: simge ve renk saklanır, listede olmayan değer varsayılana döner, düzenlerken değişir', () => {
+  const st = motorlar.save({ ad: 'Görünüş', komut: 'gorunus-ajan', simge: 'terminal', renk: 'mavi' });
+  const m = st.motorlar.find((x) => x.ad === 'Görünüş');
+  assert.equal(m.simge, 'terminal');
+  assert.equal(m.renk, 'mavi');
+  const st2 = motorlar.save({ id: m.id, ad: 'Görünüş', komut: 'gorunus-ajan', simge: '<svg onload=x>', renk: 'red;background:url(x)' });
+  const m2 = st2.motorlar.find((x) => x.id === m.id);
+  assert.equal(m2.simge, '');
+  assert.equal(m2.renk, '');
+  motorlar.remove(m.id);
+});

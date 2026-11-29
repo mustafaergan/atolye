@@ -785,7 +785,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.get('/api/engines', wrap(async (req, res) => {
     const local = settings.localStatus();
     const acp = motorlar.status().motorlar;
-    res.json({ claude: { available: false, via: null }, copilot: await detectCopilot({ force: req.query.refresh === '1' }), yerel: { available: local.configured, models: local.models.map(({ id, name, model, kaynak, bagli, models }) => ({ id, name, model, kaynak, bagli, models })) }, acp: { available: acp.length > 0, motors: acp.map(({ id, ad, komut }) => ({ id, name: ad, command: komut })) } });
+    res.json({ claude: { available: false, via: null }, copilot: await detectCopilot({ force: req.query.refresh === '1' }), yerel: { available: local.configured, models: local.models.map(({ id, name, model, kaynak, bagli, models, simge, renk }) => ({ id, name, model, kaynak, bagli, models, simge, renk })) }, acp: { available: acp.length > 0, motors: acp.map(({ id, ad, komut, simge, renk }) => ({ id, name: ad, command: komut, simge, renk })) } });
   }));
 
   app.get('/api/sessions', wrap(async (req, res) => {

@@ -724,6 +724,17 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 .e-icon.e-claude { color: var(--accent); }
 .e-icon.e-yerel { color: var(--ok); }
 .e-icon.letter { width: 15px; height: 15px; border: 1.5px solid currentColor; border-radius: 4px; font-size: 9.5px; font-weight: 700; line-height: 1; }
+/* Eklenen motor ve yerel model: kullanıcının seçtiği renk (açık ve koyu temada okunur orta tonlar) */
+.renk-mavi { color: #3b82f6 !important; } .renk-yesil { color: #16a34a !important; } .renk-turuncu { color: #ea580c !important; }
+.renk-kirmizi { color: #dc2626 !important; } .renk-mor { color: #a855f7 !important; } .renk-pembe { color: #db2777 !important; }
+.renk-camgobegi { color: #0891b2 !important; } .renk-sari { color: #c2860a !important; }
+.look-picker { display: grid; gap: 6px; }
+.look-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.look-opt { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-2); cursor: pointer; }
+.look-opt:hover { border-color: var(--border-strong); }
+.look-opt[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.look-opt.e-yerel { color: var(--ok); } .look-opt.e-acp { color: var(--text-2); }
+.look-swatch { width: 14px; height: 14px; border-radius: 50%; background: currentColor; }
 .s-engine {
   flex: none; font-size: 10.5px; font-weight: 600; color: var(--text-2);
   border: 1px solid var(--border-strong); border-radius: 6px; padding: 0 5px; line-height: 16px;
