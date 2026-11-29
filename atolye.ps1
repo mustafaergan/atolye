@@ -1366,6 +1366,10 @@ function Update-Atolye {
 # saklanan dosyalara dönülür. Kişisel verilere (~/.atolye, ~/.claude) dokunulmaz. Dönülen sürüm işaretlenir:
 # otomatik güncelleme onu bir daha kendiliğinden kurmaz.
 function Undo-Update {
+  # Arayüzden başlatılan geri dönüş de gizli pencerede çalışır; güncellemedeki gibi kaydedilir
+  if ($env:ATOLYE_GUNCELLEME_KAYDI -eq '1') {
+    try { Start-Transcript -Path (Join-Path $InstallDir 'atolye-guncelle.log') -Force | Out-Null } catch { }
+  }
   if (-not (Test-AtolyeDir $InstallDir)) { Stop-WithError "Kurulum bulunamadı: $InstallDir" }
   # Güncelleyici yeni sürümü başlattıktan sonra birkaç saniye temizlik yapar (eski sürümü .onceki-surum'a alır);
   # kullanıcı tam o sırada "önceki sürüme dön" derse vazgeçilmez, temizliğin bitmesi beklenir
@@ -1413,7 +1417,10 @@ function Undo-Update {
       $script:TarayiciAcma = $true
       if (Start-Server 45) { Write-Ok "Çalışıyor: $(Get-Url)" } else { Write-Warn 'Atölye başlatılamadı; masaüstündeki Atölye kısayoluyla açın.' }
     }
-  } finally { Clear-UpdateLock }
+  } finally {
+    Clear-UpdateLock
+    if ($env:ATOLYE_GUNCELLEME_KAYDI -eq '1') { try { Stop-Transcript | Out-Null } catch { } }
+  }
 }
 
 # Kurulum sırasında: depoda daha yeni bir sürüm varsa Atölye başlatılmadan önce güncellenir. Bu adım kurulumu
