@@ -5724,6 +5724,12 @@ function renderJourney(j) {
     }
   } else if (b?.durum === 'suruyor') {
     parts.push(el('span', { class: 'spinner' }), el('span', { text: T('Atölye güncelleniyor ({from} → {to}). Kapatmayın; birkaç dakika sürebilir, sayfa kendiliğinden yenilenecek.', { from: j.current, to: b.hedef }) }));
+    // Güncelleyicinin şu anki adımı ve süresi; bir adım uzun sürerse ne beklendiği söylenir (Atölye bu sırada çalışır)
+    if (b.adim) parts.push(el('span', { class: 'journey-step', text: T('Adım: {s} ({m} dk)', { s: b.adim, m: Math.max(0, Math.round((b.adimSure || 0) / 60_000)) }) }));
+    if (b.uzun) {
+      kind = 'warn';
+      parts.push(el('span', { text: T('Bu adım beklenenden uzun sürüyor (şirket ağı yavaş olabilir). Atölye\'yi kullanmaya devam edebilirsiniz; olmazsa önceki sürüm olduğu gibi kalır ve daha sonra yeniden denenir.') }));
+    }
   } else if (b?.durum === 'bosta-bekliyor') {
     parts.push(el('span', { text: T('Atölye {to} sürümüne geçmeye hazır. Çalışan işler bitince kendiliğinden güncellenecek; sizin bir şey yapmanız gerekmiyor.', { to: b.hedef }) }));
   } else if (b?.durum === 'basarisiz') {
@@ -5768,7 +5774,9 @@ function gecisIlerlemeMetni(g) {
   const done = o ? (o.donusturulen || 0) + (o.zatenVar || 0) + (o.bos || 0) + (o.basarisiz || 0) : 0;
   return o?.toplam
     ? T('Atölye 1.0\'a geçiliyor: eski Claude sohbetleri aktarılıyor ({done}/{n}). Atölye\'yi kullanmaya devam edebilirsiniz; aktarılanlar listede belirecek.', { done, n: o.toplam })
-    : T('Atölye 1.0\'a geçiliyor: önce yedek alınıyor, sonra ayarlarınız aktarılıyor. Atölye\'yi kullanmaya devam edebilirsiniz.');
+    : g.adim
+      ? T('Atölye 1.0\'a geçiliyor: {s}. Atölye\'yi kullanmaya devam edebilirsiniz.', { s: g.adim })
+      : T('Atölye 1.0\'a geçiliyor: önce yedek alınıyor, sonra ayarlarınız aktarılıyor. Atölye\'yi kullanmaya devam edebilirsiniz.');
 }
 
 // Geçişin kullanıcıya göre değişen sonuç satırları (karşılama ekranı ve Ayarlar). action: satırın yanındaki düğmenin

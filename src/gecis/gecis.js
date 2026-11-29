@@ -168,13 +168,29 @@ export function pickModels({ envModel = '', usage = {}, discovered = [] } = {}) 
 /**
  * Geçiş yöneticisi. store: sunucunun StateStore'u (durum.json'a o yazar); dirs(): Atölye'nin bildiği klasörler.
  */
+// Kayıtta ve ekranda gösterilen adım adları
+const ADIM_AD = {
+  disk: 'disk alanı denetleniyor', yedek: 'yedek alınıyor ve doğrulanıyor', 'claude-erisimi': 'Claude bağlantısı hazırlanıyor',
+  baglantilar: 'bağlantılar taşınıyor', skiller: "skill'ler taşınıyor", yonergeler: 'yönergeler taşınıyor', izinler: 'izinler taşınıyor',
+  isler: 'zamanlanmış işler taşınıyor', oturumlar: 'Claude sohbetleri aktarılıyor', dogrulama: 'sonuç denetleniyor',
+};
+
 export function createMigration({ store, dirs, version, env = process.env, home = os.homedir(), now = () => Date.now(), log = console, discover = async (a) => localModels({ url: a.url, key: a.key, kind: 'anthropic' }), statfs = fs.statfsSync } = {}) {
   const file = path.join(dataDir(env), 'gecis.json');
   const reportFile = path.join(dataDir(env), 'gecis-raporu.json');
   let s = readJson(file) || {};
   let running = null;
   const save = () => { try { writeJsonAtomic(file, s); } catch (err) { log.warn?.(`[geçiş] durum yazılamadı: ${err.message}`); } };
-  const step = (ad, durum, ayrinti = '') => { (s.adimlar ||= {})[ad] = { durum, ayrinti, zaman: new Date(now()).toISOString() }; save(); };
+  // Kayıt (Kayıtlar penceresi): geçiş ne yapıyor, her adım ne kadar sürdü. Kayıt yazılamazsa geçiş etkilenmez.
+  const say = (level, text) => { try { (log[level] || log.log)?.call(log, `[geçiş] ${text}`); } catch { /* kayıt geçişi durdurmaz */ } };
+  let adimBas = 0;
+  const basla = (ad) => { s.adim = ad; adimBas = now(); say('log', `${ADIM_AD[ad] || ad}…`); };
+  const step = (ad, durum, ayrinti = '') => {
+    (s.adimlar ||= {})[ad] = { durum, ayrinti, zaman: new Date(now()).toISOString() };
+    save();
+    const sn = adimBas && s.adim === ad ? ` (${Math.round((now() - adimBas) / 1000)} sn)` : '';
+    say(durum === 'hata' ? 'warn' : 'log', `${ADIM_AD[ad] || ad}: ${durum}${ayrinti ? ` — ${ayrinti}` : ''}${sn}`);
+  };
   const done = (ad) => s.adimlar?.[ad]?.durum === 'tamam' || s.adimlar?.[ad]?.durum === 'atlandi';
 
   // ---------- Adımlar (her biri tekrarlanabilir) ----------
@@ -272,6 +288,7 @@ export function createMigration({ store, dirs, version, env = process.env, home 
 
   // Sohbetler: geçici klasöre yazılıp tek hamlede yerine taşınır (yarım dosya kalmaz); tarih asıl dosyanınki olur
   async function adimOturumlar(onProgress) {
+    basla('oturumlar');
     const list = knownClaudeSessions(dirs(), env);
     const target = storeDir(env);
     const tmp = path.join(dataDir(env), 'gecis-gecici');
@@ -306,10 +323,13 @@ export function createMigration({ store, dirs, version, env = process.env, home 
       } catch (err) {
         if (isDiskFull(err)) { fs.rmSync(tmp, { recursive: true, force: true }); save(); throw new DiskError(null, null); }
         o.basarisiz++;
+        say('warn', `sohbet aktarılamadı (${item.id}): ${String(err.message).slice(0, 200)} — asıl dosya yerinde`);
         if (o.hatalar.length < 20) o.hatalar.push({ oturum: item.id, hata: String(err.message).slice(0, 200) });
       }
       onProgress?.(o);
       if ((o.donusturulen + o.basarisiz) % 10 === 0) save();
+      const n = o.donusturulen + o.zatenVar + o.bos + o.basarisiz;
+      if (n % 25 === 0 && n < o.toplam) say('log', `sohbetler: ${n}/${o.toplam} (${Math.round((now() - adimBas) / 1000)} sn)`);
       await tick();
     }
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -347,31 +367,38 @@ export function createMigration({ store, dirs, version, env = process.env, home 
     s.durum = 'suruyor';
     delete s.hata; delete s.hataTur; delete s.disk;
     save();
-    log.log('[geçiş] başladı');
+    say('log', `başladı (${s.kaynakSurum || '?'} → ${version}${s.adimlar ? ', kaldığı yerden' : ''})`);
     try {
       if (!done('oturumlar')) {
+        basla('disk');
         const target = storeDir(env);
         const todo = knownClaudeSessions(dirs(), env).filter((i) => !fs.existsSync(path.join(target, `${i.id}.jsonl`))).map((i) => i.file);
         fs.mkdirSync(dataDir(env), { recursive: true });
         const d = diskNeed({ files: todo, dir: dataDir(env), statfs });
         if (!d.yeterli) throw new DiskError(d.gerekenMB, d.bosMB);
+        say('log', `disk yeterli: ${d.gerekenMB} MB gerekiyor, ${d.bosMB} MB boş`);
       }
       if (!done('yedek')) {
+        basla('yedek');
         s.yedek = makeBackup({ fromVersion: s.kaynakSurum || 'onceki', env, home, now: now() });
         step('yedek', 'tamam', `${s.yedek.dosyalar} dosya, doğrulandı`);
       }
-      if (!done('claude-erisimi')) await adimClaude();
+      if (!done('claude-erisimi')) { basla('claude-erisimi'); await adimClaude(); }
       for (const [ad, fn] of [['baglantilar', adimBaglantilar], ['skiller', adimSkiller], ['yonergeler', adimYonergeler], ['izinler', adimIzinler], ['isler', adimIsler]]) {
         if (done(ad)) continue;
+        basla(ad);
         try { fn(); } catch (err) { if (isDiskFull(err)) throw err; step(ad, 'hata', err.message); }
       }
       if (!done('oturumlar')) await adimOturumlar(onProgress);
+      basla('dogrulama');
       adimDogrulama();
+      delete s.adim;
       s.durum = 'tamam';
       s.bitis = new Date(now()).toISOString();
       s.acilisSayisi = 0;
       save();
       writeReport();
+      say('log', `toplam süre ${Math.round((Date.parse(s.bitis) - Date.parse(s.baslangic)) / 1000)} sn`);
       log.log(`[geçiş] tamamlandı: ${s.oturumlar?.donusturulen || 0} sohbet aktarıldı, ${s.oturumlar?.basarisiz || 0} başarısız`);
     } catch (err) {
       // Yedek alınamadıysa (disk, izin) hiçbir şey değiştirilmez; bir sonraki açılışta yeniden denenir
@@ -380,7 +407,7 @@ export function createMigration({ store, dirs, version, env = process.env, home 
       s.hataTur = isDiskFull(err) ? 'disk' : 'diger';
       s.disk = err.code === 'DISK' ? { gerekenMB: err.gerekenMB, bosMB: err.bosMB } : null;
       save();
-      log.warn?.(`[geçiş] durdu: ${err.message}`);
+      say('warn', `durdu${s.adim ? ` (${ADIM_AD[s.adim] || s.adim} adımında)` : ''}: ${err.message}`);
     }
     return s;
   }
@@ -422,7 +449,7 @@ export function createMigration({ store, dirs, version, env = process.env, home 
     report: () => readJson(reportFile),
     view() {
       return {
-        durum: s.durum || 'yok', oturumlar: s.oturumlar || null, claudeErisimi: s.claudeErisimi || null, claudeSunucu: s.claudeSunucu || null,
+        durum: s.durum || 'yok', adim: s.durum === 'suruyor' && s.adim ? ADIM_AD[s.adim] || s.adim : null, oturumlar: s.oturumlar || null, claudeErisimi: s.claudeErisimi || null, claudeSunucu: s.claudeSunucu || null,
         baglantilar: s.baglantilar || [], isler: s.isler || null, dogrulama: s.dogrulama || null, hata: s.hata || null, hataTur: s.hata ? s.hataTur || 'diger' : null, disk: s.disk || null,
         kutlama: s.durum === 'tamam' && !s.kutlamaGoruldu,
         yedek: s.yedek ? { var: !s.yedekSilindi, silinecek: s.bitis ? new Date(Date.parse(s.bitis) + YEDEK_GUN * GUN_MS).toISOString() : null, acilis: s.acilisSayisi || 0 } : null,

@@ -15,7 +15,7 @@ delete process.env.ATOLYE_UPDATE_CHECK;
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const DAL = PKG.guncelleme.dal;
 const { updateBranch, checkUpdate, clearUpdateCache, previousVersion, rolledBackVersion } = await import('../src/update.js');
-const { createJourney, createAutoUpdater, updateLogReason, MAX_DENEME, BEKLEME_MS } = await import('../src/guncelleme-yolu.js');
+const { createJourney, createAutoUpdater, updateLogReason, updateLogStep, UZUN_ADIM_MS, MAX_DENEME, BEKLEME_MS } = await import('../src/guncelleme-yolu.js');
 
 test('güncelleme dalı: package.json "guncelleme.dal", ortam değişkeni önce; geçersiz ad main olur', () => {
   assert.equal(updateBranch({ guncelleme: { dal: 'surum-1' } }, {}), 'surum-1');
@@ -172,4 +172,34 @@ test('güncelleme kaydından neden: PowerShell UTF-16 kaydında hata satırları
   // Durma satırı yoksa uyarılar; ilgisiz Claude bağlantı uyarısı atlanır
   fs.writeFileSync(file, '  ! Claude bağlantı ayarı bulunamadı.\n  ! Yeni sürüm başlatılamadı.\n');
   assert.equal(updateLogReason(file), 'Yeni sürüm başlatılamadı.');
+});
+
+test('yolculuk: sürmekte olan güncellemenin adımı ekranda ve kayıtta; uzun süren adım uyarılır, takılan deneme nedeniyle biter', () => {
+  const t = { now: Date.parse('2026-11-29T10:00:00Z') };
+  const logFile = path.join(DIR, 'adim-guncelle.log');
+  const yaz = (...l) => fs.writeFileSync(logFile, `﻿**********************\nWindows PowerShell transcript start\n${l.join('\n')}\n`);
+  const kayit = [];
+  const log = { log: (m) => kayit.push(m), warn: (m) => kayit.push(`UYARI ${m}`) };
+  const j = createJourney({ file: path.join(DIR, 'y6.json'), current: '1.0.0', now: () => t.now, log, step: (since) => updateLogStep(logFile, since) });
+  j.started('1.0.1');
+  yaz('  > Son sürüm indiriliyor…');
+  assert.equal(j.view().bekleyen.adim, 'Son sürüm indiriliyor…');
+  yaz('  > Son sürüm indiriliyor…', '  > Kütüphaneler güncelleniyor (birkaç dakika sürebilir)…');
+  t.now += 60_000;
+  let v = j.view().bekleyen;
+  assert.equal(v.adim, 'Kütüphaneler güncelleniyor (birkaç dakika sürebilir)…');
+  assert.equal(v.uzun, false);
+  assert.deepEqual(kayit.filter((m) => m.includes('adım:')).length, 2, 'her yeni adım bir kez yazılır');
+  t.now += UZUN_ADIM_MS;
+  v = j.view().bekleyen;
+  assert.equal(v.uzun, true);
+  j.poll();
+  assert.equal(kayit.filter((m) => m.startsWith('UYARI') && m.includes('uzun sürüyor')).length, 1, 'uyarı tekrar tekrar yazılmaz');
+  t.now += 20 * 60_000;
+  j.expireStale();
+  assert.equal(j.view().bekleyen.durum, 'basarisiz');
+  assert.match(j.view().bekleyen.sonHata, /Kütüphaneler güncelleniyor.*ilerlemedi/);
+  assert.ok(kayit.some((m) => m.includes('denemesi sonuçlanmadı')));
+  // Eski denemenin kaydı yeni denemenin adımı sayılmaz
+  assert.equal(updateLogStep(logFile, Date.now() + 60_000), '');
 });

@@ -25,7 +25,7 @@ import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
 import { applyUpdate, checkUpdate, clearRolledBack, compareVersions, previousVersion } from './update.js';
 import { createMigration } from './gecis/gecis.js';
-import { createAutoUpdater, createJourney, updateLogReason } from './guncelleme-yolu.js';
+import { createAutoUpdater, createJourney, updateLogReason, updateLogStep } from './guncelleme-yolu.js';
 import { buildReport, readReport, scheduleReport, writeReport } from './gecis/onrapor.js';
 import * as repo from './repo.js';
 import { recentLog } from './log.js';
@@ -111,6 +111,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     ...(process.env.NODE_TEST_CONTEXT && !process.env.ATOLYE_STATE_FILE ? { file: path.join(os.tmpdir(), `atolye-test-guncelleme-${process.pid}.json`) } : {}),
     current: JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version,
     failureReason: () => updateLogReason(path.join(ROOT, 'atolye-guncelle.log')),
+    // Sürmekte olan güncellemenin adımı: ekranda gösterilir, her yeni adım ve uzun süren adım kayda yazılır
+    step: (since) => updateLogStep(path.join(ROOT, 'atolye-guncelle.log'), since),
   });
   const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id));
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT

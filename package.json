@@ -1,6 +1,6 @@
 {
   "name": "atolye",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "guncelleme": {
     "dal": "surum-1.0",
     "otomatik": true
@@ -37,7 +37,6 @@
     "marked": "^18.2.0",
     "oracledb": "^26.0.0",
     "pg": "^8.23.1",
-    "undici": "^6.29.1",
     "ws": "^8.22.2"
   },
   "devDependencies": {

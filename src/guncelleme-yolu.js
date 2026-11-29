@@ -21,6 +21,26 @@ import path from 'node:path';
 export const MAX_DENEME = 3;
 export const BEKLEME_MS = [30 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000]; // 1., 2., 3. denemeden sonra
 const SURUYOR_ZAMAN_ASIMI_MS = 20 * 60_000; // güncelleyici bu sürede sonuçlanmadıysa yarıda kalmıştır
+export const UZUN_ADIM_MS = 5 * 60_000; // bir adım bundan uzun sürerse ekranda ve kayıtta "uzun sürüyor" denir
+
+/** Kayıt dosyasını (PowerShell: UTF-16 ya da UTF-8) satırlara böler */
+function logLines(raw) {
+  let text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString('utf16le') : raw.toString('utf8');
+  text = text.replace(/^\uFEFF/, '');
+  return text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+
+/**
+ * Sürmekte olan güncellemenin şu anki adımı: atolye-guncelle.log'daki son "> …" / "✓ …" / "! …" satırı. Kayıt bu
+ * denemeden eskiyse (since'ten önce yazılmışsa) boş döner.
+ */
+export function updateLogStep(file, since = 0) {
+  try {
+    if (since && fs.statSync(file).mtimeMs < since - 5000) return '';
+    const steps = logLines(fs.readFileSync(file)).filter((l) => /^[>✓!✗]\s/.test(l));
+    return (steps.at(-1) || '').replace(/^[>✓!]\s*/, '').slice(0, 300);
+  } catch { return ''; }
+}
 
 export const stateFile = (env = process.env) => path.join(
   env.ATOLYE_STATE_FILE ? path.dirname(env.ATOLYE_STATE_FILE) : path.join(os.homedir(), '.atolye'),
@@ -44,8 +64,10 @@ function writeState(file, data) {
  * Güncelleme yolculuğunun kaydı. current: şu an çalışan sürüm. failureReason(): son güncelleme denemesinin
  * çıktısından kısa bir neden (atolye-guncelle.log).
  */
-export function createJourney({ file = stateFile(), current, now = () => Date.now(), failureReason = () => '' } = {}) {
+export function createJourney({ file = stateFile(), current, now = () => Date.now(), failureReason = () => '', step = () => '', log = console } = {}) {
   let s = readState(file);
+  // Sürmekte olan denemenin adımı (bellekte): ne zaman başladığı ve "uzun sürüyor" uyarısının en son ne zaman yazıldığı
+  let live = { adim: '', since: 0, warned: 0 };
   const save = () => { try { writeState(file, s); } catch (err) { console.warn(`[güncelleme] durum yazılamadı: ${err.message}`); } };
 
   // Açılış: önceki açılıştan bu yana ne oldu?
@@ -77,6 +99,7 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
     started(hedef, { elle = false } = {}) {
       const deneme = (s.bekleyen?.hedef === hedef ? s.bekleyen.deneme || 0 : 0) + 1;
       s.bekleyen = { hedef, durum: 'suruyor', deneme, baslangic: now(), sonHata: s.bekleyen?.sonHata || '', elle };
+      live = { adim: '', since: 0, warned: 0 };
       save();
     },
     /** Güncelleyici başlatılamadı (ör. betik yok) */
@@ -87,9 +110,32 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
     /** Sürmekte görünen ama süresi aşılmış deneme yarıda kalmış sayılır */
     expireStale() {
       if (s.bekleyen?.durum === 'suruyor' && now() - (s.bekleyen.baslangic || 0) > SURUYOR_ZAMAN_ASIMI_MS) {
-        s.bekleyen = { ...s.bekleyen, durum: 'basarisiz', sonHata: failureReason() || 'Güncelleme yarıda kaldı', bitis: now() };
+        const adim = live.adim || step(s.bekleyen.baslangic);
+        const neden = failureReason() || (adim ? `Güncelleme "${adim}" adımında ${Math.round(SURUYOR_ZAMAN_ASIMI_MS / 60_000)} dakikadır ilerlemedi` : 'Güncelleme yarıda kaldı');
+        s.bekleyen = { ...s.bekleyen, durum: 'basarisiz', sonHata: neden, bitis: now() };
         save();
+        log.warn?.(`[güncelleme] ${current} → ${s.bekleyen.hedef} denemesi sonuçlanmadı: ${neden}`);
       }
+    },
+    /**
+     * Güncelleme sürerken düzenli çağrılır: yeni adım kayda yazılır; bir adım uzun sürerse uyarılır (5 dakikada bir).
+     */
+    poll() {
+      const b = s.bekleyen;
+      if (b?.durum !== 'suruyor') { live = { adim: '', since: 0, warned: 0 }; return null; }
+      const adim = step(b.baslangic || 0);
+      if (adim && adim !== live.adim) {
+        live = { adim, since: now(), warned: 0 };
+        log.log?.(`[güncelleme] adım: ${adim}`);
+      } else if (!live.since) {
+        live = { adim, since: b.baslangic || now(), warned: 0 };
+      }
+      const t = now() - live.since;
+      if (t >= UZUN_ADIM_MS && now() - live.warned >= UZUN_ADIM_MS) {
+        live.warned = now();
+        log.warn?.(`[güncelleme] uzun sürüyor: "${live.adim || 'başlıyor'}" ${Math.round(t / 60_000)} dakikadır (toplam ${Math.round((now() - (b.baslangic || now())) / 60_000)} dk)`);
+      }
+      return { adim: live.adim, adimSure: t };
     },
     /** Yeniden deneme zamanı geldi mi? (otomatik güncelleme için) */
     canRetry(hedef) {
@@ -119,6 +165,10 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
         const tukendi = x.durum === 'basarisiz' && (x.deneme || 0) >= MAX_DENEME;
         const sonraki = x.durum === 'basarisiz' && !tukendi ? (x.bitis || 0) + BEKLEME_MS[Math.max(0, (x.deneme || 1) - 1)] : null;
         out.bekleyen = { hedef: x.hedef, durum: x.durum, deneme: x.deneme || 0, sonHata: x.sonHata || '', tukendi, sonraki, elle: Boolean(x.elle) };
+        if (x.durum === 'suruyor') {
+          const p = this.poll();
+          Object.assign(out.bekleyen, { adim: p?.adim || '', adimSure: p?.adimSure || 0, sure: now() - (x.baslangic || now()), uzun: (p?.adimSure || 0) >= UZUN_ADIM_MS });
+        }
       }
       // "Güncellendi" bildirimi bir gün görünür ya da kullanıcı kapatana kadar
       if (s.sonBasari && !s.sonBasari.kapatildi && now() - Date.parse(s.sonBasari.at) < 24 * 60 * 60_000) out.sonBasari = { from: s.sonBasari.from, to: s.sonBasari.to };
@@ -138,6 +188,7 @@ export function createAutoUpdater({ journey, check, apply, isIdle, tickMs = 60_0
     if (busy) return;
     busy = true;
     try {
+      journey.poll?.();
       journey.expireStale();
       const u = await check();
       if (!u?.available || !u.auto || !u.canApply || u.skipped || !u.latest) return;

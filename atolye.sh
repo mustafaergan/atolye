@@ -27,6 +27,8 @@
 # Yönetici izni gerekmez: her şey kullanıcının kendi klasörlerine yazılır.
 
 set -u
+# npm'e süre sınırı (bkz. atolye.ps1): ağ cevap vermezse güncelleme takılı kalmaz, açık bir hatayla durur
+export npm_config_fetch_timeout="${npm_config_fetch_timeout:-60000}" npm_config_fetch_retries="${npm_config_fetch_retries:-1}" npm_config_fetch_retry_maxtimeout="${npm_config_fetch_retry_maxtimeout:-20000}"
 
 REPO_URL='https://github.com/mustafaergan/atolye.git'
 ARCHIVE_URL='https://github.com/mustafaergan/atolye/archive/refs/heads/main.tar.gz'

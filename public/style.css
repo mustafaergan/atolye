@@ -1124,3 +1124,4 @@ body.resizing { cursor: col-resize; user-select: none; }
 .confetti i { position: absolute; top: -12px; left: var(--x); width: 7px; height: 12px; border-radius: 2px; background: hsl(var(--h) 80% 58%); transform: rotate(var(--r)); opacity: 0; animation: confetti-fall 2.6s ease-in var(--d) 1 forwards; }
 @keyframes confetti-fall { 0% { opacity: 1; transform: translateY(0) rotate(var(--r)); } 85% { opacity: 1; } 100% { opacity: 0; transform: translateY(520px) rotate(calc(var(--r) + 540deg)); } }
 @media (prefers-reduced-motion: reduce) { .confetti { display: none; } }
+.journey-step { opacity: .8; font-size: 12px; }

@@ -61,6 +61,12 @@ if ($env:ATOLYE_UTF8 -eq '1') { try { [Console]::OutputEncoding = [Text.Encoding
 $RepoUrl = 'https://github.com/mustafaergan/atolye.git'
 $AppName = 'Atölye'
 $MinNode = [version]'18.18.0'
+# npm, ağ cevap vermezse (şirket proxy'si) bir isteği dakikalarca bekleyip defalarca dener; güncelleme takılmış görünür.
+# Süre sınırı konur: npm erişimi yoksa güncelleme birkaç dakikada açık bir hatayla durur ve çalışan sürüm olduğu gibi kalır.
+# Kullanıcı kendi değerini verdiyse o kullanılır.
+if (-not $env:npm_config_fetch_timeout) { $env:npm_config_fetch_timeout = '60000' }
+if (-not $env:npm_config_fetch_retries) { $env:npm_config_fetch_retries = '1' }
+if (-not $env:npm_config_fetch_retry_maxtimeout) { $env:npm_config_fetch_retry_maxtimeout = '20000' }
 
 # ---------- Yardımcılar ----------
 function Write-Step($text) { Write-Host "  > $text" -ForegroundColor Cyan }

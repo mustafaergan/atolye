@@ -7,6 +7,10 @@
 //   - Proxy: Atölye'nin kendi ayarı (Bağlantılar > Proxy: COPILOT_PROXY) ya da bilgisayarın HTTPS_PROXY / HTTP_PROXY
 //     değişkeni. NO_PROXY (ve COPILOT_NO_PROXY) listesindeki adreslere doğrudan gidilir. Proxy yoksa Node'un kendi fetch'i.
 import tls from 'node:tls';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import { Readable } from 'node:stream';
 import { parseProxy, buildProxyUrl } from './proxy.js';
 
 let systemCaApplied = false;
@@ -58,13 +62,68 @@ export function proxyFor(url, env = process.env) {
   return buildProxyUrl(p);
 }
 
-let undici = null;
-const agents = new Map();
 /** fetch ile aynı biçim; gerekirse proxy üzerinden. env: oturumun ortamı (NO_PROXY'si oturuma özgü olabilir) */
 export async function agFetch(url, opts = {}, env = process.env) {
   const proxy = proxyFor(url, env);
   if (!proxy) return fetch(url, opts);
-  undici ||= await import('undici');
-  if (!agents.has(proxy)) agents.set(proxy, new undici.ProxyAgent(proxy));
-  return undici.fetch(url, { ...opts, dispatcher: agents.get(proxy) });
+  return proxyFetch(url, opts, proxy);
+}
+
+// Proxy üzerinden istek, ek kütüphane olmadan (node:http CONNECT tüneli). Ek bir npm paketi gerekmesin diye:
+// zip kurulumunda yeni bir paket, güncellemede şirket ağından npm indirmesi demektir (kapalıysa güncelleme takılır).
+function proxyAuth(p) {
+  if (!p.username) return null;
+  return `Basic ${Buffer.from(`${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`).toString('base64')}`;
+}
+
+function openTunnel(p, host, port, signal) {
+  return new Promise((resolve, reject) => {
+    const headers = { Host: `${host}:${port}` };
+    const auth = proxyAuth(p);
+    if (auth) headers['Proxy-Authorization'] = auth;
+    const req = http.request({ host: p.hostname, port: Number(p.port) || 80, method: 'CONNECT', path: `${host}:${port}`, headers, signal });
+    req.once('connect', (res, socket) => {
+      if (res.statusCode === 200) return resolve(socket);
+      socket.destroy();
+      reject(Object.assign(new Error(`Proxy bağlantıyı kabul etmedi (HTTP ${res.statusCode})`), { code: 'PROXY', status: res.statusCode }));
+    });
+    req.once('error', reject);
+    req.end();
+  });
+}
+
+export async function proxyFetch(url, opts = {}, proxy) {
+  const u = new URL(url);
+  const p = new URL(proxy);
+  const signal = opts.signal || undefined;
+  const headers = {};
+  new Headers(opts.headers || {}).forEach((v, k) => { headers[k] = v; });
+  let body = opts.body;
+  if (body != null && typeof body !== 'string' && !(body instanceof Uint8Array)) {
+    body = Buffer.from(await new Response(body).arrayBuffer());
+  }
+  if (body != null && headers['content-length'] == null) headers['content-length'] = String(Buffer.byteLength(body));
+  const method = (opts.method || 'GET').toUpperCase();
+  // http ve https adresleri CONNECT tüneliyle gider (önceki undici ProxyAgent davranışı)
+  const secure = u.protocol === 'https:';
+  const port = Number(u.port) || (secure ? 443 : 80);
+  const socket = await openTunnel(p, u.hostname, port, signal);
+  const req = (secure ? https : http).request({
+    host: u.hostname, port, method, path: `${u.pathname}${u.search}`, headers, signal, agent: false,
+    createConnection: () => (secure ? tls.connect({ socket, servername: net.isIP(u.hostname) ? undefined : u.hostname }) : socket),
+  });
+  return new Promise((resolve, reject) => {
+    req.once('error', reject);
+    req.once('response', (res) => {
+      const h = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) {
+        if (Array.isArray(v)) for (const x of v) h.append(k, x); else if (v != null) h.set(k, String(v));
+      }
+      const empty = method === 'HEAD' || res.statusCode === 204 || res.statusCode === 304;
+      if (empty) res.resume();
+      resolve(new Response(empty ? null : Readable.toWeb(res), { status: res.statusCode, statusText: res.statusMessage || '', headers: h }));
+    });
+    if (body != null) req.write(body);
+    req.end();
+  });
 }

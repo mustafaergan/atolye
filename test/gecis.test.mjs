@@ -73,7 +73,7 @@ async function setup(user) {
   const store = new StateStore(user.env.ATOLYE_STATE_FILE);
   const quiet = { log() {}, warn() {} };
   const t = { now: Date.parse('2026-12-01T09:00:00Z') };
-  const make = (extra = {}) => createMigration({ ...extra, store, dirs: () => [user.proj], version: '1.0.0', env: user.env, home: user.HOME, now: () => t.now, log: quiet, discover: async () => ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-x'] });
+  const make = (extra = {}) => createMigration({ store, dirs: () => [user.proj], version: '1.0.0', env: user.env, home: user.HOME, now: () => t.now, log: quiet, discover: async () => ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-x'], ...extra });
   return { store, make, t };
 }
 
@@ -82,9 +82,16 @@ test('gateway kullanıcısı: her şey taşınır, ~/.claude ve ~/.claude.json d
   const { store, make } = await setup(u);
   const before = snapshot(u.claude);
   const claudeJsonBefore = fs.readFileSync(path.join(u.HOME, '.claude.json'), 'utf8');
-  const m = make();
+  const kayit = [];
+  const m = make({ log: { log: (x) => kayit.push(x), warn: (x) => kayit.push(`UYARI ${x}`) } });
   await m.run();
   assert.equal(m.state.durum, 'tamam');
+  // Kayıtlar penceresinde geçişin her adımı görünür; token kayda da yazılmaz
+  for (const a of ['başladı', 'yedek alınıyor', 'Claude bağlantısı hazırlanıyor', 'Claude sohbetleri aktarılıyor', 'sonuç denetleniyor', 'tamamlandı']) {
+    assert.ok(kayit.some((x) => x.includes(a)), `kayıtta "${a}" yok: ${kayit.join(' | ')}`);
+  }
+  assert.ok(!/GIZLI|TOKEN/i.test(kayit.join(' ')), 'kayıtta gizli bilgi yok');
+  assert.equal(m.view().adim, null);
   assert.deepEqual(snapshot(u.claude), before, '~/.claude içinde hiçbir dosya değişmedi');
   assert.equal(fs.readFileSync(path.join(u.HOME, '.claude.json'), 'utf8'), claudeJsonBefore, '~/.claude.json değişmedi');
 
