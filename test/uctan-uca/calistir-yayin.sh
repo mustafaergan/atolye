@@ -69,6 +69,7 @@ git -C "$E/cokme" fetch -q && git -C "$E/cokme" checkout -q -b cokme origin/cokm
 node -e "
 const fs=require('fs');const d=process.argv[1];
 const p=JSON.parse(fs.readFileSync(d+'/package.json','utf8'));p.version='0.99.0';fs.writeFileSync(d+'/package.json',JSON.stringify(p,null,2)+'\n');
+// package-lock.json bilerek güncellenmez: npm onu yeniden yazar; güncelleyici yine de geri dönebilmeli
 let c=fs.readFileSync(d+'/src/cli.js','utf8');c=c.replace(/(import[^\n]*\n)(?![\s\S]*\nimport )/,'\$1console.error(\"[deneme] açılışta çöküyor\");process.exit(1);\n');fs.writeFileSync(d+'/src/cli.js',c);" "$E/cokme"
 git -C "$E/cokme" -c user.email=deneme@example.com -c user.name=deneme commit -qam 'Deneme: açılışta çöker'
 git -C "$E/cokme" push -q -f origin "cokme:refs/heads/$DAL10"

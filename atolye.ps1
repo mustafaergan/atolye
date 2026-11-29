@@ -1306,14 +1306,16 @@ function Update-Atolye {
       return
     }
     # İndirilen sürüm yerine konur (yerel, hızlı bir işlem). Atölye bu sırada eski sürümle çalışmaya devam eder.
+    cmd /d /c "git checkout -q -- package-lock.json >nul 2>&1 & git update-index -q --refresh >nul 2>&1"
     git merge --ff-only --quiet '@{u}'
     if ($LASTEXITCODE -ne 0) { Stop-WithError 'Yeni sürüm uygulanamadı. Klasörde elle yapılmış değişiklikler olabilir (git status ile bakın). Çalışan sürüme dokunulmadı.' }
     Write-Step "Güncelleniyor: $($before.Substring(0, 7)) → $($target.Substring(0, 7))"
     # Kütüphaneler kurulamazsa dosyalar önceki sürüme geri alınır; yarım bir sürüm bırakılmaz
     cmd /d /c 'npm install --no-audit --no-fund --loglevel=error'
     if ($LASTEXITCODE -ne 0) {
-      # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
-      cmd /d /c "git update-index -q --refresh >nul 2>&1"
+      # npm install package-lock.json'ı yeniden yazabilir ve dosya tarihlerini değiştirir; üretilen dosya depodaki hâline
+      # döner, dizin tazelenir (yoksa --keep ve --ff-only bunu "elle yapılmış değişiklik" sanıp durur)
+      cmd /d /c "git checkout -q -- package-lock.json >nul 2>&1 & git update-index -q --refresh >nul 2>&1"
       git reset --keep --quiet $before
       cmd /d /c 'npm install --no-audit --no-fund --loglevel=error >nul 2>&1'
       Stop-WithError "Kütüphaneler kurulamadı (şirket ağı npm erişimini engelliyor olabilir). Önceki sürüme ($($before.Substring(0, 7))) geri dönüldü; Atölye çalışmaya devam ediyor."
@@ -1345,8 +1347,9 @@ function Update-Atolye {
       $restored = $false
       Push-Location $InstallDir
       try {
-        # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
-        cmd /d /c "git update-index -q --refresh >nul 2>&1"
+        # npm install package-lock.json'ı yeniden yazabilir ve dosya tarihlerini değiştirir; üretilen dosya depodaki hâline
+        # döner, dizin tazelenir (yoksa --keep ve --ff-only bunu "elle yapılmış değişiklik" sanıp durur)
+        cmd /d /c "git checkout -q -- package-lock.json >nul 2>&1 & git update-index -q --refresh >nul 2>&1"
         git reset --keep --quiet $before
         if ($LASTEXITCODE -eq 0) { cmd /d /c 'npm install --no-audit --no-fund --loglevel=error >nul 2>&1'; $restored = $true; Write-Ok 'Önceki sürüm geri yüklendi' }
       } catch { } finally { Pop-Location }
@@ -1396,8 +1399,9 @@ function Undo-Update {
     if ($isGit) {
       Push-Location $InstallDir
       try {
-        # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
-        cmd /d /c "git update-index -q --refresh >nul 2>&1"
+        # npm install package-lock.json'ı yeniden yazabilir ve dosya tarihlerini değiştirir; üretilen dosya depodaki hâline
+        # döner, dizin tazelenir (yoksa --keep ve --ff-only bunu "elle yapılmış değişiklik" sanıp durur)
+        cmd /d /c "git checkout -q -- package-lock.json >nul 2>&1 & git update-index -q --refresh >nul 2>&1"
         git reset --keep --quiet $prev.commit
         if ($LASTEXITCODE -ne 0) {
           # Kod değişmedi: Atölye kapalı bırakılmaz, bu sürümle yeniden açılır (geçiş "geri alındı" işaretliyse 1.0 onu
