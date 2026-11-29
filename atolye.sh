@@ -580,10 +580,11 @@ update_atolye() {
     after="$(git rev-parse '@{u}' 2>/dev/null)" || die 'Bu klasör bir uzak dalı izlemiyor; güncelleme yapılamadı.'
     if [ "$before" = "$after" ]; then ok "Zaten güncel (${before:0:7})"; return 0; fi
     touch "$UPDATE_LOCK"
+    git checkout -q -- package-lock.json 2>/dev/null; git update-index -q --refresh >/dev/null 2>&1
     git merge --ff-only --quiet '@{u}' || { rm -f "$UPDATE_LOCK"; die 'Yeni sürüm uygulanamadı. Klasörde elle yapılmış değişiklikler olabilir (git status). Çalışan sürüme dokunulmadı.'; }
     step "Güncelleniyor: ${before:0:7} → ${after:0:7}"
     if ! npm install --no-audit --no-fund --loglevel=error; then
-      git update-index -q --refresh >/dev/null 2>&1
+      git checkout -q -- package-lock.json 2>/dev/null; git update-index -q --refresh >/dev/null 2>&1
       git reset --keep --quiet "$before"
       npm install --no-audit --no-fund --loglevel=error >/dev/null 2>&1
       rm -f "$UPDATE_LOCK"
@@ -630,7 +631,7 @@ restore_previous() {
     local commit
     commit="$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$PREV_FILE")"
     [ -n "$commit" ] || return 1
-    (cd "$INSTALL_DIR" && { git update-index -q --refresh >/dev/null 2>&1; git reset --keep --quiet "$commit"; } && npm install --no-audit --no-fund --loglevel=error >/dev/null 2>&1) || return 1
+    (cd "$INSTALL_DIR" && { git checkout -q -- package-lock.json 2>/dev/null; git update-index -q --refresh >/dev/null 2>&1; git reset --keep --quiet "$commit"; } && npm install --no-audit --no-fund --loglevel=error >/dev/null 2>&1) || return 1
   else
     [ -d "$PREV_DIR/src" ] || return 1
     local item
