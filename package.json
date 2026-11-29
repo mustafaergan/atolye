@@ -1,8 +1,9 @@
 {
   "name": "atolye",
-  "version": "0.52.0",
+  "version": "0.52.1",
   "guncelleme": {
-    "dal": "surum-1"
+    "dal": "surum-1.0",
+    "otomatik": true
   },
   "description": "Claude Agent SDK üzerinde çalışan, kurumsal gateway uyumlu yerel kodlama arayüzü",
   "main": "src/server.js",

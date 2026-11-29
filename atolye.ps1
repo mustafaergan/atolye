@@ -1312,6 +1312,8 @@ function Update-Atolye {
     # Kütüphaneler kurulamazsa dosyalar önceki sürüme geri alınır; yarım bir sürüm bırakılmaz
     cmd /d /c 'npm install --no-audit --no-fund --loglevel=error'
     if ($LASTEXITCODE -ne 0) {
+      # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
+      cmd /d /c "git update-index -q --refresh >nul 2>&1"
       git reset --keep --quiet $before
       cmd /d /c 'npm install --no-audit --no-fund --loglevel=error >nul 2>&1'
       Stop-WithError "Kütüphaneler kurulamadı (şirket ağı npm erişimini engelliyor olabilir). Önceki sürüme ($($before.Substring(0, 7))) geri dönüldü; Atölye çalışmaya devam ediyor."
@@ -1343,6 +1345,8 @@ function Update-Atolye {
       $restored = $false
       Push-Location $InstallDir
       try {
+        # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
+        cmd /d /c "git update-index -q --refresh >nul 2>&1"
         git reset --keep --quiet $before
         if ($LASTEXITCODE -eq 0) { cmd /d /c 'npm install --no-audit --no-fund --loglevel=error >nul 2>&1'; $restored = $true; Write-Ok 'Önceki sürüm geri yüklendi' }
       } catch { } finally { Pop-Location }
@@ -1366,6 +1370,10 @@ function Update-Atolye {
 # saklanan dosyalara dönülür. Kişisel verilere (~/.atolye, ~/.claude) dokunulmaz. Dönülen sürüm işaretlenir:
 # otomatik güncelleme onu bir daha kendiliğinden kurmaz.
 function Undo-Update {
+  # Arayüzden başlatılan geri dönüş de gizli pencerede çalışır; güncellemedeki gibi kaydedilir
+  if ($env:ATOLYE_GUNCELLEME_KAYDI -eq '1') {
+    try { Start-Transcript -Path (Join-Path $InstallDir 'atolye-guncelle.log') -Force | Out-Null } catch { }
+  }
   if (-not (Test-AtolyeDir $InstallDir)) { Stop-WithError "Kurulum bulunamadı: $InstallDir" }
   # Güncelleyici yeni sürümü başlattıktan sonra birkaç saniye temizlik yapar (eski sürümü .onceki-surum'a alır);
   # kullanıcı tam o sırada "önceki sürüme dön" derse vazgeçilmez, temizliğin bitmesi beklenir
@@ -1384,8 +1392,14 @@ function Undo-Update {
     if ($isGit) {
       Push-Location $InstallDir
       try {
+        # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
+        cmd /d /c "git update-index -q --refresh >nul 2>&1"
         git reset --keep --quiet $prev.commit
-        if ($LASTEXITCODE -ne 0) { Stop-WithError 'Önceki sürüme dönülemedi: klasörde elle yapılmış değişiklikler olabilir (git status ile bakın).' }
+        if ($LASTEXITCODE -ne 0) {
+          # Kod değişmedi: Atölye kapalı bırakılmaz, bu sürümle yeniden açılır
+          if ($wasRunning) { Pop-Location; Clear-UpdateLock; [void](Start-Server 45) }
+          Stop-WithError 'Önceki sürüme dönülemedi: klasörde elle yapılmış değişiklikler olabilir (git status ile bakın). Atölye bu sürümle çalışmaya devam ediyor.'
+        }
         cmd /d /c 'npm install --no-audit --no-fund --loglevel=error'
       } finally { Pop-Location }
     } else {
@@ -1409,7 +1423,10 @@ function Undo-Update {
       $script:TarayiciAcma = $true
       if (Start-Server 45) { Write-Ok "Çalışıyor: $(Get-Url)" } else { Write-Warn 'Atölye başlatılamadı; masaüstündeki Atölye kısayoluyla açın.' }
     }
-  } finally { Clear-UpdateLock }
+  } finally {
+    Clear-UpdateLock
+    if ($env:ATOLYE_GUNCELLEME_KAYDI -eq '1') { try { Stop-Transcript | Out-Null } catch { } }
+  }
 }
 
 # Kurulum sırasında: depoda daha yeni bir sürüm varsa Atölye başlatılmadan önce güncellenir. Bu adım kurulumu

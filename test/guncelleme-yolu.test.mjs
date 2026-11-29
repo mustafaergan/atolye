@@ -12,6 +12,8 @@ delete process.env.ATOLYE_UPDATE_URL;
 delete process.env.ATOLYE_UPDATE_BRANCH;
 delete process.env.ATOLYE_UPDATE_CHECK;
 
+const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const DAL = PKG.guncelleme.dal;
 const { updateBranch, checkUpdate, clearUpdateCache, previousVersion, rolledBackVersion } = await import('../src/update.js');
 const { createJourney, createAutoUpdater, updateLogReason, MAX_DENEME, BEKLEME_MS } = await import('../src/guncelleme-yolu.js');
 
@@ -20,8 +22,8 @@ test('güncelleme dalı: package.json "guncelleme.dal", ortam değişkeni önce;
   assert.equal(updateBranch({}, {}), 'main');
   assert.equal(updateBranch({ guncelleme: { dal: '../kotu dal' } }, {}), 'main');
   assert.equal(updateBranch({ guncelleme: { dal: 'surum-1' } }, { ATOLYE_UPDATE_BRANCH: 'deneme' }), 'deneme');
-  // Bu sürümün kendisi surum-1 dalını izler (1.0'a ancak 0.52'den geçilsin)
-  assert.equal(updateBranch(), 'surum-1');
+  // Bu sürümün kendisi package.json'daki dalı izler (basamaklı güncelleme)
+  assert.equal(updateBranch(), DAL);
 });
 
 test('denetim: önce izlenen dal; dal yoksa (404) main; "otomatik" işareti ve geri dönülen sürüm okunur', async () => {
@@ -30,17 +32,17 @@ test('denetim: önce izlenen dal; dal yoksa (404) main; "otomatik" işareti ve g
   let surum1 = null; // null: dal yok
   globalThis.fetch = async (url) => {
     asked.push(String(url));
-    const body = String(url).includes('/surum-1/') ? surum1 : String(url).includes('/main/') ? { version: '0.52.0' } : null;
+    const body = String(url).includes(`/${DAL}/`) ? surum1 : String(url).includes('/main/') ? { version: PKG.version } : null;
     if (!body) return new Response('Not Found', { status: 404 });
     return new Response(JSON.stringify(body), { status: 200 });
   };
   try {
     clearUpdateCache();
     let u = await checkUpdate();
-    assert.equal(u.branch, 'surum-1');
-    assert.equal(u.latest, '0.52.0', 'dal yokken main okunur');
+    assert.equal(u.branch, DAL);
+    assert.equal(u.latest, PKG.version, 'dal yokken main okunur');
     assert.equal(u.available, false);
-    assert.ok(asked[0].includes('/surum-1/') && asked.some((a) => a.includes('/main/')));
+    assert.ok(asked[0].includes(`/${DAL}/`) && asked.some((a) => a.includes('/main/')));
 
     surum1 = { version: '1.0.0', guncelleme: { otomatik: true } };
     clearUpdateCache();
