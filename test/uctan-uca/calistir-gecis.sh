@@ -26,6 +26,7 @@ ozet() { (cd "$1" && find . -type f -exec sha256sum {} + | sort); }
 ok() { echo "  ✓ $1"; }
 hata() { echo "  ✗ $1"; sonuc=1; }
 sonuc=0
+V52="$(git -C "$SRC" show gecis-0.52:package.json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version))")"
 ps durdur || true
 bash "$S/hazirla.sh" > /dev/null 2>&1 || { echo 'hazırlık başarısız'; exit 1; }
 # hazirla.sh paketleri bu daldan kopyalar; 1.0'da Claude SDK yok, 0.51 kendi kilit dosyasındaki paketlerle kurulur
@@ -67,7 +68,7 @@ ozet "$EV/.claude" > "$E/claude-once.txt"; cp "$EV/.claude.json" "$E/claude-json
 echo '2) 0.52 yayınlanıyor; 0.51 kendi güncelleyicisiyle güncelliyor'
 git -C "$SRC" push -q -f "$E/depo.git" gecis-0.52:refs/heads/main
 ps guncelle
-bekle '0.52 açıldı' 90 '[ "$(echo "$J" | alan current)" = 0.52.0 ]' || sonuc=1
+bekle "$V52 açıldı (ardından 1.0'a geçmiş olabilir)" 90 '[ "$(echo "$J" | alan current)" = "$V52" ] || [ "$(echo "$J" | alan current)" = 1.0.0 ]' || sonuc=1
 echo '3) 0.52, otomatik işaretli 1.0.0a kendisi geçiyor; 1.0 geçişi yapıyor'
 bekle '1.0.0 açıldı' 180 '[ "$(echo "$J" | alan current)" = 1.0.0 ]' || sonuc=1
 bekle 'geçiş tamamlandı' 120 '[ "$(echo "$G" | alan durum)" = tamam ]' || sonuc=1
@@ -89,7 +90,7 @@ echo "$L" | grep -q 'Test komutu' && ok 'sohbet listede başlığıyla görünü
 echo '4) Önceki sürüme dön (Ayarlar düğmesinin ucu)'
 curl -s -m 5 -X POST "$API/api/gecis/kutlama" > /dev/null
 curl -s -m 5 -X POST "$API/api/update/rollback" > /dev/null
-bekle '0.52.0a dönüldü' 120 '[ "$(echo "$J" | alan current)" = 0.52.0 ]' || sonuc=1
+bekle '$V52e dönüldü' 120 '[ "$(echo "$J" | alan current)" = "$V52" ]' || sonuc=1
 [ ! -f "$EV/.atolye/yerel-llm.json" ] && ok 'geçişin eklediği Claude kaydı kaldırıldı (0.52 kendi ayarıyla açılır)' || hata "yerel-llm.json duruyor: $(cat "$EV/.atolye/yerel-llm.json")"
 [ "$(jsonf 'g=>g.durum' < "$EV/.atolye/gecis.json")" = geri-alindi ] && ok 'geçiş "geri alındı" işaretli; yeniden 1.0a geçilirse baştan yapılır' || hata "gecis.json: $(cat "$EV/.atolye/gecis.json")"
 [ -f "$EV/.atolye/yerel-oturumlar/$ID.jsonl" ] && ok 'aktarılmış sohbet silinmedi' || hata 'aktarılmış sohbet silindi'
