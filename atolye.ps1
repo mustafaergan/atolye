@@ -1312,6 +1312,8 @@ function Update-Atolye {
     # Kütüphaneler kurulamazsa dosyalar önceki sürüme geri alınır; yarım bir sürüm bırakılmaz
     cmd /d /c 'npm install --no-audit --no-fund --loglevel=error'
     if ($LASTEXITCODE -ne 0) {
+      # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
+      cmd /d /c "git update-index -q --refresh >nul 2>&1"
       git reset --keep --quiet $before
       cmd /d /c 'npm install --no-audit --no-fund --loglevel=error >nul 2>&1'
       Stop-WithError "Kütüphaneler kurulamadı (şirket ağı npm erişimini engelliyor olabilir). Önceki sürüme ($($before.Substring(0, 7))) geri dönüldü; Atölye çalışmaya devam ediyor."
@@ -1343,6 +1345,8 @@ function Update-Atolye {
       $restored = $false
       Push-Location $InstallDir
       try {
+        # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
+        cmd /d /c "git update-index -q --refresh >nul 2>&1"
         git reset --keep --quiet $before
         if ($LASTEXITCODE -eq 0) { cmd /d /c 'npm install --no-audit --no-fund --loglevel=error >nul 2>&1'; $restored = $true; Write-Ok 'Önceki sürüm geri yüklendi' }
       } catch { } finally { Pop-Location }
@@ -1392,8 +1396,15 @@ function Undo-Update {
     if ($isGit) {
       Push-Location $InstallDir
       try {
+        # npm install dosya tarihlerini değiştirir; dizin tazelenmezse --keep aynı içerikli dosyayı "değişmiş" sanıp durur
+        cmd /d /c "git update-index -q --refresh >nul 2>&1"
         git reset --keep --quiet $prev.commit
-        if ($LASTEXITCODE -ne 0) { Stop-WithError 'Önceki sürüme dönülemedi: klasörde elle yapılmış değişiklikler olabilir (git status ile bakın).' }
+        if ($LASTEXITCODE -ne 0) {
+          # Kod değişmedi: Atölye kapalı bırakılmaz, bu sürümle yeniden açılır (geçiş "geri alındı" işaretliyse 1.0 onu
+          # açılışta yeniden yapar; veriler tutarlı kalır)
+          if ($wasRunning) { Pop-Location; Clear-UpdateLock; [void](Start-Server 45) }
+          Stop-WithError 'Önceki sürüme dönülemedi: klasörde elle yapılmış değişiklikler olabilir (git status ile bakın). Atölye bu sürümle çalışmaya devam ediyor.'
+        }
         cmd /d /c 'npm install --no-audit --no-fund --loglevel=error'
       } finally { Pop-Location }
     } else {
