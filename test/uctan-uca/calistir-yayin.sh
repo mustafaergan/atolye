@@ -8,6 +8,7 @@ S="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$S/../.." && pwd)"
 KOPRU="${1:?0.52.1 dalı ya da commit verilmeli}"
 DAL10="$(cd "$SRC" && node -p "require('./package.json').guncelleme.dal")"
+HEDEF="$(cd "$SRC" && node -p "require('./package.json').version")"
 E="${ATOLYE_E2E_DIR:-$(node -p "require('os').tmpdir().split(String.fromCharCode(92)).join('/')")/atolye-uctan-uca}"; mkdir -p "$E"
 API=http://127.0.0.1:3291
 for v in $(env | grep -oE '^(ANTHROPIC|CLAUDE)[A-Z0-9_]*'); do unset "$v"; done
@@ -78,10 +79,10 @@ ps durdur; ps baslat -TarayiciAcma
 bekle 'çöken sürüm denendi, 0.52.1 kendiliğinden geri döndü ve çalışıyor' 300 '[ "$(echo "$J" | alan current)" = 0.52.1 ] && echo "$J" | grep -q "\"durum\":\"basarisiz\""' || sonuc=1
 [ "$(git -C "$E/kurulum" rev-parse HEAD)" = "$(git -C "$SRC" rev-parse "$KOPRU")" ] && echo '  ✓ kurulum kodu 0.52.1' || { echo "  ✗ kurulum kodu: $(git -C "$E/kurulum" log --oneline -1)"; sonuc=1; }
 
-echo "4) $DAL10 = gerçek 1.0.0: 0.52.1 kendiliğinden geçer, geçiş yapılır"
+echo "4) $DAL10 = gerçek $HEDEF: 0.52.1 kendiliğinden geçer, geçiş yapılır"
 yayinla "$DAL10" HEAD
 ps durdur; ps baslat -TarayiciAcma
-bekle '1.0.0 açıldı' 300 '[ "$(echo "$J" | alan current)" = 1.0.0 ]' || sonuc=1
+bekle "$HEDEF açıldı" 300 '[ "$(echo "$J" | alan current)" = "$HEDEF" ]' || sonuc=1
 bekle 'geçiş tamamlandı, 1 sohbet aktarıldı' 120 '[ "$(echo "$G" | alan durum)" = tamam ] && echo "$G" | grep -q "\"donusturulen\":1"' || sonuc=1
 [ "$(git -C "$E/kurulum" rev-parse --abbrev-ref '@{u}')" = "origin/$DAL10" ] && echo "  ✓ kurulum $DAL10 dalını izliyor" || { echo "  ✗ izlenen dal: $(git -C "$E/kurulum" rev-parse --abbrev-ref '@{u}')"; sonuc=1; }
 grep -rlq 'E2E-GIZLI-TOKEN' "$EV/.atolye" && { echo '  ✗ token kopyalanmış'; sonuc=1; } || echo '  ✓ token kopyalanmadı'
