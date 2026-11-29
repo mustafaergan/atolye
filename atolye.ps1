@@ -1038,7 +1038,7 @@ function Get-InstalledVersion {
 }
 
 # Güncelleme dalı: kurulu sürümün package.json'ındaki "guncelleme.dal" (yoksa main). Böylece güncellemeler basamaklı
-# yapılabilir: ör. 0.52 "surum-1" dalını izler, 1.0'a ancak 0.52'den geçilir (bkz. GECIS-PLANI). ATOLYE_UPDATE_BRANCH
+# yapılabilir: ör. 0.52.0 "surum-1" dalını izler (orada 0.52.1 köprü sürümü durur), 0.52.1 "surum-1.0"ı; 1.0 böylece hep düzeltilmiş güncelleyiciyle kurulur (bkz. GECIS-PLANI). ATOLYE_UPDATE_BRANCH
 # ile değiştirilebilir. O dal depoda yoksa main kullanılır.
 function Get-UpdateBranch {
   if ($env:ATOLYE_UPDATE_BRANCH) { return $env:ATOLYE_UPDATE_BRANCH }

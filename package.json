@@ -2,7 +2,7 @@
   "name": "atolye",
   "version": "1.0.0",
   "guncelleme": {
-    "dal": "surum-1",
+    "dal": "surum-1.0",
     "otomatik": true
   },
   "description": "Kendi ajan motoruyla çalışan, kurumsal gateway uyumlu yerel kodlama arayüzü",
