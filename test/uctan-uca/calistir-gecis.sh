@@ -31,7 +31,7 @@ bash "$S/hazirla.sh" > /dev/null 2>&1 || { echo 'hazırlık başarısız'; exit 
 # hazirla.sh paketleri bu daldan kopyalar; 1.0'da Claude SDK yok, 0.51 kendi kilit dosyasındaki paketlerle kurulur
 (cd "$E/kurulum" && cmd //c "npm ci --no-audit --no-fund --loglevel=error" > "$E/npm-ci.txt" 2>&1) || { echo "0.51 paketleri kurulamadı: $(tail -3 "$E/npm-ci.txt")"; exit 1; }
 # surum-1 = bu dalın son commit'i (gerçek 1.0.0)
-git -C "$SRC" push -q -f "$E/depo.git" "HEAD:refs/heads/$(node -p "require('$SRC/package.json').guncelleme.dal")"
+git -C "$SRC" push -q -f "$E/depo.git" "HEAD:refs/heads/$(cd "$SRC" && node -p "require('./package.json').guncelleme.dal")"
 git -C "$SRC" show HEAD:package.json > "$E/uzak/package.json"
 [ "$(jsonf 'p=>p.version' < "$E/uzak/package.json")" = 1.0.0 ] || { echo 'bu dal 1.0.0 değil'; exit 1; }
 

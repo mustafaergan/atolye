@@ -7,7 +7,7 @@
 S="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$S/../.." && pwd)"
 KOPRU="${1:?0.52.1 dalı ya da commit verilmeli}"
-DAL10="$(node -p "require('$SRC/package.json').guncelleme.dal")"
+DAL10="$(cd "$SRC" && node -p "require('./package.json').guncelleme.dal")"
 E="${ATOLYE_E2E_DIR:-$(node -p "require('os').tmpdir().split(String.fromCharCode(92)).join('/')")/atolye-uctan-uca}"; mkdir -p "$E"
 API=http://127.0.0.1:3291
 for v in $(env | grep -oE '^(ANTHROPIC|CLAUDE)[A-Z0-9_]*'); do unset "$v"; done
