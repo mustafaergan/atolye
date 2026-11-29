@@ -200,7 +200,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
 
   app.get('/api/spend', wrap(async (req, res) => {
-    res.json({ enabled: false }); // Store sürümü: Claude gateway'i yok
+    // Şirket gateway'inin harcama özeti (bkz. spend.js): kullanıcının kendi Claude ayarlarındaki adres ve token'la okunur;
+    // gateway desteklemiyorsa ya da ayar yoksa gösterge gizli kalır. Arayüz yalnızca gateway'e bağlı Claude kaydında gösterir.
+    res.json(await getSpend({ force: req.query.refresh === '1', lang: normalizeLang(req.query.lang) }));
   }));
 
   // "İlk repom": depo indirme yardımcısı (bkz. repo.js)

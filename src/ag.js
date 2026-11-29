@@ -83,11 +83,14 @@ function openTunnel(p, host, port, signal) {
     if (auth) headers['Proxy-Authorization'] = auth;
     const req = http.request({ host: p.hostname, port: Number(p.port) || 80, method: 'CONNECT', path: `${host}:${port}`, headers, signal });
     req.once('connect', (res, socket) => {
+      // Tünel soketinin hatası (ağ koptu, proxy kapattı) dinleyicisiz kalırsa bütün sunucu düşer; hata isteğe yansır
+      socket.on('error', () => {});
+      socket.setKeepAlive?.(true, 30_000); // sessizce ölen bağlantı (proxy kesti) daha erken fark edilsin
       if (res.statusCode === 200) return resolve(socket);
       socket.destroy();
       reject(Object.assign(new Error(`Proxy bağlantıyı kabul etmedi (HTTP ${res.statusCode})`), { code: 'PROXY', status: res.statusCode }));
     });
-    req.once('error', reject);
+    req.on('error', reject);
     req.end();
   });
 }
@@ -110,11 +113,18 @@ export async function proxyFetch(url, opts = {}, proxy) {
   const socket = await openTunnel(p, u.hostname, port, signal);
   const req = (secure ? https : http).request({
     host: u.hostname, port, method, path: `${u.pathname}${u.search}`, headers, signal, agent: false,
-    createConnection: () => (secure ? tls.connect({ socket, servername: net.isIP(u.hostname) ? undefined : u.hostname }) : socket),
+    createConnection: () => {
+      if (!secure) return socket;
+      const t = tls.connect({ socket, servername: net.isIP(u.hostname) ? undefined : u.hostname });
+      t.on('error', () => {}); // hata isteğe (req 'error') ve yanıt akışına yansır; burada süreci düşürmesin
+      return t;
+    },
   });
   return new Promise((resolve, reject) => {
-    req.once('error', reject);
+    // "on": yanıt geldikten sonra akış sırasında gelen ikinci bir hata (bağlantı koptu) dinleyicisiz kalıp sunucuyu düşürmesin
+    req.on('error', reject);
     req.once('response', (res) => {
+      res.on('error', () => {}); // akışı okuyan taraf hatayı Readable.toWeb üzerinden alır
       const h = new Headers();
       for (const [k, v] of Object.entries(res.headers)) {
         if (Array.isArray(v)) for (const x of v) h.append(k, x); else if (v != null) h.set(k, String(v));

@@ -14,6 +14,21 @@ useSystemCA();
 
 installLogCapture(); // arayüzdeki "Kayıtlar" sayfası için
 
+// Beklenmedik hata: nedeni her zaman kayda (atolye.log ve Kayıtlar) yazılır. Ağ kaynaklı hatalar (bağlantı koptu, proxy
+// kapattı) ve yakalanmamış söz redleri sunucuyu kapatmaz: süren sohbetler kesilmesin. Başka türden bir hatada süreç
+// kapanır (durumu bozulmuş olabilir); masaüstü penceresinin bekçisi onu yeniden başlatır.
+const NET_ERROR = /^(ECONNRESET|EPIPE|ETIMEDOUT|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ENETDOWN|UND_ERR_|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL_|ERR_TLS_|ABORT_ERR)/;
+process.on('unhandledRejection', (err) => {
+  console.error(`[hata] yakalanmamış söz reddi (sunucu çalışmaya devam ediyor): ${err?.stack || err}`);
+});
+process.on('uncaughtException', (err) => {
+  const net = NET_ERROR.test(String(err?.code || '')) || err?.name === 'AbortError';
+  console.error(`[hata] yakalanmamış hata${net ? ' (ağ; sunucu çalışmaya devam ediyor)' : ' (sunucu kapanıyor)'}: ${err?.stack || err}`);
+  if (net) return;
+  process.exitCode = 1;
+  setTimeout(() => process.exit(1), 300); // kayıt satırı dosyaya yazılabilsin
+});
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Önce uygulama klasöründeki .env, sonra çalıştırılan klasördeki .env (varsa) okunur.
 dotenv.config({ path: path.join(ROOT, '.env'), quiet: true });

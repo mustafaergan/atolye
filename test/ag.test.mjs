@@ -59,3 +59,39 @@ test('istek proxy\'den geçer (CONNECT), NO_PROXY\'de doğrudan gider', async ()
 test('sistem sertifikaları: destekleyen Node\'da etkinleşir, desteklemeyende sessizce geçilir', () => {
   assert.equal(typeof useSystemCA(), 'boolean');
 });
+
+test('proxy tüneli akış ortasında koparsa süreç düşmez; istek iptal edilince gövde hata verir', async () => {
+  const { proxyFetch } = await import('../src/ag.js');
+  // Hedef: başlıkları ve ilk parçayı gönderip bekler (uzun model yanıtı gibi)
+  const target = http.createServer((_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.write('ilk'); });
+  await new Promise((r) => target.listen(0, '127.0.0.1', r));
+  // Proxy: CONNECT'i kabul eder, kısa süre sonra bağlantıyı sert keser (şirket proxy'si kesmiş gibi)
+  const proxy = net.createServer((client) => {
+    client.on('error', () => {});
+    client.once('data', (head) => {
+      const [h, p] = /^CONNECT (\S+)/.exec(String(head))[1].split(':');
+      const up = net.connect(Number(p), h, () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        client.pipe(up); up.pipe(client);
+        setTimeout(() => { client.resetAndDestroy(); up.destroy(); }, 200);
+      });
+      up.on('error', () => {});
+    });
+  });
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  let crashed = null;
+  const onCrash = (e) => { crashed = e; };
+  process.on('uncaughtException', onCrash);
+  const ac = new AbortController(); // motorun bekleme bekçisi yerine
+  try {
+    const res = await proxyFetch(`http://127.0.0.1:${target.address().port}/akis`, { signal: ac.signal }, `http://127.0.0.1:${proxy.address().port}`);
+    assert.equal(res.status, 200);
+    setTimeout(() => ac.abort(), 600);
+    await assert.rejects(res.text());
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(crashed, null, `süreç düşerdi: ${crashed?.message}`);
+  } finally {
+    process.off('uncaughtException', onCrash);
+    target.closeAllConnections(); target.close(); proxy.close();
+  }
+});

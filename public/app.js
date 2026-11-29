@@ -630,8 +630,10 @@ function applyEngineUi() {
   // Model listesi seçili motorun kendi listesidir; Copilot model bildirmiyorsa seçici gizlenir (/model komutu kullanılır)
   // Yerel LLM'de model Ayarlar'da seçilir
   dom.modelSelect.parentElement.hidden = (copilot || engine === 'acp' || engine === 'yerel') && dom.modelSelect.options.length < 2; // yerel kayıt birden çok model taşıyorsa (Claude gateway'i) seçici görünür
-  // Harcama göstergesi Claude gateway'inin bütçesidir; Copilot oturumunda gösterilmez (Copilot'un kotası değildir)
-  $('#spendWrap').classList.toggle('other-engine', copilot || engine === 'yerel' || engine === 'acp');
+  // Harcama göstergesi Claude gateway'inin bütçesidir: yalnızca Claude ayarlarına bağlı kayıtla (1.0 geçişinin
+  // oluşturduğu "Claude (gateway)") açılan oturumda görünür; Copilot, başka yerel model ve eklenen motorda gösterilmez
+  const gatewayClaude = engine === 'yerel' && localModels().find((m) => m.id === (state.sessionLocal || state.localId))?.kaynak === 'claude-ayarlari';
+  $('#spendWrap').classList.toggle('other-engine', !gatewayClaude && (copilot || engine === 'yerel' || engine === 'acp'));
   if (copilot && !state.copilotQuota) loadCopilotQuota(); else renderCopilotCredit();
   updateFetchButton();
   // Copilot'ta plan modu /plan komutuyla kullanılır
@@ -5737,6 +5739,7 @@ async function refreshJourney() {
     // Sunucu yeni sürümle döndü: sayfa yeni sürümün dosyalarıyla açılsın
     if (journeyUi.current && j.current !== journeyUi.current) { location.reload(); return; }
     journeyUi.current = j.current;
+    journeyUi.updating = j.bekleyen?.durum === 'suruyor'; // bağlantı koparsa uyarı buna göre yazılır
     journeyUi.lostSince = 0;
   } else if (journeyUi.current && !journeyUi.lostSince) {
     journeyUi.lostSince = Date.now();
@@ -5756,9 +5759,13 @@ function renderJourney(j) {
     // Sunucu yeniden başlarken kısa süre cevap gelmez; 3 dakikayı geçerse kullanıcının yapması gereken tek şey söylenir
     if (Date.now() - journeyUi.lostSince > 3 * 60_000) {
       kind = 'warn';
-      parts.push(el('span', { text: T('Atölye yeniden başlamadı. Masaüstündeki (Mac\'te Uygulamalar klasöründeki) Atölye kısayoluyla açın; güncelleme kaldığı yerden sürer.') }));
+      parts.push(el('span', { text: journeyUi.updating
+        ? T('Atölye yeniden başlamadı. Masaüstündeki (Mac\'te Uygulamalar klasöründeki) Atölye kısayoluyla açın; güncelleme kaldığı yerden sürer.')
+        : T('Atölye sunucusu kapandı ve yeniden başlamadı. Masaüstündeki Atölye kısayoluyla açın; nedeni kurulum klasöründeki atolye.log dosyasında (Atölye açılınca Kayıtlar\'da) yazar.') }));
     } else {
-      parts.push(el('span', { class: 'spinner' }), el('span', { text: T('Atölye yeniden başlıyor… Bu sayfayı kapatmayın; birazdan kendiliğinden yenilenecek.') }));
+      parts.push(el('span', { class: 'spinner' }), el('span', { text: journeyUi.updating
+        ? T('Atölye yeniden başlıyor… Bu sayfayı kapatmayın; birazdan kendiliğinden yenilenecek.')
+        : T('Atölye sunucusuna ulaşılamıyor; yeniden başlatılıyor…') }));
     }
   } else if (b?.durum === 'suruyor') {
     parts.push(el('span', { class: 'spinner' }), el('span', { text: T('Atölye güncelleniyor ({from} → {to}). Kapatmayın; birkaç dakika sürebilir, sayfa kendiliğinden yenilenecek.', { from: j.current, to: b.hedef }) }));

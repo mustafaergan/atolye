@@ -1273,6 +1273,8 @@ export const EN = {
   "Motor kaldırıldı. Oturumlarının kayıtları listede kalır.": "Engine removed. Its sessions stay in the list.",
   "Henüz motor eklemediniz.": "You have not added any engines yet.",
   "+ Motor ekle": "+ Add engine",
+  "Atölye sunucusu kapandı ve yeniden başlamadı. Masaüstündeki Atölye kısayoluyla açın; nedeni kurulum klasöründeki atolye.log dosyasında (Atölye açılınca Kayıtlar'da) yazar.": "The Atölye server stopped and did not restart. Open it with the Atölye shortcut on the desktop; the reason is in atolye.log in the install folder (and under Logs once Atölye is open).",
+  "Atölye sunucusuna ulaşılamıyor; yeniden başlatılıyor…": "Cannot reach the Atölye server; restarting…",
   "Simge ve renk": "Icon and color",
   "Motor seçicisinde ve oturum listesinde böyle görünür.": "This is how it appears in the engine picker and the session list.",
   "Simge": "Icon",
