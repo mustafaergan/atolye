@@ -102,6 +102,27 @@ export function undoMigration({ env = process.env, now = () => Date.now() } = {}
   return { geriKonan: n };
 }
 
+/** Diskte yer yok hatası (geçiş durur, hiçbir şey bozulmaz; yer açılınca kaldığı yerden sürer) */
+export class DiskError extends Error {
+  constructor(gerekenMB, bosMB) {
+    super(bosMB == null ? 'Diskte yer kalmadı' : `Diskte yer yok: geçiş için yaklaşık ${gerekenMB} MB gerekiyor, ${bosMB} MB boş`);
+    this.code = 'DISK';
+    this.gerekenMB = gerekenMB;
+    this.bosMB = bosMB;
+  }
+}
+const isDiskFull = (err) => err?.code === 'ENOSPC' || err?.code === 'DISK';
+
+/** Geçiş için gereken yer: aktarılacak sohbetler yaklaşık kendi boyutları kadar + yedek ve pay. bosMB: bilinemezse null */
+export function diskNeed({ files = [], dir, statfs = fs.statfsSync } = {}) {
+  let bytes = 0;
+  for (const f of files) { try { bytes += fs.statSync(f).size; } catch { /* okunamayan dosya sonra sayılır */ } }
+  const gerekenMB = Math.ceil((bytes * 1.2) / 1048576) + 20;
+  let bosMB = null;
+  try { const st = statfs(dir); bosMB = Math.floor((Number(st.bavail) * Number(st.bsize)) / 1048576); } catch { /* eski Node ya da desteklenmeyen sürücü */ }
+  return { gerekenMB, bosMB, yeterli: bosMB == null || bosMB >= gerekenMB };
+}
+
 /** Atölye'nin bildiği klasörlerdeki Claude oturum dosyaları: [{ dir, file, id }] */
 export function knownClaudeSessions(dirs, env = process.env) {
   const out = [];
@@ -147,7 +168,7 @@ export function pickModels({ envModel = '', usage = {}, discovered = [] } = {}) 
 /**
  * Geçiş yöneticisi. store: sunucunun StateStore'u (durum.json'a o yazar); dirs(): Atölye'nin bildiği klasörler.
  */
-export function createMigration({ store, dirs, version, env = process.env, home = os.homedir(), now = () => Date.now(), log = console, discover = async (a) => localModels({ url: a.url, key: a.key, kind: 'anthropic' }) } = {}) {
+export function createMigration({ store, dirs, version, env = process.env, home = os.homedir(), now = () => Date.now(), log = console, discover = async (a) => localModels({ url: a.url, key: a.key, kind: 'anthropic' }), statfs = fs.statfsSync } = {}) {
   const file = path.join(dataDir(env), 'gecis.json');
   const reportFile = path.join(dataDir(env), 'gecis-raporu.json');
   let s = readJson(file) || {};
@@ -283,6 +304,7 @@ export function createMigration({ store, dirs, version, env = process.env, home 
         else if (!store.isLocalSession(item.id)) store.recordLocalSession(item.id, null);
         o.donusturulen++;
       } catch (err) {
+        if (isDiskFull(err)) { fs.rmSync(tmp, { recursive: true, force: true }); save(); throw new DiskError(null, null); }
         o.basarisiz++;
         if (o.hatalar.length < 20) o.hatalar.push({ oturum: item.id, hata: String(err.message).slice(0, 200) });
       }
@@ -323,9 +345,17 @@ export function createMigration({ store, dirs, version, env = process.env, home 
     s.surum = version;
     s.baslangic ||= new Date(now()).toISOString();
     s.durum = 'suruyor';
+    delete s.hata; delete s.hataTur; delete s.disk;
     save();
     log.log('[geçiş] başladı');
     try {
+      if (!done('oturumlar')) {
+        const target = storeDir(env);
+        const todo = knownClaudeSessions(dirs(), env).filter((i) => !fs.existsSync(path.join(target, `${i.id}.jsonl`))).map((i) => i.file);
+        fs.mkdirSync(dataDir(env), { recursive: true });
+        const d = diskNeed({ files: todo, dir: dataDir(env), statfs });
+        if (!d.yeterli) throw new DiskError(d.gerekenMB, d.bosMB);
+      }
       if (!done('yedek')) {
         s.yedek = makeBackup({ fromVersion: s.kaynakSurum || 'onceki', env, home, now: now() });
         step('yedek', 'tamam', `${s.yedek.dosyalar} dosya, doğrulandı`);
@@ -333,7 +363,7 @@ export function createMigration({ store, dirs, version, env = process.env, home 
       if (!done('claude-erisimi')) await adimClaude();
       for (const [ad, fn] of [['baglantilar', adimBaglantilar], ['skiller', adimSkiller], ['yonergeler', adimYonergeler], ['izinler', adimIzinler], ['isler', adimIsler]]) {
         if (done(ad)) continue;
-        try { fn(); } catch (err) { step(ad, 'hata', err.message); }
+        try { fn(); } catch (err) { if (isDiskFull(err)) throw err; step(ad, 'hata', err.message); }
       }
       if (!done('oturumlar')) await adimOturumlar(onProgress);
       adimDogrulama();
@@ -347,6 +377,8 @@ export function createMigration({ store, dirs, version, env = process.env, home 
       // Yedek alınamadıysa (disk, izin) hiçbir şey değiştirilmez; bir sonraki açılışta yeniden denenir
       s.durum = 'hata';
       s.hata = String(err.message).slice(0, 300);
+      s.hataTur = isDiskFull(err) ? 'disk' : 'diger';
+      s.disk = err.code === 'DISK' ? { gerekenMB: err.gerekenMB, bosMB: err.bosMB } : null;
       save();
       log.warn?.(`[geçiş] durdu: ${err.message}`);
     }
@@ -383,13 +415,15 @@ export function createMigration({ store, dirs, version, env = process.env, home 
     run,
     onStart,
     deleteBackup,
+    /** Durmuş geçişi şimdi yeniden dener (kullanıcı yer açtı ya da sunucunun düzenli denemesi) */
+    retry() { if (s.durum !== 'hata') return null; running ||= run().finally(() => { running = null; }); return running; },
     restore() { if (!s.yedek?.klasor || s.yedekSilindi) throw new Error('Yedek yok'); return restoreBackup(s.yedek.klasor); },
     markCelebrated() { s.kutlamaGoruldu = true; save(); },
     report: () => readJson(reportFile),
     view() {
       return {
         durum: s.durum || 'yok', oturumlar: s.oturumlar || null, claudeErisimi: s.claudeErisimi || null, claudeSunucu: s.claudeSunucu || null,
-        baglantilar: s.baglantilar || [], isler: s.isler || null, dogrulama: s.dogrulama || null, hata: s.hata || null,
+        baglantilar: s.baglantilar || [], isler: s.isler || null, dogrulama: s.dogrulama || null, hata: s.hata || null, hataTur: s.hata ? s.hataTur || 'diger' : null, disk: s.disk || null,
         kutlama: s.durum === 'tamam' && !s.kutlamaGoruldu,
         yedek: s.yedek ? { var: !s.yedekSilindi, silinecek: s.bitis ? new Date(Date.parse(s.bitis) + YEDEK_GUN * GUN_MS).toISOString() : null, acilis: s.acilisSayisi || 0 } : null,
       };

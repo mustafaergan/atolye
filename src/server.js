@@ -136,6 +136,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   });
   if (surum1 && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS !== '0') {
     setTimeout(() => { migration.onStart({ fromVersion: journey.view().sonBasari?.from || null }); }, 3000).unref?.();
+    // Durmuş geçiş (ör. diskte yer yoktu) 15 dakikada bir kendiliğinden yeniden denenir; arayüzde "Yeniden dene" de var
+    setInterval(() => { migration.retry(); }, 15 * 60_000).unref?.();
   }
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const isAllowedOrigin = (origin) =>
@@ -536,6 +538,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // 1.0 geçişinin durumu (ilerleme, kutlama ekranı, yedek) ve işlemleri
   app.get('/api/gecis', wrap(async (_req, res) => res.json({ surum: journey.state.sonSurum, ...migration.view() })));
   app.get('/api/gecis/rapor', wrap(async (_req, res) => res.json({ rapor: migration.report() })));
+  app.post('/api/gecis/yeniden-dene', wrap(async (_req, res) => { migration.retry(); res.json({ ok: true, ...migration.view() }); }));
   app.post('/api/gecis/kutlama', wrap(async (_req, res) => { migration.markCelebrated(); res.json({ ok: true }); }));
   app.post('/api/gecis/yedek-sil', wrap(async (_req, res) => res.json({ ok: migration.deleteBackup('elle'), ...migration.view() })));
   app.post('/api/gecis/on-rapor', wrap(async (_req, res) => {

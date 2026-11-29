@@ -73,7 +73,7 @@ async function setup(user) {
   const store = new StateStore(user.env.ATOLYE_STATE_FILE);
   const quiet = { log() {}, warn() {} };
   const t = { now: Date.parse('2026-12-01T09:00:00Z') };
-  const make = () => createMigration({ store, dirs: () => [user.proj], version: '1.0.0', env: user.env, home: user.HOME, now: () => t.now, log: quiet, discover: async () => ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-x'] });
+  const make = (extra = {}) => createMigration({ ...extra, store, dirs: () => [user.proj], version: '1.0.0', env: user.env, home: user.HOME, now: () => t.now, log: quiet, discover: async () => ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-x'] });
   return { store, make, t };
 }
 
@@ -221,4 +221,27 @@ test('geri dönüş: geçişin değiştirdiği dosyalar geri konur; yeniden 1.0\
   assert.equal(again.store.localModelOf(u.id1), m2.state.gatewayId, 'sohbet yeniden Claude kaydına bağlandı');
   assert.equal(again.store.jobs().find((j) => j.id === 'is1').engine, 'yerel');
   assert.ok(fs.existsSync(m2.state.yedek.klasor) && m2.state.yedek.klasor !== firstBackup, 'yeni yedek alındı');
+});
+
+test('diskte yer yoksa: geçiş başlamaz, hiçbir dosyaya dokunulmaz; yer açılınca yeniden deneme tamamlar', async () => {
+  const u = fakeUser();
+  const { make } = await setup(u);
+  const stateBefore = fs.readFileSync(u.env.ATOLYE_STATE_FILE, 'utf8');
+  let freeMB = 5;
+  const statfs = () => ({ bavail: freeMB * 1048576 / 4096, bsize: 4096 });
+  const m = make({ statfs });
+  await m.run();
+  assert.equal(m.state.durum, 'hata');
+  const v = m.view();
+  assert.equal(v.hataTur, 'disk');
+  assert.ok(v.disk.gerekenMB > 5 && v.disk.bosMB === 5);
+  assert.equal(fs.readFileSync(u.env.ATOLYE_STATE_FILE, 'utf8'), stateBefore, 'durum dosyası değişmedi');
+  assert.ok(!fs.existsSync(path.join(u.atolye, 'yedek')), 'yedek alınmadı');
+  assert.ok(!fs.existsSync(u.env.ATOLYE_LOCAL_FILE), 'Claude kaydı oluşmadı');
+  assert.ok(!fs.existsSync(path.join(u.env.ATOLYE_MOTOR_DIR, `${u.id1}.jsonl`)), 'sohbet yazılmadı');
+  freeMB = 10_000;
+  await m.retry();
+  assert.equal(m.state.durum, 'tamam');
+  assert.equal(m.state.oturumlar.donusturulen, 1);
+  assert.equal(m.view().hata, null);
 });

@@ -2493,7 +2493,7 @@ function isV1(v) { return Boolean(v) && String(v).localeCompare('1.0.0', undefin
 function settingsGecisSonuc(g) {
   const head = el('div', { class: 'command-head', text: T('Atölye 1.0 geçişi') });
   if (g.durum === 'suruyor') return [head, sNote(gecisIlerlemeMetni(g))];
-  if (g.durum === 'hata') return [head, sNote(T('Geçiş tamamlanamadı: {e}. Hiçbir şey silinmedi; Atölye bir sonraki açılışta yeniden deneyecek.', { e: g.hata || '?' }), 'err')];
+  if (g.durum === 'hata') return [head, sNote(gecisHataMetni(g), 'err')];
   if (g.durum !== 'tamam') return [head, sNote(T('Geçiş birazdan kendiliğinden başlayacak.'))];
   const y = g.yedek;
   const backupText = !y ? '' : y.var
@@ -5740,7 +5740,8 @@ function renderJourney(j) {
     parts.push(el('span', { class: 'spinner' }), el('span', { text: gecisIlerlemeMetni(journeyUi.gecis) }));
   } else if (journeyUi.gecis?.durum === 'hata') {
     kind = 'warn';
-    parts.push(el('span', { text: T('Atölye 1.0\'a geçiş tamamlanamadı: {e}. Hiçbir şey silinmedi; Atölye bir sonraki açılışta yeniden deneyecek.', { e: journeyUi.gecis.hata || '?' }) }));
+    parts.push(el('span', { text: gecisHataMetni(journeyUi.gecis) }),
+      el('button', { type: 'button', class: 'btn', text: journeyUi.gecis.hataTur === 'disk' ? T('Yer açtım, yeniden dene') : T('Şimdi yeniden dene'), onclick: async () => { await fetch('/api/gecis/yeniden-dene', { method: 'POST' }).catch(() => {}); refreshJourney(); } }));
   } else if (j?.sonBasari && !journeyUi.gecis?.kutlama) {
     kind = 'ok';
     const back = j.sonBasari.to && j.sonBasari.from && j.sonBasari.to.localeCompare(j.sonBasari.from, undefined, { numeric: true }) < 0;
@@ -5750,6 +5751,16 @@ function renderJourney(j) {
   journeyBar.hidden = !parts.length;
   journeyBar.dataset.kind = kind;
   journeyBar.replaceChildren(...parts);
+}
+
+// Geçiş durduysa: ne olduğu ve kullanıcının yapabileceği tek şey. Hiçbir durumda veri silinmez ya da bozulmaz.
+function gecisHataMetni(g) {
+  if (g.hataTur === 'disk') {
+    return g.disk?.gerekenMB
+      ? T('Atölye 1.0\'a geçiş için diskte yer yok: yaklaşık {need} MB gerekiyor, {free} MB boş. Hiçbir şey silinmedi ya da değiştirilmedi. Biraz yer açın; geçiş 15 dakika içinde kendiliğinden sürer.', { need: g.disk.gerekenMB, free: g.disk.bosMB })
+      : T('Atölye 1.0\'a geçiş sırasında disk doldu. O ana kadar aktarılanlar yerinde, hiçbir şey silinmedi. Biraz yer açın; geçiş kaldığı yerden 15 dakika içinde kendiliğinden sürer.');
+  }
+  return T('Atölye 1.0\'a geçiş tamamlanamadı: {e}. Hiçbir şey silinmedi; Atölye 15 dakika içinde ve bir sonraki açılışta yeniden deneyecek.', { e: g.hata || '?' });
 }
 
 function gecisIlerlemeMetni(g) {
