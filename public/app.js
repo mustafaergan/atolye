@@ -484,6 +484,11 @@ async function loadEngines(refresh = false) {
   // Yerel modeller Ayarlar'da tanımlıysa her biri seçicide ayrı bir satır olarak çıkar
   const locals = localModels();
   if (!locals.some((m) => m.id === state.localId)) state.localId = locals[0]?.id || null;
+  // 0.5x Atölye Claude ile açılırdı: 1.0 geçişinin oluşturduğu bağlı Claude kaydı varsa sayfa açılışında yeni oturumlar
+  // onunla açılır (aktarılan Claude sohbetleri de böylece listede görünür). Kullanıcının bu sayfadaki seçimi ezilmez.
+  const claudeLink = locals.find((m) => m.kaynak === 'claude-ayarlari' && m.bagli);
+  if (claudeLink && !state.engineDefaulted && state.engine === 'copilot') { state.engine = 'yerel'; state.localId = claudeLink.id; }
+  state.engineDefaulted = true;
   if (!locals.length && state.engine === 'yerel') state.engine = 'claude';
   if (!acpMotors().some((m) => m.id === state.motorId)) state.motorId = acpMotors()[0]?.id || null;
   if (!acpMotors().length && state.engine === 'acp') state.engine = 'claude';
@@ -5674,6 +5679,21 @@ async function refreshJourney() {
   const j = await fetch('/api/guncelleme').then((r) => (r.ok ? r.json() : null)).catch(() => null);
   // 1.0'da sohbetlerin aktarımı arka planda sürer; şerit ilerlemeyi gösterir, bitince karşılama ekranı bir kez açılır
   journeyUi.gecis = j && isV1(j.current) ? await fetch('/api/gecis').then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+  // Geçiş bu sayfa açılırken ya da açıkken bitti: Claude kaydı ve aktarılan sohbetler sayfaya yansısın (yeni oturumlar
+  // Claude ile açılır). Bir kez yapılır; geçiş sayfa yüklenmeden çok önce bittiyse de zararsızdır.
+  if (journeyUi.gecis?.kutlama && !journeyUi.refreshedAfterMigration) {
+    journeyUi.refreshedAfterMigration = true;
+    state.engineDefaulted = false;
+    await loadEngines(true);
+    const link = localModels().find((m) => m.kaynak === 'claude-ayarlari' && m.bagli);
+    if (link) {
+      // Aktarılan sohbetler, açık oturum başka motorda olsa da listede görünsün
+      setListEngines([...shownEngines(), `yerel:${link.id}`]);
+      // Geçişten önce açılmış boş oturum Claude ile yeni bir oturumla değiştirilir (yazılmış bir sohbete dokunulmaz)
+      if (!state.sessionId && state.engine === 'yerel') newSession(state.cwd);
+    }
+    for (const dir of state.projects) loadSessions(dir);
+  }
   if (journeyUi.gecis?.kutlama && !journeyUi.celebrated) { journeyUi.celebrated = true; showCelebration(journeyUi.gecis); }
   if (j) {
     // Sunucu yeni sürümle döndü: sayfa yeni sürümün dosyalarıyla açılsın
