@@ -128,13 +128,32 @@ fi
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 
 # ---------- Node.js ----------
+# Tam paket Mac için de Node.js getirir: runtime-mac/arm64 (Apple işlemci) ve runtime-mac/x64 (Intel). Bilgisayarda
+# uygun bir Node yoksa o kullanılır; kurulum gerektirmez, olduğu yerden çalışır (nodejs.org'un Apple imzalı dosyası).
+mac_arch() { if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || [ "$(uname -m)" = arm64 ]; then echo arm64; else echo x64; fi; }
+bundled_node() {
+  local d n
+  for d in "$INSTALL_DIR" "$SCRIPT_DIR"; do
+    [ -n "$d" ] || continue
+    n="$d/runtime-mac/$(mac_arch)/node"
+    [ -f "$n" ] || continue
+    [ -x "$n" ] || chmod +x "$n" 2>/dev/null
+    xattr -d com.apple.quarantine "$n" 2>/dev/null || true
+    [ -x "$n" ] && { echo "$n"; return 0; }
+  done
+  return 1
+}
 find_node() {
   local n
   n="$(command -v node 2>/dev/null)"
-  if [ -n "$n" ]; then echo "$n"; return 0; fi
+  if [ -n "$n" ] && node_ok "$n"; then echo "$n"; return 0; fi
   for n in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" "$HOME"/.nvm/versions/node/*/bin/node; do
-    [ -x "$n" ] && { echo "$n"; return 0; }
+    [ -x "$n" ] && node_ok "$n" && { echo "$n"; return 0; }
   done
+  bundled_node && return 0
+  # Uygun sürüm yoksa eski olanı döndür: require_node "çok eski" der
+  n="$(command -v node 2>/dev/null)"
+  [ -n "$n" ] && { echo "$n"; return 0; }
   return 1
 }
 node_ok() { "$1" -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>$MIN_NODE_MAJOR||(a===$MIN_NODE_MAJOR&&b>=$MIN_NODE_MINOR)?0:1)" 2>/dev/null; }
@@ -279,8 +298,8 @@ download_archive() {
   curl -fsSL --retry 2 "$ARCHIVE_URL" | tar -xz --strip-components 1 -C "$1"
 }
 
-# Pakette uygulamaya ait dosyalar (Windows'a özgü Kur.bat, runtime\node.exe vb. kopyalanmaz)
-PACKAGE_ITEMS='src public scripts chrome-eklentisi package.json package-lock.json atolye.sh atolye.ps1 README.md LICENSE .env.example node_modules'
+# Pakette uygulamaya ait dosyalar (Windows'a özgü Kur.bat, runtime\node.exe vb. kopyalanmaz; Mac'in Node'u runtime-mac kopyalanır)
+PACKAGE_ITEMS='src public scripts chrome-eklentisi package.json package-lock.json atolye.sh atolye.ps1 README.md LICENSE .env.example node_modules runtime-mac'
 install_from_package() {
   local item
   step "Paketten kuruluyor: $SCRIPT_DIR → $INSTALL_DIR"
@@ -331,6 +350,7 @@ deps_same() {
 install_packages() {
   # Tam paket node_modules ile gelir: bağımlılıkların hepsi yerindeyse npm'e (internete) gidilmez
   if deps_ready "$INSTALL_DIR"; then ok 'Paketler hazır (pakette geldi, indirme yapılmadı)'; return 0; fi
+  command -v npm >/dev/null 2>&1 || die 'Paketler eksik ve npm bulunamadı. Tam paketi kullanın ya da https://nodejs.org adresinden Node.js (npm ile) kurun.'
   step 'Paketler kuruluyor (ilk seferde birkaç dakika sürebilir)…'
   (cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error) || die 'npm install başarısız oldu. Şirket ağı npm erişimini engelliyor olabilir.'
   ok 'Paketler hazır'

@@ -60,6 +60,47 @@ if (full) {
   } else {
     console.warn('Uyarı: Node.js yalnızca Windows\'ta hazırlanan tam pakete eklenir.');
   }
+
+  // Mac için de Node.js: nodejs.org'un resmî (Apple imzalı) arşivlerinden yalnızca "node" dosyası alınır;
+  // runtime-mac/arm64 (Apple işlemci) ve runtime-mac/x64 (Intel). atolye.sh Mac'te Node yoksa bunu kullanır.
+  // Windows Node'uyla aynı sürüm; arşivler dist/node-cache'te saklanır, SHASUMS256 ile doğrulanır.
+  await addMacNode(path.join(stage, 'runtime-mac'), process.version);
+}
+
+async function addMacNode(target, version) {
+  const cache = path.join(dist, 'node-cache');
+  fs.mkdirSync(cache, { recursive: true });
+  const base = `https://nodejs.org/dist/${version}`;
+  const download = async (name) => {
+    const file = path.join(cache, `${version}-${name}`);
+    if (!fs.existsSync(file)) {
+      console.log(`İndiriliyor: ${base}/${name}`);
+      const res = await fetch(`${base}/${name}`);
+      if (!res.ok) throw new Error(`${name} indirilemedi (HTTP ${res.status})`);
+      fs.writeFileSync(`${file}.part`, Buffer.from(await res.arrayBuffer()));
+      fs.renameSync(`${file}.part`, file);
+    }
+    return file;
+  };
+  const sums = fs.readFileSync(await download('SHASUMS256.txt'), 'utf8');
+  const { createHash } = await import('node:crypto');
+  const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+  for (const arch of ['arm64', 'x64']) {
+    const name = `node-${version}-darwin-${arch}.tar.gz`;
+    const file = await download(name);
+    const want = sums.split('\n').find((l) => l.trim().endsWith(`  ${name}`))?.split(/\s+/)[0];
+    const got = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    if (!want || want !== got) { fs.rmSync(file, { force: true }); throw new Error(`${name} doğrulanamadı (SHA-256 tutmuyor); dosya silindi, yeniden deneyin.`); }
+    const tmp = path.join(dist, 'stage', `.node-${arch}`);
+    fs.mkdirSync(tmp, { recursive: true });
+    const inner = `node-${version}-darwin-${arch}`;
+    execFileSync(tar, ['-xzf', file, '-C', tmp, `${inner}/bin/node`, `${inner}/LICENSE`], { stdio: 'inherit' });
+    fs.mkdirSync(path.join(target, arch), { recursive: true });
+    fs.copyFileSync(path.join(tmp, inner, 'bin', 'node'), path.join(target, arch, 'node'));
+    if (arch === 'arm64') fs.copyFileSync(path.join(tmp, inner, 'LICENSE'), path.join(target, 'LICENSE'));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log(`Mac için Node.js ${version} eklendi (arm64 + x64).`);
 }
 
 // Kurulum script'i bu dosyadan paketten kurulduğunu anlar
@@ -160,8 +201,9 @@ fs.writeFileSync(path.join(stage, 'KURULUM.txt'), BOM + [
   '  atolye.ps1 baslat | durdur | durum | otomatik-ac | otomatik-kapat | geri-don | kaldir',
   '',
   'macOS',
-  '  1. Node.js kurulu değilse https://nodejs.org adresinden LTS sürümünü kurun (tam paketin içindeki',
-  '     Node.js yalnızca Windows içindir).',
+  full
+    ? '  1. Node.js kurmanız gerekmez: tam paket Mac için de Node.js getirir (Apple işlemci ve Intel).'
+    : '  1. Node.js kurulu değilse https://nodejs.org adresinden LTS sürümünü kurun.',
   '  2. Zip dosyasını çıkarın.',
   '  3. Terminal\'i açın, "bash " yazın (sonunda bir boşluk), çıkardığınız klasördeki Kur.command',
   '     dosyasını Terminal penceresine sürükleyip bırakın ve Enter\'a basın.',
@@ -180,7 +222,7 @@ if (process.platform === 'win32') {
   execFileSync('zip', ['-qr', zip, 'Atolye'], { cwd, stdio: 'inherit' });
 }
 fs.rmSync(path.join(dist, 'stage'), { recursive: true, force: true });
-markExecutable(zip, ['Atolye/Kur.command', 'Atolye/atolye.sh']);
+markExecutable(zip, ['Atolye/Kur.command', 'Atolye/atolye.sh', ...(full ? ['Atolye/runtime-mac/arm64/node', 'Atolye/runtime-mac/x64/node'] : [])]);
 
 /**
  * Windows'ta hazırlanan zip dosya izinlerini taşımaz (0666): Mac'te Kur.command'a çift tıklanınca "izin yok" çıkar.
