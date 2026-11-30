@@ -987,15 +987,27 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
         const cp = await detectCopilot();
         if (!cp.available) throw new Error(msg(lang, 'GitHub Copilot CLI bulunamadı. Kurmak için: npm install -g @github/copilot ({error})', { error: cp.error }));
       }
+      // Konuşmanın tamamıyla başka yerel modele geçiş: iki model de Atölye'nin motorunda çalıştığı için aynı oturum
+      // kaydı yeni modelle yeniden açılır (özet değil, bütün bağlam). Açık oturum kapatılır; işlem sürüyorsa geçilmez.
+      const switching = Boolean(m.switchLocal) && engine === 'yerel' && typeof m.sessionId === 'string' && typeof m.local === 'string' && !m.new;
+      if (switching) {
+        if (!settings.localConfig(m.local) || settings.localConfig(m.local).id !== m.local) throw new Error(msg(lang, 'Seçilen yerel model artık tanımlı değil'));
+        const old = manager.find({ sessionId: m.sessionId });
+        if (old && (old.agent.busy || old.agent.pending?.size || old.agent.tasks?.length)) throw new Error(msg(lang, 'Şu an bir işlem sürüyor; bitince yeniden deneyin.'));
+        if (old) manager.close(old);
+        store.recordLocalSession(m.sessionId, m.local);
+        console.log(`[oturum] konuşma başka yerel modele aktarıldı: ${old?.local?.name || '?'} → ${settings.localConfig(m.local).name}`);
+      }
       const next = await manager.open({
         engine,
         localId: typeof m.local === 'string' ? m.local : undefined,
         motorId: engine === 'acp' ? String(m.local) : undefined,
-        liveId: m.new ? null : m.liveId,
+        liveId: m.new || switching ? null : m.liveId,
         sessionId: m.new ? null : m.sessionId,
         cwd,
         mode: MODES.has(m.mode) ? m.mode : 'default',
-        model: m.model || undefined,
+        model: switching ? undefined : m.model || undefined, // önceki modelin adı yeni sunucuya gönderilmez
+
         effort: typeof m.effort === 'string' && m.effort ? m.effort : undefined,
         context: typeof m.context === 'string' && m.context ? m.context : undefined,
         general: samePath(cwd, GENERAL_DIR),

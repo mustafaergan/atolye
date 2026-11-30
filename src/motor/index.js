@@ -82,6 +82,19 @@ const textOf = (content) => (typeof content === 'string' ? content : (content ||
 const asBlocks = (content) => (typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []);
 const abortError = () => Object.assign(new Error('durduruldu'), { name: 'AbortError' });
 const reminder = (text) => ({ type: 'text', text: `<system-reminder>${text}</system-reminder>` });
+/**
+ * Kayıttan sürdürülen konuşmanın eski turlarındaki düşünme blokları çıkarılır: imzalı düşünme yalnızca onu üreten
+ * sağlayıcıda geçerlidir; oturum başka bir modelle sürdürülürse (ör. Claude gateway'inden yerel modele) istek reddedilir.
+ * Önceki turların düşünmesi modele zaten gerekmez (Anthropic de eski turlardakini yok sayar).
+ */
+function withoutThinking(messages) {
+  return messages.map((m) => {
+    if (m.role !== 'assistant' || !Array.isArray(m.content)) return m;
+    const content = m.content.filter((b) => b?.type !== 'thinking' && b?.type !== 'redacted_thinking');
+    if (content.length === m.content.length) return m;
+    return { ...m, content: content.length ? content : [{ type: 'text', text: '…' }] };
+  });
+}
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) { reject(abortError()); return; }
   const t = setTimeout(resolve, ms);
@@ -252,7 +265,7 @@ class Query {
     this.conn = connection(this.env);
     if (this.persist) {
       this.file = new SessionFile(this.sessionId, { cwd: this.cwd });
-      if (this.options.resume && this.file.exists()) { this.messages = this.file.conversation(); this.ids = this.file.ids; }
+      if (this.options.resume && this.file.exists()) { this.messages = withoutThinking(this.file.conversation()); this.ids = this.file.ids; }
     }
     if (!this.noTools) {
       // Bağlantı sunucuları ve bağlam penceresi aynı anda (açılış beklemesi kısalsın)

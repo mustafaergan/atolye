@@ -9,6 +9,8 @@ export const EN = {
   'Yerel model özet yazmadı (cevap gelmedi).': 'The local model did not write a summary (no answer).',
   'Klasör bulunamadı: {dir}': 'Folder not found: {dir}',
   'Aktif oturum yok': 'No active session',
+  'Seçilen yerel model artık tanımlı değil': 'The selected local model is no longer defined',
+  'Şu an bir işlem sürüyor; bitince yeniden deneyin.': 'Something is still running; try again when it finishes.',
   'Oturum kapandı, yeniden açın': 'The session was closed, please reopen it',
   'Oturum kapandı': 'Session closed',
   'Oturum kapalı': 'Session is closed',

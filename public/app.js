@@ -375,7 +375,7 @@ function wsSend(obj) {
 // Bekçi: oturum belirli sürede açılmazsa sonsuz "açılıyor…" yerine uyarı ve "Tekrar dene"
 let openWatch = null;
 const OPEN_WATCH_MS = 30_000;
-function openLive({ liveId = null, sessionId = null, isNew = false, cwd = state.cwd, engine = state.engine, local = null }) {
+function openLive({ liveId = null, sessionId = null, isNew = false, cwd = state.cwd, engine = state.engine, local = null, switchLocal = false }) {
   const args = { liveId, sessionId, isNew, cwd, engine, local };
   clearTimeout(openWatch);
   openWatch = setTimeout(() => {
@@ -390,7 +390,7 @@ function openLive({ liveId = null, sessionId = null, isNew = false, cwd = state.
     append(box);
   }, OPEN_WATCH_MS);
   // Her motorun kendi model seçimi vardır: Claude modeli Copilot'a (ya da tersi) gönderilmez
-  wsSend({ type: 'open', new: isNew, liveId, sessionId, cwd, mode: state.mode, model: isNew ? null : modelFor(engine) || null, effort: isNew ? null : store.get(effortKey(engine), '') || null, context: engine === 'copilot' ? store.get(CONTEXT_KEY, '') || null : null, role: state.role, work: state.work, lang: getLang(), engine, local: hasSub(engine) ? local || defaultSub(engine) : null });
+  wsSend({ type: 'open', new: isNew, liveId, sessionId, cwd, ...(switchLocal ? { switchLocal: true } : {}), mode: state.mode, model: isNew || switchLocal ? null : modelFor(engine) || null, effort: isNew ? null : store.get(effortKey(engine), '') || null, context: engine === 'copilot' ? store.get(CONTEXT_KEY, '') || null : null, role: state.role, work: state.work, lang: getLang(), engine, local: hasSub(engine) ? local || defaultSub(engine) : null });
 }
 
 // ---------- Yapay zekâ motoru (Claude Code / GitHub Copilot / yerel modeller) ----------
@@ -2044,6 +2044,7 @@ function resetTranscript() {
   state.prompts.clear();
   state.cost = 0;
   state.credits = null;
+  state.turnFailed = false; // başka oturuma geçildi: önceki oturumun hatası bu oturuma yazılmasın
   autoFetch.active = false;
   autoFetch.allowed = false;
   state.mcpServers = null;
@@ -4235,21 +4236,46 @@ function offerHandoff(o) {
   const name = engineNameOf(o);
   const fallback = state.turnFailed ? handoffFallback() : null;
   const writer = handoffWriter();
+  // İki yerel model de Atölye'nin motorunda çalışır: konuşmanın tamamı (özet değil) yeni modelle sürdürülebilir
+  const full = currentEngine() === 'yerel' && o.engine === 'yerel' && Boolean(state.sessionId) && o.local !== (state.sessionLocal || state.localId);
+  // Dört seçenek hep aynı sırada sorulur: tüm konuşma, özet, yeni oturum, vazgeç. Tüm konuşma yalnızca iki yerel model
+  // (Atölye'nin motoru) arasında mümkündür; değilse nedeniyle birlikte kapalı gösterilir.
   handoffStage(T('{name} ile devam', { name }), [
     el('p', { class: 'links-intro', text: T('Bu konuşmada yazışma var. {name} ile nasıl devam etmek istersiniz?', { name }) }),
     el('ol', { class: 'links-steps' },
-      el('li', { text: T('Yeni oturum: {name} ile boş bir oturum açılır; bu konuşma listede kalır.', { name }) }),
+      el('li', { text: full
+        ? T('Tüm konuşmayla devam: aynı oturum {name} ile sürer; bütün yazışma, araç sonuçları ve dosyalar yeni modele gider (özet yazılmaz). Konuşma yeni modelin bağlamına sığmazsa Atölye eski kısmı kendisi sıkıştırır.', { name })
+        : T('Tüm konuşmayla devam: yalnızca iki yerel model (Yerel LLM kayıtları) arasında yapılabilir; GitHub Copilot ve eklenen motorlar başka bir motorun konuşma kaydını okuyamaz.') }),
       el('li', { text: writer
-        ? T('Bu konuşmayla devam et: {model} yerel modeli konuşma kaydından özet yazar, siz görüp düzenlersiniz, onayladığınız özet {name} oturumuna aktarılır.', { model: writer.name, name })
-        : T('Bu konuşmayla devam et: şimdiki yapay zekâ konuşmanın özetini yazar, siz görüp düzenlersiniz, onayladığınız özet {name} oturumuna aktarılır.', { name }) })),
-    state.busy ? el('p', { class: 'links-intro', text: T('Şu an bir işlem sürüyor; özet için bitmesini bekleyin ya da yeni oturum açın.') }) : null,
-    fallback ? el('p', { class: 'links-intro', text: T('Son istek hatayla bitti: {from} şu an cevap veremiyor olabilir. "Bu konuşmayla devam et" derseniz özeti {model} yerel modeli konuşma kaydından yazar.', { from: aiName(), model: fallback.name }) }) : null,
-    // Önerilen yol yeni oturumdur; özetle aktarım daha küçük bir düğmeyle en sonda durur
+        ? T('Özetle devam: {model} yerel modeli konuşma kaydından özet yazar, siz görüp düzenlersiniz, onayladığınız özet {name} ile açılan yeni oturuma aktarılır.', { model: writer.name, name })
+        : T('Özetle devam: şimdiki yapay zekâ konuşmanın özetini yazar, siz görüp düzenlersiniz, onayladığınız özet {name} ile açılan yeni oturuma aktarılır.', { name }) }),
+      el('li', { text: T('Yeni oturum: {name} ile boş bir oturum açılır; bu konuşma listede kalır.', { name }) }),
+      el('li', { text: T('Vazgeç: hiçbir şey değişmez, bu konuşma şimdiki yapay zekâyla sürer.') })),
+    state.busy ? el('p', { class: 'links-intro', text: T('Şu an bir işlem sürüyor; tüm konuşma ya da özetle devam için bitmesini bekleyin ya da yeni oturum açın.') }) : null,
+    fallback ? el('p', { class: 'links-intro', text: T('Son istek hatayla bitti: {from} şu an cevap veremiyor olabilir. "Özetle devam" derseniz özeti {model} yerel modeli konuşma kaydından yazar.', { from: aiName(), model: fallback.name }) }) : null,
     el('div', { class: 'links-actions' },
-      el('button', { class: 'btn primary', type: 'button', text: T('Yeni oturum'), onclick: () => { handoffDlg().close(); switchEngine(o); } }),
-      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => handoffDlg().close() }),
-      el('button', { class: 'btn small end', type: 'button', text: T('Bu konuşmayla devam et'), disabled: state.busy, onclick: startHandoffSummary })),
+      el('button', { class: full ? 'btn primary' : 'btn', type: 'button', text: T('Tüm konuşmayla devam'), disabled: state.busy || !full, onclick: () => { handoffDlg().close(); continueWithLocal(o); } }),
+      el('button', { class: 'btn', type: 'button', text: T('Özetle devam'), disabled: state.busy, onclick: startHandoffSummary }),
+      el('button', { class: full ? 'btn' : 'btn primary', type: 'button', text: T('Yeni oturum'), onclick: () => { handoffDlg().close(); switchEngine(o); } }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => handoffDlg().close() })),
   ]);
+}
+
+/**
+ * Açık yerel oturum, kaydıyla birlikte başka bir yerel modelle yeniden açılır (sunucu eski canlı oturumu kapatır).
+ * Ekran yeniden doldurulur; sonraki mesajlar yeni modele gider.
+ */
+function continueWithLocal(o) {
+  const sessionId = state.sessionId;
+  state.localId = o.local; // yeni oturumlar da bu modelle açılsın
+  state.liveId = null;
+  state.sessionLocal = o.local;
+  state.sessionEngine = 'yerel';
+  state.turnFailed = false;
+  resetTranscript();
+  applyEngineUi();
+  setWorking(T('Konuşma {name} ile açılıyor…', { name: engineNameOf(o) }));
+  openLive({ sessionId, cwd: state.cwd, engine: 'yerel', local: o.local, switchLocal: true });
 }
 
 /** Şimdiki oturumdan aktarım özeti istenir; yanıt bitince düzenleme ekranı açılır */
