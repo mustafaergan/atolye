@@ -180,6 +180,33 @@ if (process.platform === 'win32') {
   execFileSync('zip', ['-qr', zip, 'Atolye'], { cwd, stdio: 'inherit' });
 }
 fs.rmSync(path.join(dist, 'stage'), { recursive: true, force: true });
+markExecutable(zip, ['Atolye/Kur.command', 'Atolye/atolye.sh']);
+
+/**
+ * Windows'ta hazırlanan zip dosya izinlerini taşımaz (0666): Mac'te Kur.command'a çift tıklanınca "izin yok" çıkar.
+ * Zip'in merkez dizinindeki kayıtlar Unix kaydı yapılıp 0755 izni yazılır; Mac'in Arşiv İzlencesi ve unzip bunu uygular.
+ */
+function markExecutable(file, names) {
+  const buf = fs.readFileSync(file);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) return console.warn('Uyarı: zip dizini bulunamadı; Mac dosya izinleri yazılamadı.');
+  let p = buf.readUInt32LE(eocd + 16);
+  const count = buf.readUInt16LE(eocd + 10);
+  let marked = 0;
+  for (let n = 0; n < count && buf.readUInt32LE(p) === 0x02014b50; n++) {
+    const nameLen = buf.readUInt16LE(p + 28);
+    const name = buf.toString('utf8', p + 46, p + 46 + nameLen);
+    if (names.includes(name)) {
+      buf.writeUInt8(3, p + 5); // "oluşturan sistem": Unix (izin bitleri okunsun)
+      buf.writeUInt32LE((0o100755 << 16) >>> 0, p + 38);
+      marked += 1;
+    }
+    p += 46 + nameLen + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
+  }
+  fs.writeFileSync(file, buf);
+  if (marked !== names.length) console.warn(`Uyarı: Mac için çalıştırılabilir işaretlenen dosya ${marked}/${names.length}.`);
+}
 
 const mb = (fs.statSync(zip).size / 1024 / 1024).toFixed(1);
 console.log(`\nHazır: ${path.relative(ROOT, zip)} (${mb} MB)`);

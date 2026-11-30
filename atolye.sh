@@ -319,7 +319,18 @@ install_files() {
   ok 'İndirildi'
 }
 
+# Klasördeki package.json'un bütün bağımlılıkları node_modules'ta var mı? (tam paketle gelmiş ya da önceden kurulmuş)
+deps_ready() {
+  ATOLYE_DIZIN="$1" "$NODE" -e "const fs=require('fs'),path=require('path');const d=process.env.ATOLYE_DIZIN;const p=JSON.parse(fs.readFileSync(path.join(d,'package.json'),'utf8'));process.exit(Object.keys(p.dependencies||{}).every((n)=>fs.existsSync(path.join(d,'node_modules',n,'package.json')))?0:1)" 2>/dev/null
+}
+# İki package.json'un bağımlılık listesi aynı mı? Aynıysa güncellemede npm'e gidilmez (şirket ağında npm erişimi olmayabilir)
+deps_same() {
+  ATOLYE_ESKI="$1" ATOLYE_YENI="$2" "$NODE" -e "const fs=require('fs');const d=(f)=>JSON.stringify(JSON.parse(fs.readFileSync(f,'utf8')).dependencies||{});process.exit(d(process.env.ATOLYE_ESKI)===d(process.env.ATOLYE_YENI)?0:1)" 2>/dev/null
+}
+
 install_packages() {
+  # Tam paket node_modules ile gelir: bağımlılıkların hepsi yerindeyse npm'e (internete) gidilmez
+  if deps_ready "$INSTALL_DIR"; then ok 'Paketler hazır (pakette geldi, indirme yapılmadı)'; return 0; fi
   step 'Paketler kuruluyor (ilk seferde birkaç dakika sürebilir)…'
   (cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error) || die 'npm install başarısız oldu. Şirket ağı npm erişimini engelliyor olabilir.'
   ok 'Paketler hazır'
@@ -583,9 +594,15 @@ update_atolye() {
     if [ "$before" = "$after" ]; then ok "Zaten güncel (${before:0:7})"; return 0; fi
     touch "$UPDATE_LOCK"
     git checkout -q -- package-lock.json 2>/dev/null; git update-index -q --refresh >/dev/null 2>&1
-    git merge --ff-only --quiet '@{u}' || { rm -f "$UPDATE_LOCK"; die 'Yeni sürüm uygulanamadı. Klasörde elle yapılmış değişiklikler olabilir (git status). Çalışan sürüme dokunulmadı.'; }
+    local oldpkg
+    oldpkg="$(mktemp)"; cp package.json "$oldpkg"
+    git merge --ff-only --quiet '@{u}' || { rm -f "$UPDATE_LOCK" "$oldpkg"; die 'Yeni sürüm uygulanamadı. Klasörde elle yapılmış değişiklikler olabilir (git status). Çalışan sürüme dokunulmadı.'; }
     step "Güncelleniyor: ${before:0:7} → ${after:0:7}"
-    if ! npm install --no-audit --no-fund --loglevel=error; then
+    # Bağımlılıklar değişmediyse ve yerindeyse npm'e gidilmez (şirket ağında takılmasın)
+    if deps_same "$oldpkg" package.json && deps_ready "$INSTALL_DIR"; then
+      rm -f "$oldpkg"
+      ok 'Kütüphaneler değişmedi, indirme yapılmadı'
+    elif ! { rm -f "$oldpkg"; npm install --no-audit --no-fund --loglevel=error; }; then
       git checkout -q -- package-lock.json 2>/dev/null; git update-index -q --refresh >/dev/null 2>&1
       git reset --keep --quiet "$before"
       npm install --no-audit --no-fund --loglevel=error >/dev/null 2>&1
@@ -695,7 +712,10 @@ update_from_archive() {
   for item in src public scripts chrome-eklentisi package.json package-lock.json atolye.sh atolye.ps1 README.md LICENSE .env.example; do
     [ -e "$tmp/yeni/$item" ] && cp -R "$tmp/yeni/$item" "$INSTALL_DIR/"
   done
-  if ! (cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error); then
+  # Bağımlılıklar değişmediyse ve yerindeyse npm'e gidilmez (şirket ağında takılmasın)
+  if deps_same "$backup/package.json" "$INSTALL_DIR/package.json" && deps_ready "$INSTALL_DIR"; then
+    ok 'Kütüphaneler değişmedi, indirme yapılmadı'
+  elif ! (cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error); then
     for item in "$backup"/* "$backup"/.env.example; do [ -e "$item" ] || continue; rm -rf "$INSTALL_DIR/$(basename "$item")"; mv "$item" "$INSTALL_DIR/"; done
     (cd "$INSTALL_DIR" && npm install --no-audit --no-fund --loglevel=error >/dev/null 2>&1)
     rm -rf "$tmp" "$backup"; rm -f "$UPDATE_LOCK"
