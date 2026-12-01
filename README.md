@@ -70,7 +70,7 @@ Git ya da GitHub erişimi olmayan kullanıcılar için tek dosyalık zip paketi 
 
 ```bash
 npm run paket            # hafif paket: dist/Atolye-<sürüm>.zip (~0,1 MB; kurulumda npm erişimi gerekir)
-npm run paket:tam        # tam paket:     dist/Atolye-<sürüm>-tam.zip (~120 MB; npm erişimi gerekmez, Windows'ta hazırlayın)
+npm run paket:tam        # tam paket:     dist/Atolye-<sürüm>-tam-windows.zip (~46 MB) ve -tam-mac.zip (~84 MB); npm erişimi gerekmez, Windows'ta hazırlayın
 ```
 
 Kullanıcı zip'i çıkarıp **`Kur.bat`**'a çift tıklar: Atölye `%LOCALAPPDATA%\Atolye` klasörüne kurulur, masaüstü
@@ -167,6 +167,8 @@ node src/cli.js --port 3211 --cwd C:\projeler\uygulamam --no-open
 `npm run paket:tam` ile hazırlanan **tam paket**, kütüphanelerle birlikte Node.js'in kendisini de (`runtime` klasöründe
 `node.exe` ve npm) içerir. Hedef bilgisayarda Node.js kurulu olması, yönetici izni ya da bir kurulum programı gerekmez:
 `Kur.bat` paketteki Node'u kullanır ve Atölye onunla çalışır. Bilgisayarda ayrıca Node.js kurulu olsa bile paketteki
+kullanılır. Tam paket iki zip olarak hazırlanır: `-tam-windows.zip` Windows Node'unu, `-tam-mac.zip` Mac Node'unu
+(`runtime-mac` klasöründe, Apple işlemci ve Intel için) taşır; Mac'te bilgisayarda uygun bir Node.js yoksa paketteki
 kullanılır. Kuruluşunuz kurulumsuz çalışan programları da kısıtlıyorsa (uygulama denetimi) BT ekibinize danışın.
 
 ### Kurulumda yapılan denetimler

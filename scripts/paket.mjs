@@ -3,8 +3,8 @@
 // dağıtıp Kur.bat ile kurmak için. Git gerekmez.
 //
 //   npm run paket            → hafif paket (kurulumda paketler npm'den indirilir)
-//   npm run paket:tam        → tam paket (node_modules dahil, npm erişimi gerekmez;
-//                              Windows'ta hazırlanmalıdır, içindeki Claude Code dosyası Windows içindir)
+//   npm run paket:tam        → tam paket, iki zip: <ad>-tam-windows.zip ve <ad>-tam-mac.zip (node_modules ve o sistemin
+//                              Node.js'i dahil, npm erişimi gerekmez; Windows'ta hazırlanmalıdır)
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -152,9 +152,12 @@ fs.writeFileSync(path.join(stage, 'Kur.command'), [
 ].join('\n'), { mode: 0o755 });
 
 const BOM = '\uFEFF';
-fs.writeFileSync(path.join(stage, 'KURULUM.txt'), BOM + [
-  `Atölye ${pkg.version}${commit ? ` (${commit})` : ''}${full ? ' — tam paket' : ''}`,
+// KURULUM.txt: hafif paket iki sistemi birlikte anlatır; tam paketin Windows ve Mac zip'leri yalnızca kendi sistemini
+const HEDEF_ADI = { windows: ' (Windows)', mac: ' (macOS)' };
+const kurulum = (hedef) => BOM + [
+  `Atölye ${pkg.version}${commit ? ` (${commit})` : ''}${full ? ' — tam paket' : ''}${HEDEF_ADI[hedef] || ''}`,
   '',
+  ...(hedef === 'mac' ? [] : [
   'Kurulum',
   full
     ? '  1. Node.js kurmanız gerekmez: bu paket kendi Node.js\'ini içinde getirir.'
@@ -200,9 +203,11 @@ fs.writeFileSync(path.join(stage, 'KURULUM.txt'), BOM + [
   'Komutlar (kurulum klasöründe)',
   '  atolye.ps1 baslat | durdur | durum | otomatik-ac | otomatik-kapat | geri-don | kaldir',
   '',
+  ]),
+  ...(hedef === 'windows' ? [] : [
   'macOS',
   full
-    ? '  1. Node.js kurmanız gerekmez: tam paket Mac için de Node.js getirir (Apple işlemci ve Intel).'
+    ? '  1. Node.js kurmanız gerekmez: bu paket Mac için Node.js\'i içinde getirir (Apple işlemci ve Intel).'
     : '  1. Node.js kurulu değilse https://nodejs.org adresinden LTS sürümünü kurun.',
   '  2. Zip dosyasını çıkarın.',
   '  3. Terminal\'i açın, "bash " yazın (sonunda bir boşluk), çıkardığınız klasördeki Kur.command',
@@ -211,18 +216,37 @@ fs.writeFileSync(path.join(stage, 'KURULUM.txt'), BOM + [
   '  Atölye ~/Library/Application Support/Atolye klasörüne kurulur, Uygulamalar klasörüne "Atölye"',
   '  eklenir. Komutlar: bash atolye.sh baslat | durdur | durum | guncelle | geri-don | kaldir',
   '',
-].join('\r\n'));
+  ]),
+].join('\r\n');
+
+// Tam paket iki zip olur: her biri yalnızca kendi sisteminin Node.js'ini taşır (Windows ~46 MB, Mac ~84 MB; tek zip 121 MB idi).
+// Kod ve kütüphaneler ikisinde de aynıdır. Hafif paket tek zip'tir (Node.js yok, iki sistemde de kurulur).
+const WIN_ONLY = ['runtime', 'Kur.bat', 'Kur-konsol.bat', 'Kaldir.bat'];
+const MAC_ONLY = ['runtime-mac', 'Kur.command'];
+const MAC_EXEC = ['Atolye/Kur.command', 'Atolye/atolye.sh', 'Atolye/runtime-mac/arm64/node', 'Atolye/runtime-mac/x64/node'];
+const targets = full
+  ? [
+    { file: path.join(dist, `${name}-windows.zip`), hedef: 'windows', exclude: MAC_ONLY },
+    { file: path.join(dist, `${name}-mac.zip`), hedef: 'mac', exclude: WIN_ONLY },
+  ]
+  : [{ file: zip, hedef: 'hepsi', exclude: [] }];
 
 // Zip: Windows'ta yerleşik bsdtar, diğerlerinde zip
-console.log('Sıkıştırılıyor…');
 const cwd = path.join(dist, 'stage');
-if (process.platform === 'win32') {
-  execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-a', '-cf', zip, 'Atolye'], { cwd, stdio: 'inherit' });
-} else {
-  execFileSync('zip', ['-qr', zip, 'Atolye'], { cwd, stdio: 'inherit' });
+for (const t of targets) {
+  fs.rmSync(t.file, { force: true });
+  fs.writeFileSync(path.join(stage, 'KURULUM.txt'), kurulum(t.hedef));
+  console.log(`Sıkıştırılıyor: ${path.basename(t.file)}…`);
+  if (process.platform === 'win32') {
+    const ex = t.exclude.flatMap((e) => ['--exclude', `Atolye/${e}`]);
+    execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-a', '-cf', t.file, ...ex, 'Atolye'], { cwd, stdio: 'inherit' });
+  } else {
+    const ex = t.exclude.flatMap((e) => ['-x', `Atolye/${e}`, `Atolye/${e}/*`]);
+    execFileSync('zip', ['-qr', t.file, 'Atolye', ...ex], { cwd, stdio: 'inherit' });
+  }
+  if (t.hedef !== 'windows') markExecutable(t.file, MAC_EXEC.filter((n) => fs.existsSync(path.join(cwd, n))));
 }
 fs.rmSync(path.join(dist, 'stage'), { recursive: true, force: true });
-markExecutable(zip, ['Atolye/Kur.command', 'Atolye/atolye.sh', ...(full ? ['Atolye/runtime-mac/arm64/node', 'Atolye/runtime-mac/x64/node'] : [])]);
 
 /**
  * Windows'ta hazırlanan zip dosya izinlerini taşımaz (0666): Mac'te Kur.command'a çift tıklanınca "izin yok" çıkar.
@@ -250,5 +274,5 @@ function markExecutable(file, names) {
   if (marked !== names.length) console.warn(`Uyarı: Mac için çalıştırılabilir işaretlenen dosya ${marked}/${names.length}.`);
 }
 
-const mb = (fs.statSync(zip).size / 1024 / 1024).toFixed(1);
-console.log(`\nHazır: ${path.relative(ROOT, zip)} (${mb} MB)`);
+console.log('');
+for (const t of targets) console.log(`Hazır: ${path.relative(ROOT, t.file)} (${(fs.statSync(t.file).size / 1024 / 1024).toFixed(1)} MB)`);
