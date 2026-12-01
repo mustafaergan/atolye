@@ -21,7 +21,7 @@ import { SessionManager } from './manager.js';
 import { StateStore } from './store.js';
 import { getSpend } from './spend.js';
 import { detectCopilot, startLogin, loginStatus, cancelLogin, startInstall, installStatus } from './copilot.js';
-import { cleanJob, createScheduler, nextRun } from './jobs.js';
+import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
 import { applyUpdate, checkUpdate, clearRolledBack, compareVersions, previousVersion } from './update.js';
@@ -256,9 +256,27 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     : err.code === 'no-prompt' ? msg(lang, 'Komutun ne yapacağını yazın')
       : err.code === 'no-description' ? msg(lang, 'Ne yapılmasını istediğinizi anlatın')
         : err.code === 'not-found' ? msg(lang, 'Bu komut bulunamadı; silinmiş olabilir')
+        : err.code === 'no-session' ? msg(lang, 'Konuşma kaydı okunamadı ya da boş.')
         : err.code === 'no-docs' ? msg(lang, 'Eklenen dosyalardan metin çıkarılamadı. Word, PowerPoint, Excel, metin ya da metin içeren bir PDF ekleyin.')
         : err.code === 'no-digest' ? msg(lang, 'Yapay zekâ belgelerden özet çıkaramadı; biraz sonra yeniden deneyin.')
           : err.code === 'too-many' ? msg(lang, 'En fazla {n} komut kaydedilebilir; önce birini silin', { n: commands.MAX_COMMANDS }) : err.message);
+  // Tek seferlik isteğin (komut derleme, belge özeti, oturumdan komut / iş) gideceği yer: oturumun kendi motoru.
+  // Atölye'nin motorunda model bağlantısı (Yerel LLM kaydı), eklenen motorda motorun kaydı gerekir.
+  const askTarget = ({ engine, local, model, cwd } = {}) => {
+    const dir = typeof cwd === 'string' && cwd && existsSync(cwd) ? cwd : GENERAL_DIR;
+    if (engine === 'copilot') return { engine: 'copilot', cwd: dir };
+    if (engine === 'acp') return { engine: 'acp', cwd: dir, acp: motorlar.motorConfig(String(local || '')) };
+    // Kimliği verilen kayıt artık yoksa başka bir modele düşülmez (konuşma, yürütüldüğü modelden başkasına gitmesin)
+    const id = typeof local === 'string' && local ? local : null;
+    const cfg = settings.localConfig(id || undefined);
+    return { engine: 'claude', cwd: dir, local: !id || cfg?.id === id ? cfg : null, model: typeof model === 'string' && model ? model : undefined };
+  };
+  // Oturumun konuşma kaydı: Atölye motorunun kendi kaydı ya da Copilot / eklenen motor konuşmasının yerel kopyası
+  const sessionRecord = async ({ sessionId, engine, cwd } = {}) => {
+    if (typeof sessionId !== 'string' || !sessionId) return [];
+    if (engine === 'copilot' || engine === 'acp') return fromCopilotEvents(transcript.read(sessionId));
+    return getSessionMessages(sessionId, { dir: typeof cwd === 'string' && cwd ? cwd : defaultCwd }).catch(() => []);
+  };
   app.get('/api/commands', wrap(async (_req, res) => res.json(commandList())));
   app.post('/api/commands', wrap(async (req, res) => {
     try {
@@ -273,21 +291,26 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   app.delete('/api/commands/builtin', wrap(async (req, res) => { commands.resetBuiltin(String(req.query.key || ''), commandsFile); res.json(commandList()); }));
   app.delete('/api/commands/:id', wrap(async (req, res) => { commands.remove(req.params.id, commandsFile); console.log('[komut] silindi'); res.json(commandList()); }));
+  // sessionId verilmişse tarif yerine o oturumun konuşması derlenir ("komut öğret" oturumda yazıldığında); note:
+  // kullanıcının yanına yazdığı ek istek. Kayıt, konuşmayı yürüten motora gider; hiçbir şey kaydedilmez (taslak döner).
   app.post('/api/commands/compile', wrap(async (req, res) => {
-    const { description, engine, cwd, model, files } = req.body || {};
+    const { description, files, sessionId, note } = req.body || {};
     try {
-      const dir = typeof cwd === 'string' && cwd && existsSync(cwd) ? cwd : GENERAL_DIR;
-      const c = await commands.compile({ engine: engine === 'copilot' ? 'copilot' : 'claude', cwd: dir, model: typeof model === 'string' && model ? model : undefined, description, files: Array.isArray(files) ? files : [], lang: req.query.lang });
+      if (sessionId) {
+        const c = await commands.fromSession({ ...askTarget(req.body), messages: await sessionRecord(req.body), note: typeof note === 'string' ? note : '', lang: req.query.lang });
+        console.log(`[komut] oturumdan çıkarıldı (${c.ai ? 'yapay zekâ' : 'yedek: kullanıcının mesajları'}): ${c.name}`);
+        return res.json({ ok: true, command: c });
+      }
+      const c = await commands.compile({ ...askTarget(req.body), description, files: Array.isArray(files) ? files : [], lang: req.query.lang });
       console.log(`[komut] derlendi (${c.ai ? 'yapay zekâ' : 'yedek: tarif olduğu gibi'}${c.unread ? `, ${c.sources.length} belge, özet ${c.notes ? 'var' : 'yok'}` : ''}): ${c.name}`);
       res.json({ ok: true, command: c });
     } catch (err) { res.json({ ok: false, error: commandError(req.query.lang, err) }); }
   }));
   // Var olan komuta örnek belge: belgelerden yeniden özet çıkarılır (kaydetmeden önce kullanıcı görür)
   app.post('/api/commands/digest', wrap(async (req, res) => {
-    const { prompt, engine, cwd, model, files } = req.body || {};
+    const { prompt, files } = req.body || {};
     try {
-      const dir = typeof cwd === 'string' && cwd && existsSync(cwd) ? cwd : GENERAL_DIR;
-      const d = await commands.digest({ engine: engine === 'copilot' ? 'copilot' : 'claude', cwd: dir, model: typeof model === 'string' && model ? model : undefined, prompt, files: Array.isArray(files) ? files : [], lang: req.query.lang });
+      const d = await commands.digest({ ...askTarget(req.body), prompt, files: Array.isArray(files) ? files : [], lang: req.query.lang });
       console.log(`[komut] ${d.sources.length} belgeden özet çıkarıldı (${d.notes.length} karakter)`);
       res.json({ ok: true, ...d });
     } catch (err) { res.json({ ok: false, error: commandError(req.query.lang, err), unread: err.unread || [] }); }
@@ -774,6 +797,24 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (notGeneral(job.cwd)) store.addProject(job.cwd);
     console.log(`[iş] ${previous ? 'güncellendi' : 'eklendi'}: "${job.name}" (${job.engine}, ${job.work}, ${job.days.join(',')} ${job.times.join(',')})`);
     res.json({ ok: true, job: jobView(job) });
+  }));
+  // Oturumdan iş taslağı ("job tanımla" oturumda yazıldığında): o oturumun konuşmasından ad, komut, gün, saat ve kip
+  // çıkarılır. Hiçbir şey kaydedilmez; taslak iş formunda açılır, kullanıcı görüp kendisi kaydeder. links: arayüzün
+  // bildirdiği, bu yapay zekâda kullanılabilecek kurulu bağlantılar.
+  app.post('/api/jobs/draft', wrap(async (req, res) => {
+    const lang = req.query.lang;
+    const { sessionId, note, links, title } = req.body || {};
+    if (!sessionId) return res.json({ ok: false, error: msg(lang, 'Konuşma kaydı okunamadı ya da boş.') });
+    try {
+      const job = await draftFromSession({
+        messages: await sessionRecord(req.body), note: typeof note === 'string' ? note : '', lang, linkIds: links, title: typeof title === 'string' ? title : '',
+        ask: oneShot, target: askTarget(req.body),
+      });
+      console.log(`[iş] oturumdan taslak çıkarıldı (${job.ai ? 'yapay zekâ' : 'yedek: kullanıcının mesajları'}, ${job.scheduled ? `${job.days.join(',')} ${job.times.join(',')}` : 'zaman belirtilmedi'}): "${job.name}"`);
+      res.json({ ok: true, job });
+    } catch (err) {
+      res.json({ ok: false, error: err.code === 'no-session' ? msg(lang, 'Konuşma kaydı okunamadı ya da boş.') : String(err?.message || err) });
+    }
   }));
   app.post('/api/jobs/:id/enabled', wrap(async (req, res) => {
     const job = store.jobs().find((j) => j.id === req.params.id);

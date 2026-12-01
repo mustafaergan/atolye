@@ -54,3 +54,22 @@ test('özet yerel modele yazdırılır; kayıt boşsa ya da model cevap vermezse
   assert.deepEqual(await localSummary({ read: async () => [], ask: async () => 'x' }), { ok: false, code: 'empty' });
   assert.deepEqual(await localSummary({ read: async () => messages, ask: async () => '' }), { ok: false, code: 'no-answer' });
 });
+
+test('oturumdan komut / iş için: kullanıcının kendi yazdıkları ve araçları kullanılan bağlantılar', async () => {
+  const { userTexts, usedLinks } = await import('../src/handoff.js');
+  const rec = [
+    { type: 'user', message: { role: 'user', content: 'ABC-12 kaydına bak\n\n<system-reminder>Ask mode</system-reminder>' } },
+    { type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 'a', name: 'mcp__atolye__jira_get_issue', input: { key: 'ABC-12' } },
+      { type: 'tool_use', id: 'b', name: 'mcp__atolye__graylog_prod_search', input: {} },
+      { type: 'tool_use', id: 'c', name: 'graylog_search', input: {} },
+      { type: 'tool_use', id: 'd', name: 'mcp__atolye__jira_search', input: {} },
+      { type: 'tool_use', id: 'e', name: 'Read', input: {} },
+    ] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'kayıt' }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Tablo olarak göster' }] } },
+  ];
+  assert.deepEqual(userTexts(rec), ['ABC-12 kaydına bak', 'Tablo olarak göster'], 'gizli yönerge ve araç sonucu alınmaz');
+  assert.deepEqual(usedLinks(rec), ['jira', 'graylogprod', 'graylog'], 'ilk kullanım sırasıyla, yinelenmeden');
+  assert.deepEqual(usedLinks([]), []);
+});

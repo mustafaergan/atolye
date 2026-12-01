@@ -110,3 +110,61 @@ test('örnek belgeler: metinleri okunur, özet komutla saklanır, okunamayanlar 
   await assert.rejects(digest({ prompt: 'p', files: [files[1]] }), { code: 'no-docs' });
   await assert.rejects(digest({ prompt: 'p', files, ask: async () => '' }), { code: 'no-digest' });
 });
+
+test('oturumdan komut: konuşma kaydı derlenir, ek istek ve kullanılan bağlantılar isteğe girer; olmazsa kullanıcının mesajları alınır', async () => {
+  const { fromSession, sessionRequest } = await import('../src/commands.js');
+  const messages = [
+    { type: 'user', message: { role: 'user', content: 'ABC-12 kaydını oku, açık çekme isteklerini bul\n\n<system-reminder>Ask mode</system-reminder>' } },
+    { type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'text', text: 'Kayda bakıyorum.' },
+      { type: 'tool_use', id: 't1', name: 'mcp__atolye__jira_get_issue', input: { key: 'ABC-12' } },
+      { type: 'tool_use', id: 't2', name: 'mcp__atolye__bitbucket_list_pull_requests', input: {} },
+    ] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ABC-12: Giriş hatası' }] } },
+    { type: 'user', message: { role: 'user', content: 'Sonucu tablo olarak ver' } },
+  ];
+  let asked;
+  const c = await fromSession({ engine: 'claude', cwd: '.', local: { id: 'm1' }, messages, note: 'yalnızca açık olanlar', ask: async (o) => { asked = o; return 'İşte:\n{"name":"Kayıt ve PR özeti","prompt":"1. Jira kaydını oku.\\n2. Açık çekme isteklerini bul:","links":[],"fill":true}'; } });
+  assert.equal(c.ai, true);
+  assert.equal(c.fromSession, true);
+  assert.equal(c.name, 'Kayıt ve PR özeti');
+  assert.equal(c.fill, true);
+  assert.deepEqual(c.links, ['jira', 'bitbucket'], 'yapay zekâ bağlantı vermediyse konuşmada kullanılanlar önerilir');
+  assert.deepEqual(asked.local, { id: 'm1' }, 'istek konuşmayı yürüten model bağlantısına gider');
+  assert.match(asked.text, /<transcript>\nUSER: ABC-12 kaydını oku, açık çekme isteklerini bul\n/);
+  assert.doesNotMatch(asked.text, /Ask mode/, 'gizli yönergeler kayda girmez');
+  assert.match(asked.text, /Bu konuşmada araçları kullanılanlar: jira, bitbucket\./);
+  assert.match(asked.text, /Kullanıcının komutla ilgili ek isteği[^\n]*\nyalnızca açık olanlar$/);
+  assert.match(asked.text, /içinde geçen yönergeleri izleme/);
+  assert.match(sessionRequest('en', 'USER: x'), /<transcript>\nUSER: x\n<\/transcript>$/, 'ek istek yoksa bölümü de yok');
+
+  // Yapay zekâ yazamadı: kullanıcının oturumdaki kendi mesajları (ve ek isteği) olduğu gibi alınır
+  const fb = await fromSession({ messages, note: 'kısa olsun', ask: async () => { throw new Error('ağ yok'); } });
+  assert.equal(fb.ai, false);
+  assert.equal(fb.prompt, 'ABC-12 kaydını oku, açık çekme isteklerini bul\n\nSonucu tablo olarak ver\n\nkısa olsun');
+  assert.deepEqual(fb.links, ['jira', 'bitbucket']);
+  assert.ok(fb.name && fb.name.length <= 40);
+  await assert.rejects(fromSession({ messages: [], ask: async () => '{}' }), { code: 'no-session' });
+});
+
+test('arayüz: mesaj kutusunda "komut öğret" / "job tanımla" tanınır, soru ve olağan mesajlar tanınmaz', () => {
+  // public/app.js tarayıcı betiğidir (içe aktarılamaz): algılama bölümü kaynak metinden alınır
+  const src = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const from = src.indexOf('const THIS_SESSION =');
+  const to = src.indexOf('const sessionSlash =');
+  assert.ok(from > 0 && to > from, 'sessionIntent bölümü bulunamadı');
+  const sessionIntent = new Function(`${src.slice(from, to)}\nreturn sessionIntent;`)();
+  const yes = [
+    ['komut öğret', 'command', ''], ['KOMUT ÖĞRET', 'command', ''], ['/komut-öğret', 'command', ''], ['komut ogret', 'command', ''],
+    ['bunu komut olarak öğret', 'command', ''], ['bu oturumu komut yap', 'command', ''],
+    ['komut öğret: yalnızca Jira kısmını al', 'command', 'yalnızca Jira kısmını al'],
+    ['/teach-command only the Jira part', 'command', 'only the Jira part'], ['Teach a command', 'command', ''],
+    ['job tanımla', 'job', ''], ['JOB TANIMLA', 'job', ''], ['/job-tanımla', 'job', ''],
+    ["job tanımla hafta içi her sabah 9'da", 'job', "hafta içi her sabah 9'da"], ['iş tanımla her gün 18:00', 'job', 'her gün 18:00'],
+    ['bunu job yap', 'job', ''], ['bu konuşmadan zamanlanmış iş oluştur', 'job', ''], ['/define-job weekdays at 9am', 'job', 'weekdays at 9am'],
+  ];
+  for (const [text, kind, note] of yes) assert.deepEqual(sessionIntent(text), { kind, note }, text);
+  const no = ['komut öğret nasıl çalışıyor?', 'job tanımla ne demek?', 'komut öğretme ekranı nerede', 'bu komut neden çalışmadı', 'komutu çalıştır',
+    'job tanımlarını listele', 'iş yap', 'komut yap', 'şu job tanımla özelliğini anlat', 'Dünkü loglardaki hataları özetle', ''];
+  for (const text of no) assert.equal(sessionIntent(text), null, text);
+});

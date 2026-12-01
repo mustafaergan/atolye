@@ -184,3 +184,51 @@ test('zamanlayıcı: zamanı gelen etkin işler çalışır, gelmeyenler ve kapa
     s.stop();
   }
 });
+
+test('oturumdan iş: zaman notu okunur (hafta içi, gün adları, "akşam 6"); gün olmayan sözcükler sayılmaz', async () => {
+  const { scheduleFromText } = await import('../src/jobs.js');
+  assert.deepEqual(scheduleFromText("hafta içi her sabah 9'da"), { days: [1, 2, 3, 4, 5], times: ['09:00'] });
+  assert.deepEqual(scheduleFromText('Pazartesi ve cuma 08:30, 14.15'), { days: [1, 5], times: ['08:30', '14:15'] });
+  assert.deepEqual(scheduleFromText('her gün saat 18'), { days: [1, 2, 3, 4, 5, 6, 0], times: ['18:00'] });
+  assert.deepEqual(scheduleFromText("cumartesi akşam 6'da"), { days: [6], times: ['18:00'] });
+  assert.deepEqual(scheduleFromText('pazar günleri akşam saat 7'), { days: [0], times: ['19:00'] });
+  assert.deepEqual(scheduleFromText('weekdays at 9am and 5 pm'), { days: [1, 2, 3, 4, 5], times: ['09:00', '17:00'] });
+  assert.deepEqual(scheduleFromText('pazarlama raporunu cumartesileri hazırla'), { days: [6], times: [] });
+  assert.deepEqual(scheduleFromText('yalnızca kritik olanlar'), { days: [], times: [] });
+});
+
+test('oturumdan iş: taslak konuşmadan çıkarılır; nottaki zaman önce gelir; olmazsa kullanıcının mesajları komut olur', async () => {
+  const { draftFromSession, draftRequest, parseDraft } = await import('../src/jobs.js');
+  const messages = [
+    { type: 'user', message: { role: 'user', content: 'Dünden beri açılan kritik kayıtları listele' } },
+    { type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 't1', name: 'mcp__atolye__jira_search', input: { jql: 'priority = Critical' } },
+      { type: 'tool_use', id: 't2', name: 'mcp__atolye__outlook_search', input: {} },
+    ] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: '3 kayıt' }] } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '3 kritik kayıt var.' }] } },
+  ];
+  let asked;
+  const reply = '```json\n{"name":"Kritik kayıt özeti","prompt":"1. Dünden beri açılan kritik kayıtları ara.\\n2. Özetle.","days":[1,2,3,4,5,8],"times":["9:00","26:00"],"work":"herşey","links":["jira","olmayan"]}\n```';
+  const d = await draftFromSession({ messages, lang: 'tr', linkIds: ['jira', 'confluence', 'BAD ID'], ask: async (o) => { asked = o; return reply; }, target: { engine: 'claude', cwd: '.', local: { id: 'm1' } } });
+  assert.deepEqual(d, { name: 'Kritik kayıt özeti', prompt: '1. Dünden beri açılan kritik kayıtları ara.\n2. Özetle.', days: [1, 2, 3, 4, 5], times: ['09:00'], work: 'ask', links: ['jira'], ai: true, scheduled: true });
+  assert.equal(asked.engine, 'claude');
+  assert.deepEqual(asked.local, { id: 'm1' }, 'istek konuşmayı yürüten model bağlantısına gider');
+  assert.match(asked.text, /Kullanılabilir bağlantılar[^\n]*: jira, confluence\. Bu konuşmada araçları kullanılanlar: jira\./, 'kurulu olmayan bağlantı önerilmez');
+  assert.match(asked.text, /<transcript>\nUSER: Dünden beri açılan kritik kayıtları listele/);
+  assert.match(draftRequest('en', 'USER: x', { linkIds: [] }), /No connections are available/);
+
+  // Kullanıcının "job tanımla"nın yanına yazdığı zaman, yapay zekânın çıkardığının önüne geçer
+  const timed = await draftFromSession({ messages, note: 'her gün 07:30', linkIds: ['jira'], ask: async () => reply });
+  assert.deepEqual([timed.days, timed.times], [[1, 2, 3, 4, 5, 6, 0], ['07:30']]);
+
+  // Konuşmada zaman geçmiyorsa boş kalır (arayüz varsayılanı önerir ve bunu söyler)
+  const untimed = await draftFromSession({ messages, linkIds: [], ask: async () => '{"name":"Özet","prompt":"Özetle","days":[],"times":[],"work":"agent","links":["jira"]}' });
+  assert.deepEqual([untimed.days, untimed.times, untimed.scheduled, untimed.work, untimed.links], [[], [], false, 'agent', []]);
+
+  // Yapay zekâ yazamadı: oturum başlığı ad, kullanıcının mesajları komut olur
+  const fb = await draftFromSession({ messages, note: "hafta içi 9'da", title: 'Kritik kayıtlar', linkIds: ['jira'], ask: async () => 'yapamadım' });
+  assert.deepEqual(fb, { name: 'Kritik kayıtlar', prompt: "Dünden beri açılan kritik kayıtları listele\n\nhafta içi 9'da", days: [1, 2, 3, 4, 5], times: ['09:00'], work: 'ask', links: ['jira'], ai: false, scheduled: true });
+  assert.equal(parseDraft('{"name":"","prompt":"x"}'), null);
+  await assert.rejects(draftFromSession({ messages: [], ask: async () => reply }), { code: 'no-session' });
+});

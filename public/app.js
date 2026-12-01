@@ -1606,6 +1606,16 @@ function send() {
   const text = dom.input.value.trim();
   if (!text && !state.attachments.some((a) => !a.ref)) return;
   if (text === '/clear' || text === '/new') { newSession(); dom.input.value = ''; autoGrow(); return; }
+  // "komut öğret" / "job tanımla": mesaj yapay zekâya gitmez, bu oturumun konuşmasından taslak çıkarılır
+  const intent = state.attachments.some((a) => !a.ref) ? null : sessionIntent(text);
+  if (intent) {
+    hidePopup();
+    if (state.busy && sessionReady()) { notice(T('Şu an bir işlem sürüyor; bitince yeniden yazın.'), 'info'); return; }
+    dom.input.value = '';
+    autoGrow();
+    if (intent.kind === 'command') teachFromSession(intent.note); else jobFromSession(intent.note);
+    return;
+  }
   // Bağlam taşmışken /compact da aynı sınıra takılır ve takılıp kalır: gönderilmez, taşıma seçenekleri gösterilir
   if (/^\/compact\b/.test(text) && state.contextFull) { dom.input.value = ''; autoGrow(); offerContextRescue(); return; }
   const images = state.attachments.filter((a) => !a.file && !a.ref).map(({ mediaType, data }) => ({ mediaType, data }));
@@ -1753,7 +1763,7 @@ async function updatePopup() {
   const slash = before.match(/^\/(\S*)$/);
   if (slash) {
     const q = slash[1].toLowerCase();
-    const items = [{ name: 'clear', description: T('Yeni oturum başlat') }, ...state.commands]
+    const items = [{ name: 'clear', description: T('Yeni oturum başlat') }, ...sessionSlash(), ...state.commands]
       .filter((c) => c.name.toLowerCase().includes(q))
       .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
       .slice(0, 40)
@@ -2331,6 +2341,73 @@ function renderCommandList() {
       el('div', { class: 'command-head', text: T('Hazır komutlar ({role})', { role: r.name() }) }),
       ready.map(commandRow)));
 }
+// ---------- Oturumdan komut ve iş ----------
+// Açık oturumda mesaj kutusuna "komut öğret" ya da "job tanımla" yazılınca mesaj yapay zekâya gitmez: Atölye o oturumun
+// konuşmasından komut (src/commands.js fromSession) ya da zamanlanmış iş (src/jobs.js draftFromSession) taslağı çıkarır
+// ve düzenleme ekranında açar; hiçbir şey kendiliğinden kaydedilmez. Arkasına yazılanlar ek istek olarak gider
+// ("job tanımla hafta içi 9'da"). Soru cümlesi ("komut öğret nasıl çalışıyor?") olağan mesaj sayılır. Oturum boşsa
+// aynı sözler olağan "Komut öğret" ve "Yeni iş" ekranlarını açar.
+const THIS_SESSION = '(?:bunu|bundan|buradan|bu\\s+(?:oturumu|oturumdan|konuşmayı|konuşmadan|sohbeti|sohbetten|görevi|görevden))';
+const INTENT_END = '(?=$|[\\s:.,;!])';
+const INTENTS = [
+  ['command', new RegExp(`^(?:${THIS_SESSION}\\s+)?(?:bir\\s+)?komut(?:\\s+olarak)?\\s+(?:öğret|ogret|kaydet)${INTENT_END}`)],
+  ['command', new RegExp(`^${THIS_SESSION}\\s+(?:bir\\s+)?komut(?:\\s+olarak)?\\s+(?:yap|oluştur|çıkar)${INTENT_END}`)],
+  ['command', new RegExp(`^teach(?:\\s+(?:a|this\\s+as\\s+a))?\\s+command${INTENT_END}`)],
+  ['job', new RegExp(`^(?:${THIS_SESSION}\\s+)?(?:bir\\s+)?(?:zamanlanmış\\s+)?(?:job|iş)(?:\\s+olarak)?\\s+(?:tanımla|tanimla|kur|oluştur)${INTENT_END}`)],
+  ['job', new RegExp(`^${THIS_SESSION}\\s+(?:bir\\s+)?(?:zamanlanmış\\s+)?(?:job|iş)(?:\\s+olarak)?\\s+yap${INTENT_END}`)],
+  ['job', new RegExp(`^(?:define|create|schedule)(?:\\s+(?:a|this\\s+as\\s+a))?\\s+job${INTENT_END}`)],
+];
+/** Mesaj "komut öğret" / "job tanımla" isteği mi? { kind: 'command' | 'job', note } ya da null */
+function sessionIntent(text) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 600 || /\?\s*$/.test(raw)) return null;
+  const body = raw.replace(/^\//, ''); // "/komut-öğret" ve "/job-tanımla" da aynı yoldan geçer
+  for (const lower of [body.toLocaleLowerCase('tr'), body.toLowerCase()]) {
+    if (lower.length !== body.length) continue; // uzunluk değiştiyse eşleşmenin bittiği yer asıl metne taşınamaz
+    const t = lower.replace(/[-_]/g, ' ');
+    for (const [kind, re] of INTENTS) {
+      const m = re.exec(t);
+      if (m) return { kind, note: body.slice(m[0].length).replace(/^[\s:.,;!-]+/, '').trim() };
+    }
+  }
+  return null;
+}
+const sessionSlash = () => [
+  { name: T('komut-öğret'), description: T('Bu oturumdaki konuşmadan komut çıkar') },
+  { name: T('job-tanımla'), description: T('Bu oturumdaki konuşmadan zamanlanmış iş çıkar') },
+];
+/** Açık oturumda kayda geçmiş bir konuşma var mı? */
+const sessionReady = () => Boolean(state.sessionId) && hasConversation();
+/** Açık oturumun kimliği ve taslağı yazacak yapay zekâ: konuşmayı yürüten motor ve model */
+const sessionRef = () => {
+  const engine = currentEngine();
+  return { sessionId: state.sessionId, engine, local: hasSub(engine) ? state.sessionLocal || defaultSub(engine) : null, cwd: state.cwd, model: state.model || '' };
+};
+let fromSessionRun = 0; // bekleyen taslak isteği: pencere kapanır ya da vazgeçilirse sonucu kullanılmaz
+
+/** Açık oturumdaki konuşmadan komut taslağı çıkarır ve "Komutu gözden geçirin" ekranında açar */
+async function teachFromSession(note = '') {
+  if (!sessionReady()) return openCommands('teach', note);
+  const run = ++fromSessionRun;
+  const title = T('Oturumdan komut öğret');
+  const actions = () => el('div', { class: 'links-actions' },
+    el('button', { type: 'button', class: 'btn', text: T('Kendim anlatacağım'), onclick: () => { fromSessionRun++; openCommands('teach', note); } }),
+    el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => commandsDlg.close() }));
+  commandsView(title,
+    el('p', { class: 'links-intro', text: T('Bu oturumda yaptığınız iş, bir dahaki sefere tek tıkla yeniden yaptıracağınız bir komuta çevriliyor. Konuşma kaydını {model} okur; taslağı kaydetmeden önce görür ve düzeltirsiniz.', { model: aiName() }) }),
+    note && el('div', { class: 'links-result', text: T('Ek isteğiniz: {note}', { note }) }),
+    handoffWaitLine(T('{model} konuşmadan komutu çıkarıyor; bir iki dakika sürebilir.', { model: aiName() })),
+    actions());
+  if (!commandsDlg.open) commandsDlg.showModal();
+  const [r] = await Promise.all([
+    api(`/api/commands/compile?lang=${getLang()}`, { ...sessionRef(), note }).catch((e) => ({ ok: false, error: e.message })),
+    loadCommands(),
+  ]);
+  if (run !== fromSessionRun || !commandsDlg.open) return; // kullanıcı beklemedi
+  if (!r.ok) return commandsView(title, el('div', { class: 'links-result err', text: r.error || T('Derlenemedi') }), actions());
+  openCommands('edit', { ...r.command, description: note });
+}
+
 // Komut öğretirken eklenen örnek belgeler (saklanmaz; derlerken özetleri çıkarılır)
 const MAX_TEACH_FILES = 5;
 const teachFiles = [];
@@ -2375,7 +2452,8 @@ function renderTeach(text = '', keepFiles = false) {
     result.replaceChildren(handoffWaitLine(teachFiles.length
       ? T('Derleniyor… Yapay zekâ anlattıklarınızı komuta çeviriyor ve eklediğiniz belgelerden özet çıkarıyor; birkaç dakika sürebilir.')
       : T('Derleniyor… Yapay zekâ anlattıklarınızı komuta çeviriyor; bir dakika kadar sürebilir.')));
-    const r = await api(`/api/commands/compile?lang=${getLang()}`, { description: desc.value, engine: currentEngine(), cwd: state.cwd, model: state.model || '', files: teachFiles.map(({ name, data }) => ({ name, data })) }).catch((e) => ({ ok: false, error: e.message }));
+    const { engine, local, cwd, model } = sessionRef();
+    const r = await api(`/api/commands/compile?lang=${getLang()}`, { description: desc.value, engine, local, cwd, model, files: teachFiles.map(({ name, data }) => ({ name, data })) }).catch((e) => ({ ok: false, error: e.message }));
     go.disabled = false;
     if (!r.ok) { result.className = 'links-result err'; result.textContent = r.error || T('Derlenemedi'); return; }
     openCommands('edit', { ...r.command, description: desc.value, hadFiles: teachFiles.length > 0 });
@@ -2386,7 +2464,10 @@ function renderTeach(text = '', keepFiles = false) {
     el('div', { class: 'links-field' }, el('span', { text: T('Örnek dosyalar (isteğe bağlı)') }), files,
       el('small', { class: 'job-hint', text: T('Şablon, örnek rapor gibi belgeler (Word, PowerPoint, Excel, PDF, metin). Dosyalar saklanmaz: Atölye derlerken onlardan bir özet çıkarır; komut her çalıştığında belgeler yeniden okunmaz, bu özet kullanılır.') })),
     result,
-    el('div', { class: 'links-actions' }, go, el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => openCommands('list') })));
+    el('div', { class: 'links-actions' }, go,
+      // Açık oturumda konuşma varsa tarif yazmak yerine o konuşmadan da çıkarılabilir (yazılanlar ek istek olur)
+      sessionReady() && el('button', { type: 'button', class: 'btn', text: T('Bu oturumdaki konuşmadan çıkar'), title: T('Tarif yazmak yerine açık oturumdaki konuşma komuta çevrilir; yukarıya yazdıklarınız ek istek olarak gider. Mesaj kutusuna "komut öğret" yazmakla aynıdır.'), onclick: () => teachFromSession(desc.value.trim()) }),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => openCommands('list') })));
   setTimeout(() => desc.focus(), 0);
 }
 function renderCommandEdit(c) {
@@ -2418,7 +2499,10 @@ function renderCommandEdit(c) {
   fill.checked = Boolean(c.fill);
   const result = el('div', { class: 'links-result', hidden: true });
   const warn = [];
-  if (isNew && c.ai === false) warn.push(T('Yapay zekâ derleyemedi; anlattığınız metin olduğu gibi alındı. Düzenleyip kaydedebilirsiniz.'));
+  if (isNew && c.ai === false) warn.push(c.fromSession
+    ? T('Yapay zekâ konuşmadan komut çıkaramadı; oturumdaki kendi mesajlarınız olduğu gibi alındı. Düzenleyip kaydedebilirsiniz.')
+    : T('Yapay zekâ derleyemedi; anlattığınız metin olduğu gibi alındı. Düzenleyip kaydedebilirsiniz.'));
+  else if (isNew && c.fromSession) warn.push(T('Bu taslak oturumdaki konuşmadan çıkarıldı. Yönergeyi gözden geçirin; yalnızca bu seferki işe ait bir değer (kayıt numarası, tarih gibi) kaldıysa düzeltin.'));
   else if (isNew && c.hadFiles && !c.notes && c.sources?.length) warn.push(T('Yapay zekâ belgelerden özet çıkarmadı. Aşağıdan belgeleri yeniden ekleyip özet çıkarabilirsiniz.'));
   if (c.unread?.length) warn.push(unreadNote(c.unread));
   if (warn.length) { result.hidden = false; result.textContent = warn.join(' '); }
@@ -2437,7 +2521,8 @@ function renderCommandEdit(c) {
       digestBtn.disabled = true;
       result.hidden = false; result.className = 'links-result';
       result.replaceChildren(handoffWaitLine(T('Yapay zekâ belgelerden özet çıkarıyor; birkaç dakika sürebilir.')));
-      const r = await api(`/api/commands/digest?lang=${getLang()}`, { prompt: prompt.value, engine: currentEngine(), cwd: state.cwd, model: state.model || '', files: picked.map(({ name, data }) => ({ name, data })) }).catch((e) => ({ ok: false, error: e.message }));
+      const { engine, local, cwd, model } = sessionRef();
+      const r = await api(`/api/commands/digest?lang=${getLang()}`, { prompt: prompt.value, engine, local, cwd, model, files: picked.map(({ name, data }) => ({ name, data })) }).catch((e) => ({ ok: false, error: e.message }));
       digestBtn.disabled = false;
       if (!r.ok) { result.className = 'links-result err'; result.textContent = [r.error || T('Özet çıkarılamadı'), r.unread?.length ? unreadNote(r.unread) : ''].filter(Boolean).join(' '); return; }
       notes.value = r.notes;
@@ -2475,6 +2560,7 @@ function renderCommandEdit(c) {
 }
 $('#commandsBtn').onclick = async () => { await loadCommands(); openCommands('list'); };
 $('#commandsClose').onclick = () => commandsDlg.close();
+commandsDlg.addEventListener('close', () => { fromSessionRun++; }); // bekleyen oturumdan-komut taslağı artık açılmaz
 loadCommands();
 
 // ---------- Ayarlar ----------
@@ -4568,7 +4654,59 @@ function renderJobList() {
       // İlk işte, işlerin oturumlarının duracağı klasör bir kez sorulur (vazgeçilirse iş başına seçilir)
       if (!jobsUi.dir) await askJobsDir();
       editJob(null);
-    } })));
+    } }),
+    // Açık oturumda konuşma varsa iş o konuşmadan da tanımlanabilir (mesaj kutusuna "job tanımla" yazmakla aynı)
+    sessionReady() && el('button', { class: 'btn', type: 'button', text: T('Bu oturumdan iş tanımla'), title: T('Açık oturumdaki konuşmadan işin adı, komutu, günleri ve saatleri taslak olarak çıkarılır; kaydetmeden önce görür ve düzeltirsiniz. Mesaj kutusuna "job tanımla" yazmakla aynıdır.'), onclick: () => jobFromSession('') })));
+}
+
+/**
+ * Açık oturumdaki konuşmadan zamanlanmış iş taslağı çıkarır ve iş formunda açar (bkz. src/jobs.js draftFromSession).
+ * İş, kullanıcı formda Kaydet'e basana kadar kurulmaz. note: "job tanımla"nın arkasına yazılan ek istek (ör. zaman).
+ */
+async function jobFromSession(note = '') {
+  await Promise.all([loadJobs(), links.status ? null : loadLinks()]);
+  const blank = () => { fromSessionRun++; editJob(null); if (note) jobsUi.form.prompt = note; renderJobs(); if (!jobsDlg.open) jobsDlg.showModal(); };
+  if (!jobsUi.dir) await askJobsDir();
+  if (!sessionReady()) return blank();
+  const run = ++fromSessionRun;
+  // İşi yapacak yapay zekâ: konuşmayı yürüten motor (eklenen motorlar işlerde kullanılamaz: ilk uygun motor seçilir)
+  const opts = engineOptions().filter((o) => o.engine !== 'acp');
+  const own = opts.find((o) => o.key === activeEngineKey()) || opts.find((o) => o.engine !== 'copilot' || state.engines.copilot?.available) || opts[0];
+  const choices = own ? jobLinkChoices(own.engine) : [];
+  const stage = (...kids) => {
+    jobsUi.view = 'draft';
+    $('#jobsTitle').textContent = T('Oturumdan iş tanımla');
+    $('#jobsBody').replaceChildren(...kids.flat().filter(Boolean),
+      el('div', { class: 'links-actions' },
+        el('button', { class: 'btn', type: 'button', text: T('Kendim tanımlayacağım'), onclick: blank }),
+        el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => jobsDlg.close() })));
+    if (!jobsDlg.open) jobsDlg.showModal();
+  };
+  stage(
+    el('p', { class: 'links-intro', text: T('Bu oturumda yaptığınız iş, seçtiğiniz gün ve saatlerde kendiliğinden çalışacak bir işe çevriliyor. Konuşma kaydını {model} okur; taslak iş formunda açılır ve siz Kaydet\'e basana kadar iş kurulmaz.', { model: aiName() }) }),
+    note && el('div', { class: 'links-result', text: T('Ek isteğiniz: {note}', { note }) }),
+    handoffWaitLine(T('{model} konuşmadan işi çıkarıyor; bir iki dakika sürebilir.', { model: aiName() })));
+  const r = await sCall('/api/jobs/draft', { ...sessionRef(), note, links: choices, title: dom.sessionTitle.textContent || '' });
+  if (run !== fromSessionRun || !jobsDlg.open) return; // kullanıcı beklemedi
+  if (!r.ok) return stage(sNote(r.error || T('Taslak çıkarılamadı'), 'err'));
+  const d = r.job;
+  editJob(null);
+  Object.assign(jobsUi.form, {
+    name: d.name || '', prompt: d.prompt || '', key: own?.key || jobsUi.form.key, work: d.work === 'agent' ? 'agent' : 'ask',
+    links: (d.links || []).filter((id) => choices.includes(id)),
+    days: d.days?.length ? d.days : jobsUi.form.days, times: d.times?.length ? d.times : jobsUi.form.times,
+    // Konuşma bir proje klasöründe geçtiyse işin kod klasörü odur; oturumu işlerin klasöründe durur
+    codeDir: isGeneral(state.cwd) ? '' : state.cwd,
+  });
+  jobsUi.note = [
+    d.ai
+      ? T('Bu taslak oturumdaki konuşmadan çıkarıldı. Komutu, bağlantıları ve klasörleri gözden geçirin; iş, Kaydet\'e basana kadar kurulmaz.')
+      : T('Yapay zekâ konuşmadan iş çıkaramadı; oturumdaki kendi mesajlarınız komut olarak alındı. Düzenleyip kaydedin.'),
+    d.scheduled ? '' : T('Konuşmada gün ve saat geçmediği için hafta içi 09:00 önerildi; 6. adımdan değiştirin.'),
+    d.work === 'agent' ? T('İş dosya değiştirmeyi gerektirdiği için Agent kipi önerildi; kaydederken onayınız istenir.') : '',
+    currentEngine() === 'acp' ? T('Eklenen motorlar zamanlanmış işlerde kullanılamadığı için başka bir yapay zekâ seçildi.') : '',
+  ].filter(Boolean).join(' ');
+  renderJobs();
 }
 
 /** Seçilen motorda kullanılabilecek kurulu bağlantılar (yerel LLM'de Outlook, Teams, Tempo da gelir) */
@@ -4590,6 +4728,7 @@ function editJob(job) {
     ? { ...job, codeDir: job.codeDir || '', key: job.engine === 'yerel' ? `yerel:${job.local}` : job.engine, links: [...job.links], days: [...job.days], times: [...job.times] }
     : { id: null, name: '', key: first?.key || 'copilot', links: [], prompt: '', cwd: jobsUi.dir || '', codeDir: '', work: 'ask', days: [1, 2, 3, 4, 5], times: ['09:00'], enabled: true };
   jobsUi.error = '';
+  jobsUi.note = ''; // oturumdan çıkarılan taslağın açıklaması (bkz. jobFromSession)
   jobsUi.view = 'form';
   renderJobs();
 }
@@ -4671,6 +4810,7 @@ function renderJobForm() {
   enabled.onchange = () => { f.enabled = enabled.checked; };
 
   $('#jobsBody').replaceChildren(...[
+    jobsUi.note ? sNote(jobsUi.note) : null,
     sField(T('İşin adı'), name),
     step(1, T('Hangi yapay zekâ yapsın?'), engineSel, el('small', { class: 'job-hint', text: T('Şu an seçili motordan bağımsızdır.') })),
     step(2, T('Gereken bağlantılar'), linkBox),
@@ -4715,6 +4855,7 @@ async function saveJob() {
 
 $('#jobsBtn').onclick = () => openJobs();
 $('#jobsClose').onclick = () => jobsDlg.close();
+jobsDlg.addEventListener('close', () => { fromSessionRun++; }); // bekleyen oturumdan-iş taslağı artık açılmaz
 jobsDlg.addEventListener('click', (e) => { if (e.target === jobsDlg) jobsDlg.close(); });
 
 // ---------- Bağlam doldu ----------

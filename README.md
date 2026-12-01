@@ -325,6 +325,16 @@ bağlantıları ve renkleri değiştirilebilir ya da komut silinebilir; Atölye 
 düzenlenebilir, renklendirilebilir, gizlenebilir ve istenince ilk hâline döndürülebilir. Komutlar `~/.atolye/komutlar.json` dosyasında saklanır (en fazla
 30 komut, komut başına en fazla 4 bağlantı). Yapay zekâya ulaşılamazsa anlattığınız metin olduğu gibi alınır.
 
+**Oturumdan komut öğretme:** bir işi oturumda yapay zekâyla birlikte yaptıktan sonra mesaj kutusuna **komut öğret**
+(ya da `/komut-öğret`) yazın. Mesaj yapay zekâya gönderilmez; Atölye o oturumun konuşma kaydını okutur ve işi bir dahaki
+sefere tek tıkla yaptıracak komutu taslak olarak çıkarır: işin sonunda işe yarayan yol adım adım yazılır, yalnızca o
+seferki işe ait değerler (kayıt numarası, tarih) genelleştirilir, konuşmada araçları kullanılan bağlantılar önerilir.
+Taslak **Komutu gözden geçirin** ekranında açılır; kaydetmeden önce görür ve düzeltirsiniz. Arkasına yazdıklarınız ek
+istek olarak gider (`komut öğret: yalnızca Jira kısmını al`). Aynı şey **Komutlar → + Komut öğret → Bu oturumdaki
+konuşmadan çıkar** ile de yapılır. Taslağı konuşmayı yürüten yapay zekâ yazar (kayıt başka bir hizmete gitmez); yazamazsa
+oturumdaki kendi mesajlarınız olduğu gibi alınır. Soru cümleleri ("komut öğret nasıl çalışıyor?") olağan mesaj sayılır;
+oturum boşsa aynı söz olağan **Komut öğret** ekranını açar.
+
 **Komuta örnek belge:** öğretirken **+ Örnek dosya ekle** ile şablon, örnek rapor gibi en fazla 5 belge eklenebilir
 (Word, PowerPoint, Excel, metin; PDF'in metni elden geldiğince çıkarılır, taranmış PDF okunmaz). Dosyalar saklanmaz:
 derlerken yapay zekâ onlardan komutun işine yarayan bir özet çıkarır, siz görüp düzeltirsiniz. Komut her çalıştığında
@@ -563,6 +573,16 @@ duraklatılabilir, düzenlenebilir.
 İşler Atölye çalışırken yürür (otomatik başlatma açıksa bilgisayar açılınca başlar). Atölye kapalıyken kaçırılan bir çalıştırma,
 o gün içinde açılınca bir kez yapılır. Yeni kurulan ya da saati değiştirilen iş, o günün geçmiş saatleri için çalışmaz. İşler
 `~/.atolye/durum.json` içinde saklanır; zamanlayıcı `ATOLYE_JOBS=0` ile kapatılabilir.
+
+**Oturumdan iş tanımlama:** bir işi oturumda yapay zekâyla birlikte yaptıktan sonra mesaj kutusuna **job tanımla** (ya da
+`/job-tanımla`, `iş tanımla`) yazın. Mesaj yapay zekâya gönderilmez; Atölye o oturumun konuşma kaydından işin adını,
+kendi başına yeterli komutunu, bağlantılarını ve kipini taslak olarak çıkarır ve iş formunda açar. Zamanı arkasına
+yazabilirsiniz (`job tanımla hafta içi her sabah 9'da`, `job tanımla pazartesi ve cuma 08:30`); yazdığınız zaman,
+konuşmadan çıkarılanın önüne geçer. Konuşmada da zaman geçmiyorsa hafta içi 09:00 önerilir ve formda bu söylenir.
+Konuşma bir proje klasöründe geçtiyse o klasör işin **kod klasörü** olur; iş, konuşmayı yürüten yapay zekâyla kurulur
+(eklenen motorlar işlerde kullanılamadığı için o durumda başka bir yapay zekâ seçilir). **Hiçbir şey kendiliğinden
+kurulmaz:** iş, formu gözden geçirip **Kaydet**'e bastığınızda oluşur; Agent kipi önerildiyse kaydederken risk onayı
+yine istenir. Aynı şey **İşler → Bu oturumdan iş tanımla** ile de yapılır.
 
 ### Harcama göstergesi
 

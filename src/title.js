@@ -46,7 +46,9 @@ async function claudeTitle({ cwd, model, text, local = null }) {
   const q = query({
     prompt: text,
     options: {
-      cwd, model: local ? local.model : model, maxTurns: 1, tools: [], persistSession: false, settingSources: ['user'],
+      // Yerel kayıt birden çok model taşıyorsa (gateway) istenen model, listede varsa kullanılır (bkz. session.js)
+      cwd, model: local ? (model && Array.isArray(local.models) && local.models.includes(model) ? model : local.model) : model,
+      maxTurns: 1, tools: [], persistSession: false, settingSources: ['user'],
       canUseTool: async () => ({ behavior: 'deny', message: 'başlık isteği' }),
       ...(env ? { env: { ...process.env, ...env }, extraArgs: { settings: JSON.stringify({ env }) } } : {}),
     },
@@ -63,12 +65,14 @@ async function claudeTitle({ cwd, model, text, local = null }) {
   return out;
 }
 
-function copilotTitle({ cwd, text }) {
+// acp: kullanıcının eklediği motor (bkz. motorlar.js); verilmezse GitHub Copilot
+function copilotTitle({ cwd, text, acp = null }) {
   return new Promise((resolve) => {
     let out = '';
     let sent = false;
     const s = new CopilotSession({
       cwd,
+      acp,
       emit: (ev) => {
         if (ev.type === 'permission') return s.answer(ev.id, { behavior: 'deny' });
         if (ev.type === 'error' || ev.type === 'session_ended') return finish();
@@ -83,9 +87,13 @@ function copilotTitle({ cwd, text }) {
   });
 }
 
-/** Seçili motora araçsız, tek seferlik bir istek gönderir ve yanıt metnini döndürür (süre dolarsa boş) */
-export function oneShot({ engine, cwd, model, text, timeoutMs = 60_000, local = null }) {
-  return withTimeout(engine === 'copilot' ? copilotTitle({ cwd, text }) : claudeTitle({ cwd, model, text, local }), timeoutMs);
+/**
+ * Seçili motora araçsız, tek seferlik bir istek gönderir ve yanıt metnini döndürür (süre dolarsa boş).
+ * engine 'copilot': GitHub Copilot; 'acp' + acp: eklenen motor; diğerleri: Atölye'nin motoru (local: model bağlantısı).
+ */
+export function oneShot({ engine, cwd, model, text, timeoutMs = 60_000, local = null, acp = null }) {
+  const viaAcp = engine === 'copilot' || (engine === 'acp' && acp);
+  return withTimeout(viaAcp ? copilotTitle({ cwd, text, acp: engine === 'acp' ? acp : null }) : claudeTitle({ cwd, model, text, local }), timeoutMs);
 }
 
 /** Konuşmaya yapay zekâdan başlık ister; olmazsa boş döner (başlık isteği asıl oturumu hiç etkilemez) */

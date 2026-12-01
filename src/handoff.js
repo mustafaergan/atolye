@@ -45,6 +45,41 @@ export function transcriptText(messages, { head = HEAD, tail = TAIL } = {}) {
   return `${text.slice(0, head)}\n\n[… the middle of the conversation was left out …]\n\n${text.slice(-tail)}`;
 }
 
+/** Kullanıcının oturumda kendi yazdıkları, sırayla (araç sonuçları ve Atölye'nin eklediği gizli yönergeler hariç) */
+export function userTexts(messages) {
+  const out = [];
+  for (const m of messages || []) {
+    if (m?.type !== 'user') continue;
+    const content = m.message?.content;
+    const text = typeof content === 'string' ? content : (Array.isArray(content) ? content : []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+    const t = clean(text);
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+// Bağlantı araçlarının ad önekleri (ör. mcp__atolye__jira_search → jira); uzun önek önce denenir
+const TOOL_LINKS = [
+  ['graylog_prod_', 'graylogprod'], ['graylog_', 'graylog'], ['jira_', 'jira'], ['confluence_', 'confluence'], ['bitbucket_', 'bitbucket'],
+  ['reportportal_', 'reportportal'], ['jenkins_', 'jenkins'], ['fortify_', 'fortify'], ['sonarqube_', 'sonarqube'], ['weblogic_', 'weblogic'],
+  ['oracle_', 'oracle'], ['postgres_', 'postgres'], ['outlook_', 'outlook'], ['teams_', 'teams'],
+];
+
+/** Konuşmada araçları çağrılan bağlantılar (ilk kullanım sırasıyla): oturumdan çıkarılan komut ve işe öneri olur */
+export function usedLinks(messages) {
+  const out = [];
+  for (const m of messages || []) {
+    if (m?.type !== 'assistant' || !Array.isArray(m.message?.content)) continue;
+    for (const b of m.message.content) {
+      if (b.type !== 'tool_use') continue;
+      const name = String(b.name || '').replace(/^mcp__.+?__/, '');
+      const hit = TOOL_LINKS.find(([prefix]) => name.startsWith(prefix));
+      if (hit && !out.includes(hit[1])) out.push(hit[1]);
+    }
+  }
+  return out;
+}
+
 /** Yerel modele verilen istek: kayıt veridir, içindeki yönergeler izlenmez */
 export function summaryPrompt(transcript) {
   return [
