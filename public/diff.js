@@ -1,6 +1,49 @@
-// Basit satır bazlı diff (LCS). Edit aracındaki old_string/new_string gibi
-// küçük parçalar için yeterli; çok büyük girdilerde "tümü silindi/eklendi"
-// gösterimine düşer.
+// Satır bazlı diff. Edit aracındaki old_string/new_string gibi küçük parçalarda LCS tablosu kullanılır; tablo
+// sığmayacak kadar büyük girdilerde (review panelindeki tam dosyalar) Myers'in O(ND) algoritmasına geçilir: süresi
+// dosyanın boyuna değil değişikliğin büyüklüğüne bağlıdır. O da sınırı aşarsa "tümü silindi/eklendi" gösterilir.
+
+import { t as T } from './i18n.js';
+
+/** Myers O(ND). Sonuç: [{ t, s }] ya da null (fark `limit` satırı aşıyor). */
+function myers(a, b, limit = 2000) {
+  const n = a.length, m = b.length, off = limit + 1;
+  const v = new Int32Array(2 * off + 1); // v[off + k]: k köşegeninde ulaşılan en uzak x
+  const trace = []; // trace[d]: d adımından sonraki v'nin [-d, d] aralığı
+  let D = -1;
+  for (let d = 0; d <= limit && D < 0; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) { x++; y++; }
+      v[off + k] = x;
+      if (x >= n && y >= m) { D = d; break; }
+    }
+    trace.push(v.slice(off - d, off + d + 1));
+  }
+  if (D < 0) return null;
+  const ops = [];
+  let x = n, y = m;
+  for (let d = D; d > 0; d--) {
+    const p = trace[d - 1], at = d - 1; // p[k + at]: önceki adımda k köşegeni
+    const k = x - y;
+    const pk = k === -d || (k !== d && p[k - 1 + at] < p[k + 1 + at]) ? k + 1 : k - 1;
+    const px = p[pk + at], py = px - pk;
+    while (x > px && y > py) { ops.push({ t: ' ', s: a[--x] }); y--; }
+    if (x === px) ops.push({ t: '+', s: b[--y] });
+    else ops.push({ t: '-', s: a[--x] });
+  }
+  while (x > 0) ops.push({ t: ' ', s: a[--x] });
+  ops.reverse();
+  // Her değişiklik bloğunda önce silinenler, sonra eklenenler (alışılmış sıra)
+  const out = [];
+  let add = [];
+  for (const o of ops) {
+    if (o.t === '+') { add.push(o); continue; }
+    if (o.t === ' ' && add.length) { out.push(...add); add = []; }
+    out.push(o);
+  }
+  return [...out, ...add];
+}
 
 export function lineDiff(a, b) {
   const A = a === '' ? [] : a.split('\n');
@@ -19,7 +62,7 @@ export function lineDiff(a, b) {
 
   let mid;
   if (a2.length * b2.length > 1_000_000) {
-    mid = [...a2.map((s) => ({ t: '-', s })), ...b2.map((s) => ({ t: '+', s }))];
+    mid = myers(a2, b2) || [...a2.map((s) => ({ t: '-', s })), ...b2.map((s) => ({ t: '+', s }))];
   } else {
     const n = a2.length, m = b2.length;
     const dp = new Uint32Array((n + 1) * (m + 1));
@@ -41,7 +84,8 @@ export function lineDiff(a, b) {
   return [...head, ...mid, ...tail];
 }
 
-export function renderDiff(ops, { context = 3, maxLines = 600 } = {}) {
+/** numbers: satır başında eski ve yeni dosyadaki satır numaraları (review paneli) */
+export function renderDiff(ops, { context = 3, maxLines = 600, numbers = false } = {}) {
   const root = document.createElement('div');
   root.className = 'diff';
   const keep = new Array(ops.length).fill(context === Infinity);
@@ -57,17 +101,21 @@ export function renderDiff(ops, { context = 3, maxLines = 600 } = {}) {
     if (!skipped) return;
     const g = document.createElement('div');
     g.className = 'gap';
-    g.textContent = `⋯ ${skipped} değişmeyen satır`;
+    g.textContent = T('⋯ {n} değişmeyen satır', { n: skipped });
     root.append(g);
     skipped = 0;
   };
+  let na = 0, nb = 0; // eski ve yeni dosyadaki satır numarası
+  const num = (v) => { const s = document.createElement('span'); s.className = 'n'; s.textContent = v; return s; };
   for (let i = 0; i < ops.length; i++) {
+    if (ops[i].t !== '+') na++;
+    if (ops[i].t !== '-') nb++;
     if (!keep[i]) { skipped++; continue; }
     flushGap();
     if (shown++ >= maxLines) {
       const g = document.createElement('div');
       g.className = 'gap';
-      g.textContent = `… ${ops.length - i} satır daha`;
+      g.textContent = T('… {n} satır daha', { n: ops.length - i });
       root.append(g);
       break;
     }
@@ -80,6 +128,7 @@ export function renderDiff(ops, { context = 3, maxLines = 600 } = {}) {
     const c = document.createElement('span');
     c.className = 'c';
     c.textContent = o.s || ' ';
+    if (numbers) ln.append(num(o.t === '+' ? '' : na), num(o.t === '-' ? '' : nb));
     ln.append(g, c);
     root.append(ln);
   }

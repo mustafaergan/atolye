@@ -285,6 +285,13 @@ sıralanır (klasörsüz sohbet hep en üstte kalır).
 **Soru işaretleri:** konuşmanın sağ kenarında her sorunuz için küçük bir çizgi durur; üzerine gelince sorunun başı
 görünür, tıklayınca o soruya gidilir. Ekranda okunan bölümün sorusu vurgulanır (tek soruluk konuşmada gösterilmez).
 
+**Değişiklikleri gözden geçirme (Geliştirici modu):** yapay zekâ dosya değiştirdikçe yazma kutusunun sağ üstünde
+"3 dosya değişti" rozeti çıkar. Tıklayınca açılan pencerede her dosyanın, oturumdaki ilk değişiklikten önceki hâliyle
+farkı satır numaralarıyla görünür (yeni, değişen ve silinen dosyalar; toplam eklenen/silinen satır). `/geri-al` ile geri
+alınan değişiklikler listeden düşer. Yalnızca Atölye'nin kendi motoruyla açılan oturumlarda vardır; komutların (ör. `sed`,
+`git checkout`) yaptığı değişiklikler ve 5 MB'tan büyük dosyalar izlenmez, 1 MB'tan büyük ya da ikili dosyaların farkı
+gösterilmez.
+
 **Güncelleme denetimi:** Atölye açılır açılmaz ve her sabah 9'da depoya bakar; bilgisayar o saatte kapalı ya da
 uykudaysa açıldığında bakar (`ATOLYE_UPDATE_HOUR` saati değiştirir).
 

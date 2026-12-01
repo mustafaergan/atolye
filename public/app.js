@@ -692,6 +692,7 @@ function applyOpened(ev) {
   const s = sessionsOf(state.cwd).find((x) => x.id === state.sessionId);
   dom.sessionTitle.textContent = s?.title || ev.title || T(state.sessionId ? 'Oturum' : 'Yeni oturum');
   renderSessions();
+  scheduleReview();
   scrollDown(true);
 }
 
@@ -937,6 +938,7 @@ function renderResult(msg) {
   }
   updateStatus();
   requestContext();
+  scheduleReview(); // tur bitti: /geri-al ve alt ajanların değişiklikleri de rozete yansısın
   loadSessions();
   loadSpend(); // sunucu 1 dk önbelleklediği için her turda script çalışmaz
   if (currentEngine() === 'copilot') loadCopilotQuota();
@@ -1273,6 +1275,7 @@ function applyToolResult(block, structured) {
   t.el.classList.remove('running');
   t.el.classList.add(denied ? 'denied' : block.is_error ? 'error' : 'ok');
   t.resultBox.replaceChildren();
+  if (!block.is_error && /^(Edit|MultiEdit|Write|NotebookEdit)$/.test(t.name)) scheduleReview();
   if (t.name === 'TodoWrite' || (t.name === 'ExitPlanMode' && !block.is_error)) return;
   if (!text.trim()) return;
   if (!block.is_error && /^(Edit|MultiEdit|Write)$/.test(t.name)) return; // diff zaten gösteriliyor
@@ -2055,6 +2058,9 @@ function resetTranscript() {
   ctx.pop.hidden = true;
   dom.empty.hidden = false;
   dom.statusline.replaceChildren();
+  clearTimeout(review.timer);
+  review.req++; // yoldaki yanıt önceki oturuma aitti
+  setReviewCount(0);
   setBusy(false);
 }
 
@@ -3199,6 +3205,81 @@ let qnavTimer = null;
 new MutationObserver(() => { clearTimeout(qnavTimer); qnavTimer = setTimeout(refreshQnav, 120); }).observe(dom.messages, { childList: true });
 let qnavFrame = 0;
 dom.transcript.addEventListener('scroll', () => { if (!qnavFrame) qnavFrame = requestAnimationFrame(() => { qnavFrame = 0; markQnav(); }); }, { passive: true });
+
+// ---------- Review modu (Geliştirici) ----------
+// Sağ alt köşedeki rozet, açık oturumda yapay zekânın değiştirdiği dosya sayısını gösterir; tıklayınca her dosyanın
+// oturumdaki ilk değişiklikten önceki hâliyle farkı açılır. Kayıt yalnızca Atölye motorunun oturumlarında tutulur
+// (bkz. src/motor/noktalar.js): Copilot'ta ve eklenen motorlarda rozet çıkmaz, komutların yaptığı değişiklikler görünmez.
+const review = { chip: $('#reviewChip'), dlg: $('#reviewDialog'), timer: null, req: 0 };
+const REVIEW_STATUS = { eklendi: () => T('Yeni'), degisti: () => T('Değişti'), silindi: () => T('Silindi') };
+const reviewOn = () => state.role === 'gelistirici' && Boolean(state.sessionId) && currentEngine() !== 'copilot' && currentEngine() !== 'acp';
+const reviewFetch = (id, summary) => fetch(`/api/sessions/${encodeURIComponent(id)}/changes${summary ? '?ozet=1' : ''}`).then((r) => r.json());
+// Dosya sonundaki satır sonu ayrı bir satır sayılmaz (yoksa her dosyanın sonunda boş bir satır görünür)
+const reviewText = (s) => (s || '').replace(/\r?\n$/, '');
+
+function setReviewCount(n) {
+  review.chip.hidden = !n;
+  $('.main').classList.toggle('has-review', n > 0);
+  if (n) $('#reviewChipText').textContent = T('{n} dosya değişti', { n });
+}
+
+/** Rozeti günceller: oturum açılınca, dosya değiştiren araç bitince ve tur sonunda. Art arda çağrılar tek isteğe iner. */
+function scheduleReview() {
+  clearTimeout(review.timer);
+  review.timer = setTimeout(refreshReview, 250);
+}
+async function refreshReview() {
+  const id = state.sessionId;
+  const req = ++review.req;
+  if (!reviewOn()) return setReviewCount(0);
+  const res = await reviewFetch(id, true).catch(() => null);
+  if (req !== review.req || id !== state.sessionId) return; // bu arada başka oturuma geçildi ya da daha yeni istek var
+  setReviewCount(res?.files?.length || 0);
+}
+
+function reviewFile(f) {
+  let add = 0, del = 0, ops = [];
+  if (!f.skip) {
+    ops = lineDiff(reviewText(f.before), reviewText(f.after));
+    for (const o of ops) { if (o.t === '+') add++; else if (o.t === '-') del++; }
+  }
+  const note = f.skip === 'ikili' ? T('İkili dosya: fark gösterilemiyor.')
+    : f.skip ? T('Dosya çok büyük: fark gösterilemiyor.')
+    : add + del === 0 ? T('Yalnızca dosya sonundaki satır sonu değişti.') : '';
+  const card = el('details', { class: 'rv-file' },
+    el('summary', { title: f.file },
+      icon(ICONS.chevron),
+      el('span', { class: `rv-badge ${f.status}`, text: REVIEW_STATUS[f.status]?.() || f.status }),
+      el('span', { class: 'rv-path', text: relPath(f.file) }),
+      f.skip ? null : el('span', { class: 'rv-stat' }, el('span', { class: 'add', text: `+${add}` }), el('span', { class: 'del', text: `−${del}` }))));
+  // Fark ilk açılışta çizilir: çok dosyalı oturumda pencere beklemeden açılsın
+  card.addEventListener('toggle', () => {
+    if (card.open && card.children.length === 1) card.append(note ? el('p', { class: 'rv-note', text: note }) : renderDiff(ops, { context: 3, maxLines: 3000, numbers: true }));
+  });
+  return { card, add, del };
+}
+
+async function openReview() {
+  const id = state.sessionId;
+  const body = $('#reviewBody');
+  body.replaceChildren(el('div', { class: 'list-empty', text: T('Yükleniyor…') }));
+  $('#reviewTotal').replaceChildren();
+  if (!review.dlg.open) review.dlg.showModal();
+  const res = await reviewFetch(id, false).catch((err) => ({ error: String(err?.message || err) }));
+  if (id !== state.sessionId || !review.dlg.open) return;
+  if (res.error) { body.replaceChildren(el('div', { class: 'list-empty', text: res.error })); return; }
+  const files = (res.files || []).map(reviewFile);
+  setReviewCount(files.length);
+  if (!files.length) { body.replaceChildren(el('div', { class: 'list-empty', text: T('Bu oturumda değişen dosya yok.') })); return; }
+  const sum = (k) => files.reduce((n, f) => n + f[k], 0);
+  $('#reviewTotal').replaceChildren(el('span', { text: T('{n} dosya', { n: files.length }) }), el('span', { class: 'add', text: `+${sum('add')}` }), el('span', { class: 'del', text: `−${sum('del')}` }));
+  body.replaceChildren(...files.map((f) => f.card));
+  // Az dosyada bütün farklar açık gelir; çok dosyada liste görünsün diye yalnızca ilki
+  files.forEach((f, i) => { f.card.open = files.length <= 6 || i === 0; });
+}
+review.chip.onclick = openReview;
+$('#reviewRefresh').onclick = openReview;
+$('#reviewClose').onclick = () => review.dlg.close();
 
 // ---------- Klasör seçici ----------
 const dlg = $('#folderDialog');

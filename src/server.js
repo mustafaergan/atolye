@@ -16,6 +16,7 @@ import {
   deleteSession,
   renameSession,
 } from './motor/index.js';
+import { sessionChanges } from './motor/noktalar.js';
 import { SessionManager } from './manager.js';
 import { StateStore } from './store.js';
 import { getSpend } from './spend.js';
@@ -816,6 +817,13 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.get('/api/sessions/:id/messages', wrap(async (req, res) => {
     const dir = req.query.dir ? String(req.query.dir) : undefined;
     res.json(await getSessionMessages(req.params.id, { dir }));
+  }));
+
+  // Review paneli (Geliştirici modu): oturumda yapay zekânın değiştirdiği dosyalar; her dosyanın oturumdaki ilk
+  // değişiklikten önceki hâli ile şimdiki hâli (bkz. motor/noktalar.js). Yalnızca Atölye motorunun oturumlarında kayıt
+  // vardır; diğerlerinde liste boştur. ozet=1: içerik olmadan yalnızca dosya listesi (sağ alttaki rozet için).
+  app.get('/api/sessions/:id/changes', wrap(async (req, res) => {
+    res.json({ files: sessionChanges(req.params.id, { content: req.query.ozet !== '1' }) });
   }));
 
   app.post('/api/sessions/:id/rename', wrap(async (req, res) => {

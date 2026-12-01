@@ -146,6 +146,11 @@
       <nav class="qnav" id="qnav" aria-label="Sorularım" data-i18n-attr="aria-label" hidden></nav>
 
       <footer class="composer-wrap">
+        <!-- Review modu (Geliştirici): oturumda değişen dosya sayısı; tıklayınca farklar açılır -->
+        <button class="review-chip" id="reviewChip" type="button" title="Bu oturumda yapay zekânın değiştirdiği dosyaları ve farklarını gösterir" data-i18n-attr="title" hidden>
+          <svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v4M10 13h4M10 18h4"/></svg>
+          <span id="reviewChipText"></span>
+        </button>
         <div class="popup" id="popup" hidden></div>
         <div class="ctx-pop" id="ctxPop" hidden>
           <div class="ctx-head">
@@ -307,6 +312,19 @@
         <button class="icon-btn" id="fetchClose" type="button" aria-label="Pencereyi kapat" data-i18n-attr="aria-label"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <div class="links-body" id="fetchBody"></div>
+    </div>
+  </dialog>
+
+  <dialog id="reviewDialog" class="dialog links-dialog review-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-head">
+        <h2 data-i18n>Değişiklikler</h2>
+        <span class="review-total" id="reviewTotal"></span>
+        <button class="btn ghost" id="reviewRefresh" type="button" data-i18n>Yenile</button>
+        <button class="icon-btn" id="reviewClose" type="button" aria-label="Pencereyi kapat" data-i18n-attr="aria-label"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <p class="links-intro" data-i18n>Bu oturumda yapay zekânın değiştirdiği dosyalar. Her dosya, oturumdaki ilk değişiklikten önceki hâliyle karşılaştırılır. Komutların yaptığı değişiklikler burada görünmez.</p>
+      <div class="links-body review-body" id="reviewBody"></div>
     </div>
   </dialog>
 

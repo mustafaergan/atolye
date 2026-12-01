@@ -5,8 +5,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { writeAtomic } from './araclar.js';
+import { checkpointDir } from './kayit.js';
 
 const MAX_FILE = 5 * 1024 * 1024; // daha büyük dosyalar saklanmaz (geri alınamaz, model uyarılır)
+const MAX_TEXT = 1024 * 1024; // review panelinde farkı gösterilecek en büyük dosya (her iki hâli için)
+const isBinary = (buf) => buf.subarray(0, 8000).includes(0);
 
 export class Checkpoints {
   constructor(dir) {
@@ -69,4 +72,40 @@ export class Checkpoints {
     if (this.turn?.n === n) this.turn = null;
     return { files };
   }
+
+  /**
+   * Oturumda değişen dosyalar (review paneli): her dosyanın oturumda ilk kez değiştirilmeden önceki hâli ile diskteki
+   * şimdiki hâli. İçeriği aynı olan dosya (ör. /geri-al sonrası) listeye girmez. Satır: { file, status: 'eklendi' |
+   * 'degisti' | 'silindi', before, after } (olmayan hâl null); fark gösterilemiyorsa içerik yerine skip: 'ikili' |
+   * 'buyuk'. content=false: yalnızca dosya ve durum (rozet için).
+   */
+  changes({ content = true } = {}) {
+    const first = new Map(); // dosya → saklanan en eski hâli (base64; null: dosya yoktu)
+    for (const n of this.#list()) for (const [file, b64] of Object.entries(this.#read(n)?.files || {})) if (!first.has(file)) first.set(file, b64);
+    const out = [];
+    for (const [file, b64] of first) {
+      const before = b64 === null ? null : Buffer.from(b64, 'base64');
+      let size = null;
+      try { const st = fs.statSync(file); if (st.isFile()) size = st.size; } catch { /* şimdi yok */ }
+      if (before === null && size === null) continue;
+      let after = null;
+      if (size !== null && size <= MAX_FILE) { try { after = fs.readFileSync(file); } catch { continue; } }
+      if (before && after && before.equals(after)) continue;
+      const row = { file, status: before === null ? 'eklendi' : size === null ? 'silindi' : 'degisti' };
+      if (content) {
+        if ((size ?? 0) > MAX_TEXT || (before?.length ?? 0) > MAX_TEXT) row.skip = 'buyuk';
+        else if ((before && isBinary(before)) || (after && isBinary(after))) row.skip = 'ikili';
+        else { row.before = before ? before.toString('utf8') : null; row.after = after ? after.toString('utf8') : null; }
+      }
+      out.push(row);
+    }
+    return out.sort((a, b) => a.file.localeCompare(b.file));
+  }
+}
+
+/** Kayıtlı bir oturumun değişen dosyaları; oturum açık olmasa da diskteki noktalardan okunur. Bilinmeyen kimlik: boş liste. */
+export function sessionChanges(sessionId, opts = {}, store = undefined) {
+  let dir;
+  try { dir = checkpointDir(sessionId, store); } catch { return []; }
+  return new Checkpoints(dir).changes(opts);
 }

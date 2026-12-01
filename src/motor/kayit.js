@@ -16,6 +16,8 @@ const fileOf = (id, dir = storeDir()) => {
   if (!ID_RE.test(String(id))) throw new Error(`geçersiz oturum kimliği: ${id}`);
   return path.join(dir, `${id}.jsonl`);
 };
+/** Oturumun geri alma noktalarının klasörü (bkz. noktalar.js) */
+export const checkpointDir = (id, dir = storeDir()) => fileOf(id, dir).replace(/\.jsonl$/, '.noktalar');
 const samePath = (a, b) => {
   if (!a || !b) return false;
   const n = (p) => path.resolve(p).replace(/[\\/]+$/, '');

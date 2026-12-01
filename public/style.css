@@ -354,6 +354,38 @@ pre.out.err { color: var(--err); }
 .diff .ln .c { padding-right: 12px; }
 .diff .gap { color: var(--text-3); padding: 2px 10px; font-size: 11.5px; background: var(--surface-2); }
 .diff-file { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+.diff .ln .n { width: 46px; padding-right: 8px; text-align: right; color: var(--text-3); flex: none; user-select: none; }
+
+/* ---------- Review modu (Geliştirici): değişen dosyalar ---------- */
+/* Rozet yazma kutusunun hemen üstünde, sağ alt köşede durur; konuşmanın son satırı altında kalmasın diye boşluk bırakılır */
+.review-chip {
+  position: absolute; right: 20px; bottom: calc(100% + 6px); z-index: 4; display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px 6px 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface);
+  color: var(--text); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; box-shadow: var(--shadow);
+}
+.review-chip[hidden] { display: none; }
+.review-chip:hover { border-color: var(--accent); color: var(--accent); }
+.review-chip svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.main.has-review .transcript { padding-bottom: 52px; }
+.review-dialog { width: min(1080px, calc(100vw - 32px)); }
+.review-dialog .dialog-head { gap: 10px; justify-content: flex-start; }
+.review-total { flex: 1; font-size: 12.5px; color: var(--text-3); display: flex; gap: 8px; }
+.review-total .add, .rv-stat .add { color: var(--ok); }
+.review-total .del, .rv-stat .del { color: var(--err); }
+.review-dialog .review-body { max-height: min(72vh, 820px); gap: 8px; }
+.rv-file { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); flex: none; overflow: hidden; }
+.rv-file > summary { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; list-style: none; user-select: none; min-width: 0; font-size: 13px; }
+.rv-file > summary::-webkit-details-marker { display: none; }
+.rv-file > summary:hover { background: var(--surface-2); }
+.rv-file > summary > svg { width: 14px; height: 14px; flex: none; color: var(--text-3); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+.rv-file[open] > summary > svg { transform: rotate(90deg); }
+.rv-badge { flex: none; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
+.rv-badge.eklendi { background: var(--ok-soft); color: var(--ok); }
+.rv-badge.silindi { background: var(--err-soft); color: var(--err); }
+.rv-path { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-stat { flex: none; font-size: 12px; display: flex; gap: 6px; }
+.rv-file .diff { border: 0; border-top: 1px solid var(--border); border-radius: 0; max-height: none; overflow-y: visible; }
+.rv-note { margin: 0; padding: 10px 12px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--text-3); }
 
 .todos { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .todos li { display: flex; gap: 8px; align-items: flex-start; }
