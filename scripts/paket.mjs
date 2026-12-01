@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { agFetch, useSystemCA } from '../src/ag.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const full = process.argv.includes('--tam');
@@ -75,7 +76,26 @@ async function addMacNode(target, version) {
     const file = path.join(cache, `${version}-${name}`);
     if (!fs.existsSync(file)) {
       console.log(`İndiriliyor: ${base}/${name}`);
-      const res = await fetch(`${base}/${name}`);
+      // Şirket ağı: HTTPS trafiğini kendi sertifikasıyla açan ağlarda Windows'un sertifika deposu kullanılır
+      // (yoksa "unable to get local issuer certificate"); HTTPS_PROXY tanımlıysa proxy üzerinden gidilir (Atölye ile aynı yol).
+      useSystemCA();
+      let res;
+      try {
+        res = await agFetch(`${base}/${name}`);
+      } catch (err) {
+        const why = err?.cause?.code || err?.code || err?.message || err;
+        console.error([
+          '',
+          `Mac için Node.js indirilemedi: ${base}/${name} (${why})`,
+          'Çözüm: dosyaları tarayıcıyla indirip şu adlarla bu klasöre koyun, sonra paketlemeyi yeniden çalıştırın:',
+          `  ${cache}`,
+          ...['SHASUMS256.txt', `node-${version}-darwin-arm64.tar.gz`, `node-${version}-darwin-x64.tar.gz`]
+            .map((f) => `    ${base}/${f}  →  ${version}-${f}`),
+          'Sertifika hatası sürerse şirketin kök sertifikasını NODE_EXTRA_CA_CERTS ile gösterin; proxy gerekiyorsa HTTPS_PROXY tanımlayın.',
+          '',
+        ].join('\n'));
+        process.exit(1);
+      }
       if (!res.ok) throw new Error(`${name} indirilemedi (HTTP ${res.status})`);
       fs.writeFileSync(`${file}.part`, Buffer.from(await res.arrayBuffer()));
       fs.renameSync(`${file}.part`, file);
