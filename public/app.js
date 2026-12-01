@@ -1847,6 +1847,7 @@ function withGeneralFirst(list) {
 function applyServerState(st, { load = true, render = true } = {}) {
   if (!st || !Array.isArray(st.projects)) return;
   setJobs(st.jobs);
+  setFlows(st.flows, st.flowRuns);
   const before = new Set(state.projects.map(pathKey));
   state.projects = withGeneralFirst(st.projects);
   // Bu sekmede açık olan klasör listede kalsın (başka sekmede kaldırılmış olsa bile)
@@ -2016,7 +2017,9 @@ function renderSessions() {
 
   dom.sessionList.replaceChildren(...state.projects.map((dir) => {
     const k = pathKey(dir);
-    const rows = sessionRows(dir);
+    // Akış adımlarının oturumları akışın altında toplanır (bkz. flowSidebar); kalanlar sıradan satırdır
+    const flow = flowSidebar(dir, sessionRows(dir));
+    const rows = flow.rest;
     const collapsed = state.collapsed.has(k);
     const runningCount = state.running.filter((r) => samePath(r.cwd, dir) && (r.busy || r.waiting || r.tasks)).length;
     const isSelected = samePath(dir, state.selectedProject);
@@ -2043,8 +2046,9 @@ function renderSessions() {
     if (!isGeneral(dir)) makeDraggable(head, { kind: 'project', dir }, (from, side) => dropProject(from, dir, side));
     const group = el('div', { class: 'project' }, head);
     if (collapsed) return group;
+    group.append(...flow.nodes);
     if (!rows.length) {
-      group.append(el('div', { class: 'list-empty', text: T(state.sessionsByDir.has(k) ? 'Henüz oturum yok' : 'Yükleniyor…') }));
+      if (!flow.nodes.length) group.append(el('div', { class: 'list-empty', text: T(state.sessionsByDir.has(k) ? 'Henüz oturum yok' : 'Yükleniyor…') }));
       return group;
     }
     const showAll = state.expanded.has(k);
@@ -2061,6 +2065,7 @@ function renderSessions() {
 
   const cur = sessionsOf(state.cwd).find((s) => s.id === state.sessionId);
   if (cur) dom.sessionTitle.textContent = cur.title;
+  renderFlowStrip(); // açık oturum değiştiyse adım şeridi de değişir
 }
 
 async function renameSession(s) {
@@ -4857,6 +4862,555 @@ $('#jobsBtn').onclick = () => openJobs();
 $('#jobsClose').onclick = () => jobsDlg.close();
 jobsDlg.addEventListener('close', () => { fromSessionRun++; }); // bekleyen oturumdan-iş taslağı artık açılmaz
 jobsDlg.addEventListener('click', (e) => { if (e.target === jobsDlg) jobsDlg.close(); });
+
+// ---------- Akışlar (bkz. src/akis.js) ----------
+// Akış: sırayla çalışan adımlar. Her adım kendi oturumunda (kendi yapay zekâsı, kipi ve bağlantılarıyla) çalışır; son
+// cevabı sonraki adıma gider. Açık oturum bir akışın adımıysa üstte adım şeridi çıkar; kenar çubuğunda adımlar akışın
+// altında toplanır. Çalıştırmaların durumu sunucudan "state" olayıyla gelir (her adım değişikliğinde).
+ICONS.route = '<circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.5 5H15a3.5 3.5 0 0 1 0 7H9a3.5 3.5 0 0 0 0 7h6.5"/>';
+ICONS.check = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
+ICONS.pause = '<path d="M9 6v12M15 6v12"/>';
+state.flows = [];
+state.flowRuns = [];
+const flowsDlg = $('#flowsDialog');
+// follow: bakılan adım bitince sıradaki adımın oturumuna geçmek için beklenen { runId, index }
+const flowsUi = { view: 'list', form: null, open: -1, error: '', start: null, out: null, follow: null, addInput: '' };
+
+const flowEngineOptions = () => engineOptions().filter((o) => o.engine === 'copilot' || o.engine === 'yerel');
+const flowEngineKey = (s) => (s.engine === 'yerel' ? `yerel:${s.local}` : s.engine);
+const flowEngineName = (s) => engineOptions().find((o) => o.key === flowEngineKey(s))?.name || engineLabel(s.engine);
+const flowStepState = (run, i) => (run.status === 'waiting' && i === run.at ? 'wait' : run.steps[i].status);
+const flowStateLabel = (st) => ({ pending: T('Sırada'), running: T('Çalışıyor'), done: T('Bitti'), wait: T('Onayınızı bekliyor'), error: T('Hata'), stopped: T('Durduruldu'), interrupted: T('Yarım kaldı') }[st] || '');
+
+/** Oturum hangi çalıştırmanın hangi adımı? Aynı oturumda süren adımlarda en son başlayan adım */
+function flowStepOf(sessionId, liveId) {
+  if ((!sessionId && !liveId) || !state.flowRuns) return null;
+  for (let n = state.flowRuns.length - 1; n >= 0; n--) {
+    const run = state.flowRuns[n];
+    let index = -1;
+    run.steps.forEach((s, i) => { if (s.status !== 'pending' && ((sessionId && s.sessionId === sessionId) || (liveId && s.liveId === liveId))) index = i; });
+    if (index >= 0) return { run, index };
+  }
+  return null;
+}
+
+function flowStepDot(run, i) {
+  const st = flowStepState(run, i);
+  const inner = st === 'done' ? icon(ICONS.check) : st === 'wait' ? icon(ICONS.pause) : st === 'running' ? el('span', { class: 'spin' }) : st === 'error' ? '!' : String(i + 1);
+  return el('span', { class: `flow-dot ${st}`, title: flowStateLabel(st) }, inner);
+}
+
+/** Adımın oturumunu açar; adım henüz oturum açmadıysa false */
+function openFlowStep(run, i) {
+  const s = run?.steps[i];
+  if (!s || (!s.sessionId && !s.liveId)) return false;
+  const live = state.running.find((r) => (s.sessionId && r.sessionId === s.sessionId) || (s.liveId && r.liveId === s.liveId));
+  if (flowsDlg.open) flowsDlg.close();
+  openSession({ sessionId: s.sessionId || live?.sessionId || null, liveId: live?.liveId || s.liveId || null, cwd: run.cwd, engine: s.engine, local: s.local });
+  return true;
+}
+/** Çalıştırmanın gösterilecek adımı: sıradaki adım oturum açtıysa o, değilse oturumu olan son adım */
+function flowCurrentStep(run) {
+  for (let i = run.at; i >= 0; i--) if (run.steps[i].sessionId || run.steps[i].liveId) return i;
+  return -1;
+}
+
+function setFlows(flows, runs) {
+  const before = new Map(state.flowRuns.map((r) => [r.id, r.at]));
+  const here = flowStepOf(state.sessionId, state.liveId);
+  state.flows = Array.isArray(flows) ? flows : [];
+  state.flowRuns = Array.isArray(runs) ? runs : [];
+  const n = state.flowRuns.filter((r) => r.status === 'running' || r.status === 'waiting').length;
+  $('#flowsCount').hidden = !n;
+  $('#flowsCount').textContent = String(n);
+  // Bakılan adım bitti ve akış sıradaki adıma geçti: o adım oturumunu açınca ekran onu izler
+  if (here) {
+    const now = state.flowRuns.find((r) => r.id === here.run.id);
+    if (now && now.at > here.index && before.get(now.id) === here.index) flowsUi.follow = { runId: now.id, index: now.at };
+  }
+  followFlow();
+  renderFlowStrip();
+  if (flowsDlg.open && flowsUi.view === 'list') renderFlows();
+}
+function followFlow() {
+  const f = flowsUi.follow;
+  if (!f) return;
+  const run = state.flowRuns.find((r) => r.id === f.runId);
+  const here = flowStepOf(state.sessionId, state.liveId);
+  // Kullanıcı başka bir oturuma geçtiyse ya da akış durduysa izleme biter
+  if (!run || run.at !== f.index || run.status !== 'running' || here?.run.id !== f.runId) { flowsUi.follow = null; return; }
+  if (openFlowStep(run, f.index)) flowsUi.follow = null;
+}
+/** Sunucunun bir işlemin cevabında verdiği çalıştırmayı hemen uygular (ardından "state" olayı da gelir) */
+function applyFlowRun(run) {
+  if (!run?.id) return;
+  const runs = [...state.flowRuns];
+  const at = runs.findIndex((r) => r.id === run.id);
+  if (at >= 0) runs[at] = run; else runs.push(run);
+  setFlows(state.flows, runs);
+  renderSessions();
+}
+
+function flowError(r) {
+  const at = Number.isInteger(r.step) ? T('{n}. adım: ', { n: r.step + 1 }) : '';
+  const ref = r.ref || '';
+  const text = {
+    name: T('Akışa bir ad verin.'),
+    cwd: T('Akışın çalışacağı klasörü seçin (ya da Klasörsüz).'),
+    steps: T('En az bir adım ekleyin.'),
+    'too-many-steps': T('Bir akışta en fazla 12 adım olabilir.'),
+    'too-many': T('En fazla 30 akış kurulabilir.'),
+    'input-key': T('Bu girdi adı kullanılamıyor: {ref}', { ref }),
+    'step-name': T('Adıma bir ad verin.'),
+    'step-key': T('Adımın kısa adı kullanılamıyor: {ref}', { ref }),
+    'step-engine': T('Yapay zekâyı seçin.'),
+    'step-local': T('Yerel modeli seçin.'),
+    'step-prompt': T('İstemi yazın.'),
+    'step-session': T('Önceki adımın oturumunda sürmek için iki adımın yapay zekâsı aynı olmalı.'),
+    'step-ref': T('Tanınmayan yer tutucu: {ref}. Girdileri ve önceki adımların çıktılarını istemin altındaki düğmelerle ekleyebilirsiniz.', { ref }),
+    'local-link': T('Seçilen bağlantılardan biri yalnızca yerel modelle kullanılabilir.'),
+    'local-leak': T('{from}. adım yalnızca yerel modelle kullanılabilen bir bağlantının verisini taşıyor; bu veri yerel olmayan bir yapay zekâya gönderilemez. Bu adım için yerel bir model seçin.', { from: (r.from ?? 0) + 1 }),
+    input: T('Bütün girdileri doldurun.'),
+    'not-found': T('Akış bulunamadı.'),
+    state: T('Akış şu an bu işleme uygun değil.'),
+    busy: T('Bu oturumda bir işlem sürüyor; bitince yeniden deneyin.'),
+    running: T('Akış zaten çalışıyor.'),
+  }[r.error];
+  return `${at}${text || String(r.error || '?')}`;
+}
+
+// ----- Çalıştırma işlemleri -----
+async function approveFlow(id, output) {
+  const r = await sCall(`/api/flow-runs/${id}/approve`, typeof output === 'string' ? { output } : {});
+  applyFlowRun(r.run);
+  if (!r.ok) { notice(flowError(r)); return false; }
+  openFlowStep(r.run, r.run.at);
+  return true;
+}
+async function stopFlow(run) {
+  if (!confirm(T('"{name}" akışı durdurulsun mu? Kaldığı adımdan sonra sürdürebilirsiniz.', { name: run.name }))) return;
+  const r = await sCall(`/api/flow-runs/${run.id}/stop`, {});
+  applyFlowRun(r.run);
+}
+async function resumeFlow(run) {
+  const r = await sCall(`/api/flow-runs/${run.id}/resume`, {});
+  applyFlowRun(r.run);
+  if (!r.ok) return notice(flowError(r));
+  openFlowStep(r.run, r.run.at);
+}
+async function removeFlowRun(run) {
+  if (!confirm(T('"{name}" çalıştırması ve adım çıktıları silinsin mi? Adımların oturumları listede kalır.', { name: run.name }))) return;
+  const r = await sCall(`/api/flow-runs/${run.id}`, null, 'DELETE');
+  if (!r.ok) notice(flowError(r));
+}
+async function startFlow(flow, inputs) {
+  const r = await sCall(`/api/flows/${flow.id}/run`, { inputs });
+  applyFlowRun(r.run);
+  if (!r.ok) {
+    flowsUi.error = flowError(r);
+    // Çalıştırma kaydedildi ama ilk adım başlayamadı: listede "Sürdür" ile yeniden denenir
+    if (r.run) { flowsUi.view = 'list'; flowsUi.start = null; }
+    if (!flowsDlg.open) flowsDlg.showModal();
+    return renderFlows();
+  }
+  flowsUi.error = '';
+  if (!isGeneral(flow.cwd)) { setCollapsed(pathKey(flow.cwd), false); addProject(flow.cwd); }
+  if (flowsDlg.open) flowsDlg.close();
+  openFlowStep(r.run, r.run.at);
+}
+/** Akışın girdileri varsa önce onları sorar */
+function askFlowInputs(flow) {
+  flowsUi.error = '';
+  if (!flow.inputs.length) return startFlow(flow, {});
+  flowsUi.start = { flow, values: Object.fromEntries(flow.inputs.map((x) => [x.key, ''])) };
+  flowsUi.view = 'start';
+  renderFlows();
+}
+async function editFlowOutput(run) {
+  const r = await fetch(`/api/flow-runs/${run.id}/output/${run.at}`).then((x) => x.json()).catch(() => null);
+  if (!r?.ok) return notice(T('Adımın çıktısı okunamadı.'));
+  flowsUi.out = { runId: run.id, n: run.at + 1, name: run.steps[run.at].name, text: r.text };
+  flowsUi.view = 'out';
+  renderFlows();
+  if (!flowsDlg.open) flowsDlg.showModal();
+}
+
+// ----- Adım şeridi (açık oturum bir akışın adımıysa) -----
+function renderFlowStrip() {
+  const box = $('#flowStrip');
+  const hit = flowStepOf(state.sessionId, state.liveId);
+  if (!hit) { box.hidden = true; box.replaceChildren(); delete box.dataset.sig; return; }
+  const { run, index } = hit;
+  // Oturumun kayıtlı başlığı adım bitene kadar ilk mesajdır; üstte akışın ve adımın adı görünür
+  dom.sessionTitle.textContent = `${run.name} · ${index + 1}. ${run.steps[index].name}`;
+  // Oturum listesi her yenilendiğinde buraya gelinir; şerit yalnızca bir şey değiştiyse yeniden çizilir (düğmeler
+  // tıklanırken yerinden oynamasın)
+  const sig = JSON.stringify([run.id, run.name, run.status, run.at, run.error, index, getLang(), run.steps.map((s) => [s.name, s.status, s.sessionId, s.liveId, s.error, s.work, flowEngineName(s)])]);
+  if (!box.hidden && box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  const n = run.at + 1;
+  const act = (text, onclick, cls = 'btn small') => el('button', { class: cls, type: 'button', text, onclick });
+  const steps = el('div', { class: 'flow-steps' });
+  run.steps.forEach((s, i) => {
+    if (i) steps.append(el('span', { class: 'flow-line' }));
+    const st = flowStepState(run, i);
+    steps.append(el('button', {
+      class: `flow-step ${st} ${i === index ? 'current' : ''}`, type: 'button', disabled: !(s.sessionId || s.liveId),
+      title: `${i + 1}. ${s.name}\n${flowStateLabel(st)}${s.error ? `: ${s.error}` : ''}`, onclick: () => openFlowStep(run, i),
+    }, flowStepDot(run, i), el('span', { class: 'flow-step-text' }, el('b', { text: s.name }), el('small', { text: `${flowEngineName(s)} · ${s.work === 'agent' ? 'Agent' : 'Ask'}` }))));
+  });
+  const side = run.status === 'running' ? act(T('Akışı durdur'), () => stopFlow(run))
+    : run.status === 'done' ? el('span', { class: 'flow-done', text: T('Akış tamamlandı') }) : null;
+  const banner = (kind, title, hint, ...buttons) => el('div', { class: `flow-banner ${kind}` },
+    el('div', { class: 'flow-banner-text' }, el('b', { text: title }), hint && el('small', { text: hint })),
+    el('div', { class: 'flow-banner-actions' }, ...buttons));
+  const note = run.status === 'waiting'
+    ? banner('wait', T('{n}. adım bitti, onayınızı bekliyor', { n }),
+      T('Onaylarsanız {next}. adım bu çıktıyla başlar. Önce bu oturumda ek istek yazarak çıktıyı yenileyebilirsiniz.', { next: n + 1 }),
+      act(T('Onayla ve devam et'), () => approveFlow(run.id), 'btn small primary'), act(T('Çıktıyı düzenle'), () => editFlowOutput(run)), act(T('Akışı durdur'), () => stopFlow(run)))
+    : run.status === 'error'
+      ? banner('err', T('{n}. adım tamamlanamadı', { n }), run.error, act(T('Yeniden dene'), () => resumeFlow(run), 'btn small primary'))
+      : run.status === 'interrupted'
+        ? banner('', T('Atölye kapandığı için akış {n}. adımda yarım kaldı', { n }), '', act(T('Sürdür'), () => resumeFlow(run), 'btn small primary'))
+        : run.status === 'stopped'
+          ? banner('', T('Akış {n}. adımda durduruldu', { n }), '', act(T('Sürdür'), () => resumeFlow(run), 'btn small primary'))
+          : null;
+  box.replaceChildren(...[el('div', { class: 'flow-row' }, el('span', { class: 'flow-name', title: run.name }, icon(ICONS.route), el('span', { text: run.name })), steps, side), note].filter(Boolean));
+  box.hidden = false;
+  // Dar ekranda şerit kendi içinde kayar: bakılan adım görünür olsun
+  const current = steps.querySelector('.current');
+  if (current && steps.scrollWidth > steps.clientWidth) steps.scrollLeft = Math.max(0, current.offsetLeft - steps.offsetLeft - 12);
+}
+
+// ----- Kenar çubuğu: adımlar akışın altında toplanır -----
+/** Klasörün oturum satırlarından akış adımlarını ayırır. nodes: akış grupları; rest: sıradan satırlar */
+function flowSidebar(dir, rows) {
+  if (!state.flowRuns?.length) return { nodes: [], rest: rows };
+  const here = flowStepOf(state.sessionId, state.liveId);
+  const mine = state.flowRuns.filter((r) => samePath(r.cwd, dir));
+  // En yeni üç çalıştırma, sürenler ve açık oturumun çalıştırması gruplanır; daha eskilerin oturumları sıradan satırdır
+  const recent = new Set(mine.slice(-3).map((r) => r.id));
+  const shown = mine.filter((r) => recent.has(r.id) || r.status === 'running' || r.status === 'waiting' || here?.run.id === r.id).reverse();
+  const used = new Set();
+  const nodes = [];
+  for (const run of shown) {
+    const done = run.steps.filter((s) => s.status === 'done').length;
+    const badge = run.status === 'waiting' ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') })
+      : run.status === 'error' ? el('span', { class: 'flow-dot error', title: run.error || T('Hata') }, '!') : null;
+    nodes.push(el('button', { class: 'session-item flow-head', type: 'button', title: run.name, onclick: () => openFlowStep(run, flowCurrentStep(run)) },
+      el('span', { class: 's-job' }, icon(ICONS.route)), el('span', { class: 's-title', text: run.name }), badge, el('span', { class: 's-time', text: `${done}/${run.steps.length}` })));
+    run.steps.forEach((s, i) => {
+      for (const r of rows) if ((s.sessionId && r.id === s.sessionId) || (s.liveId && (r.liveId === s.liveId || r.run?.liveId === s.liveId))) used.add(r);
+      const live = state.running.find((r) => (s.sessionId && r.sessionId === s.sessionId) || (s.liveId && r.liveId === s.liveId));
+      const active = here?.run.id === run.id && here.index === i;
+      const can = Boolean(s.sessionId || s.liveId);
+      nodes.push(el('button', { class: `session-item flow-item ${active ? 'active' : ''}`, type: 'button', disabled: !can, title: `${i + 1}. ${s.name}\n${flowEngineName(s)} · ${flowStateLabel(flowStepState(run, i))}`, onclick: () => openFlowStep(run, i) },
+        flowStepDot(run, i), el('span', { class: 's-title', text: s.name }),
+        // Adımın oturumu bir izin sorusunda bekliyorsa (dosya düzenleme, komut…)
+        live?.waiting && flowStepState(run, i) === 'running' ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') }) : null));
+    });
+  }
+  return { nodes, rest: rows.filter((r) => !used.has(r)) };
+}
+
+// ----- Pencere: liste, düzenleyici, girdiler, çıktı düzenleme -----
+async function openFlows() {
+  if (!links.status) await loadLinks();
+  flowsUi.view = 'list';
+  flowsUi.error = '';
+  renderFlows();
+  if (!flowsDlg.open) flowsDlg.showModal();
+}
+const renderFlows = () => ({ form: renderFlowForm, start: renderFlowStart, out: renderFlowOutput }[flowsUi.view] || renderFlowList)();
+
+function flowRunStatus(r) {
+  const n = r.at + 1;
+  switch (r.status) {
+    case 'running': return { text: T('{n}/{total}. adım çalışıyor: {name}', { n, total: r.steps.length, name: r.steps[r.at].name }), kind: '' };
+    case 'waiting': return { text: T('{n}. adım bitti, onayınızı bekliyor', { n }), kind: '' };
+    case 'done': return { text: T('Tamamlandı · {when}', { when: timeAgo(r.endedAt) }), kind: 'ok' };
+    case 'error': return { text: T('{n}. adım tamamlanamadı: {error}', { n, error: r.error || '?' }), kind: 'err' };
+    case 'interrupted': return { text: T('Atölye kapandığı için akış {n}. adımda yarım kaldı', { n }), kind: 'err' };
+    default: return { text: T('Akış {n}. adımda durduruldu', { n }), kind: '' };
+  }
+}
+
+function renderFlowList() {
+  $('#flowsTitle').textContent = T('Akışlar');
+  const act = (text, onclick, attrs = {}) => el('button', { class: 'btn small', type: 'button', text, onclick, ...attrs });
+  const flows = state.flows.map((f) => el('div', { class: 'job-row' },
+    el('div', { class: 'job-main' },
+      el('div', { class: 'job-name' }, el('b', { text: f.name })),
+      el('div', { class: 'job-meta', text: f.steps.map((s) => s.name).join(' → ') }),
+      el('div', { class: 'job-meta', text: [T('{n} adım', { n: f.steps.length }), isGeneral(f.cwd) ? T('Klasörsüz sohbet') : folderOf(f.cwd)].join(' · '), title: f.cwd })),
+    el('div', { class: 'job-actions' },
+      act(T('Çalıştır'), () => askFlowInputs(f)),
+      act(T('Düzenle'), () => editFlow(f)),
+      act(T('Sil'), async () => {
+        if (!confirm(T('"{name}" akışı silinsin mi? Çalıştırmaları ve oturumları listede kalır.', { name: f.name }))) return;
+        await sCall(`/api/flows/${f.id}`, null, 'DELETE');
+      }, { class: 'btn small danger' }))));
+  const runs = [...state.flowRuns].reverse().map((r) => {
+    const st = flowRunStatus(r);
+    const paused = ['error', 'stopped', 'interrupted'].includes(r.status);
+    return el('div', { class: 'job-row' },
+      el('div', { class: 'job-main' },
+        el('div', { class: 'job-name' }, el('b', { text: r.name })),
+        el('div', { class: `job-meta ${st.kind}`, text: st.text })),
+      el('div', { class: 'job-actions' },
+        flowCurrentStep(r) >= 0 && act(T('Oturumu aç'), () => openFlowStep(r, flowCurrentStep(r))),
+        r.status === 'waiting' && act(T('Onayla ve devam et'), () => approveFlow(r.id), { class: 'btn small primary' }),
+        paused && act(r.status === 'error' ? T('Yeniden dene') : T('Sürdür'), () => resumeFlow(r), { class: 'btn small primary' }),
+        (r.status === 'running' || r.status === 'waiting') && act(T('Durdur'), () => stopFlow(r)),
+        r.status !== 'running' && act(T('Sil'), () => removeFlowRun(r), { class: 'btn small danger' })));
+  });
+  $('#flowsBody').replaceChildren(...[
+    el('p', { class: 'links-intro', text: T('Akış, sırayla çalışan adımlardan oluşur. Her adım kendi oturumunda, seçtiğiniz yapay zekâ ve bağlantılarla çalışır; bitince son cevabı sıradaki adıma gider. İsterseniz bir adımdan sonra akış durup onayınızı bekler.') }),
+    flowsUi.error ? sNote(flowsUi.error, 'err') : null,
+    ...(flows.length ? flows : [sNote(T('Henüz akış yok.'))]),
+    el('div', { class: 'links-actions' }, el('button', { class: 'btn primary', type: 'button', text: T('Yeni akış'), onclick: () => editFlow(null) })),
+    runs.length ? el('h3', { class: 'flow-section', text: T('Son çalıştırmalar') }) : null,
+    ...runs,
+  ].filter(Boolean));
+}
+
+function renderFlowStart() {
+  const { flow, values } = flowsUi.start;
+  $('#flowsTitle').textContent = T('{name}: girdiler', { name: flow.name });
+  const fields = flow.inputs.map((x, i) => {
+    const input = sInput(values[x.key]);
+    input.oninput = () => { values[x.key] = input.value; };
+    input.onkeydown = (e) => { if (e.key === 'Enter') startFlow(flow, values); };
+    if (!i) setTimeout(() => input.focus(), 0);
+    return sField(x.label, input);
+  });
+  $('#flowsBody').replaceChildren(...[
+    el('p', { class: 'links-intro', text: T('Bu değerler adımların istemlerinde yerine konur.') }),
+    ...fields,
+    flowsUi.error ? sNote(flowsUi.error, 'err') : null,
+    el('div', { class: 'links-actions' },
+      el('button', { class: 'btn primary', type: 'button', text: T('Akışı başlat'), onclick: () => startFlow(flow, values) }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { flowsUi.view = 'list'; flowsUi.error = ''; renderFlows(); } })),
+  ].filter(Boolean));
+}
+
+function renderFlowOutput() {
+  const o = flowsUi.out;
+  $('#flowsTitle').textContent = T('Çıktıyı düzenle');
+  const area = el('textarea', { rows: '16', spellcheck: 'false' });
+  area.value = o.text;
+  $('#flowsBody').replaceChildren(
+    el('p', { class: 'links-intro', text: T('{n}. adımın ({name}) çıktısı. Sıradaki adıma burada düzelttiğiniz hâli gider; adımın oturumundaki konuşma değişmez.', { n: o.n, name: o.name }) }),
+    el('label', { class: 'links-field flow-out' }, area),
+    el('div', { class: 'links-actions' },
+      el('button', { class: 'btn primary', type: 'button', text: T('Onayla ve devam et'), onclick: async () => {
+        if (!area.value.trim()) return notice(T('Çıktı boş olamaz.'));
+        flowsDlg.close();
+        await approveFlow(o.runId, area.value);
+      } }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => flowsDlg.close() })));
+}
+
+// Yer tutucularda kullanılan kısa ad (sunucudaki keyOf ile aynı kural): "Kayıtları topla" → kayitlari_topla
+const FLOW_ASCII = { ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u' };
+function flowKey(name, taken) {
+  let k = String(name || '').toLocaleLowerCase('tr-TR').replace(/[çğıöşü]/g, (c) => FLOW_ASCII[c])
+    .normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (!/^[a-z]/.test(k)) k = k ? `adim_${k}` : 'adim';
+  k = k.slice(0, 24).replace(/_+$/, '');
+  let out = k;
+  for (let n = 2; taken.has(out) || out === 'onceki' || out === 'cikti'; n++) out = `${k.slice(0, 21).replace(/_+$/, '')}_${n}`;
+  return out;
+}
+/** Adı yazılmış ama kısa adı olmayan adımlara kısa ad verir (sonradan ad değişse de kısa ad kalır: başvurular bozulmasın) */
+function ensureFlowKeys(f) {
+  const taken = new Set([...f.inputs.map((x) => x.key), ...f.steps.map((s) => s.key)].filter(Boolean));
+  for (const s of f.steps) if (!s.key && s.name.trim()) { s.key = flowKey(s.name, taken); taken.add(s.key); }
+}
+/** "Önceki adımın oturumunda sür" ancak iki adımın yapay zekâsı aynıysa kalır */
+function fixFlowSessions(f) {
+  f.steps.forEach((s, i) => { if (s.session === 'same' && (!i || f.steps[i - 1].ekey !== s.ekey)) s.session = 'new'; });
+}
+
+function editFlow(flow) {
+  const opts = flowEngineOptions();
+  const first = opts.find((o) => o.key === activeEngineKey()) || opts[0];
+  const blank = () => ({ key: '', name: '', ekey: first?.key || 'copilot', work: 'ask', session: 'new', gate: 'auto', links: [], prompt: '' });
+  flowsUi.form = flow
+    ? { id: flow.id, name: flow.name, cwd: flow.cwd, inputs: flow.inputs.map((x) => ({ ...x })), steps: flow.steps.map((s) => ({ key: s.key, name: s.name, ekey: flowEngineKey(s), work: s.work, session: s.session, gate: s.gate, links: [...s.links], prompt: s.prompt })) }
+    : { id: null, name: '', cwd: state.selectedProject || state.cwd || state.config.generalDir, inputs: [], steps: [blank()] };
+  flowsUi.form.blank = blank;
+  flowsUi.open = flow ? -1 : 0;
+  flowsUi.error = '';
+  flowsUi.addInput = '';
+  flowsUi.view = 'form';
+  renderFlows();
+}
+
+function renderFlowForm() {
+  const f = flowsUi.form;
+  $('#flowsTitle').textContent = f.id ? T('Akışı düzenle') : T('Yeni akış');
+  const opts = flowEngineOptions();
+  const engineOf = (s) => opts.find((o) => o.key === s.ekey) || { engine: 'copilot' };
+  const chip = (text, cls = '') => el('span', { class: `flow-chip ${cls}`, text });
+  const tool = (title, paths, onclick, disabled) => el('button', { class: 'icon-btn', type: 'button', title, 'aria-label': title, disabled, onclick: (e) => { e.stopPropagation(); onclick(); } }, icon(paths));
+  const select = (value, options, onchange) => {
+    const sel = el('select', { onchange: (e) => onchange(e.target.value) }, ...options.map(([v, label, off]) => el('option', { value: v, text: label, disabled: off })));
+    sel.value = value;
+    return sel;
+  };
+
+  const name = sInput(f.name, { placeholder: T('ör. Sürüm notu') });
+  name.oninput = () => { f.name = name.value; };
+
+  const folder = el('div', { class: 'job-folder' },
+    el('span', { class: 'job-folder-path', text: isGeneral(f.cwd) ? T('Klasörsüz sohbet') : f.cwd }),
+    el('button', { class: 'btn small', type: 'button', text: T('Klasör seç…'), onclick: async () => {
+      const dir = await pickFolder({ start: isGeneral(f.cwd) ? state.cwd : f.cwd, title: T('Akışın adımları hangi klasörde çalışsın?'), ok: T('Bu klasörü seç') });
+      if (dir) { f.cwd = dir; renderFlowForm(); }
+    } }),
+    !isGeneral(f.cwd) && el('button', { class: 'btn small', type: 'button', text: T('Klasörsüz'), onclick: () => { f.cwd = state.config.generalDir; renderFlowForm(); } }));
+
+  // Girdiler: akış başlatılırken sorulur; istemde {{kısa ad}} olarak geçer
+  const addInput = sInput(flowsUi.addInput, { placeholder: T('ör. Sürüm') });
+  const add = () => {
+    const label = addInput.value.trim();
+    if (!label || f.inputs.length >= 8) return;
+    const taken = new Set([...f.inputs.map((x) => x.key), ...f.steps.map((s) => s.key)].filter(Boolean));
+    f.inputs.push({ key: flowKey(label, taken), label });
+    flowsUi.addInput = '';
+    renderFlowForm();
+  };
+  addInput.oninput = () => { flowsUi.addInput = addInput.value; };
+  addInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+  const inputs = el('div', { class: 'flow-inputs' },
+    ...f.inputs.map((x, i) => el('span', { class: 'flow-chip input', title: `{{${x.key}}}` }, el('span', { text: x.label }),
+      el('button', { type: 'button', title: T('Kaldır'), 'aria-label': T('Kaldır'), onclick: () => { f.inputs.splice(i, 1); renderFlowForm(); } }, '×'))),
+    el('span', { class: 'flow-add-input' }, addInput, el('button', { class: 'btn small', type: 'button', text: T('Girdi ekle'), onclick: add })));
+
+  const steps = f.steps.map((s, i) => {
+    const open = flowsUi.open === i;
+    const last = i === f.steps.length - 1;
+    const move = (to) => { f.steps.splice(to, 0, f.steps.splice(i, 1)[0]); fixFlowSessions(f); flowsUi.open = open ? to : -1; renderFlowForm(); };
+    const title = el('b', { class: 'flow-ed-name', text: s.name || T('Adsız adım') });
+    const head = el('div', { class: 'flow-ed-head', role: 'button', tabindex: '0', 'aria-expanded': String(open), 'aria-label': `${i + 1}. ${s.name || T('Adsız adım')}`,
+      onclick: () => { flowsUi.open = open ? -1 : i; renderFlowForm(); },
+      onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flowsUi.open = open ? -1 : i; renderFlowForm(); } } },
+      el('span', { class: 'job-step-n', text: String(i + 1) }),
+      title,
+      !open && el('span', { class: 'flow-ed-chips' }, chip(engineOf(s).name || ''), chip(s.work === 'agent' ? 'Agent' : 'Ask', s.work), ...s.links.map((id) => chip(LINKS[id]?.name || id))),
+      el('span', { class: 'flow-ed-gate', text: last ? '' : s.gate === 'approve' ? T('onay bekler') : T('otomatik devam') }),
+      el('span', { class: 'flow-ed-tools' },
+        tool(T('Yukarı taşı'), ICONS.up, () => move(i - 1), !i),
+        tool(T('Aşağı taşı'), ICONS.down, () => move(i + 1), last),
+        tool(T('Adımı sil'), ICONS.trash, () => { f.steps.splice(i, 1); fixFlowSessions(f); flowsUi.open = -1; renderFlowForm(); }, f.steps.length < 2),
+        el('span', { class: `p-chevron ${open ? 'open' : ''}` }, icon(ICONS.chevron))));
+    if (!open) return el('div', { class: 'flow-ed-step' }, head);
+
+    const stepName = sInput(s.name, { placeholder: T('ör. Kayıtları topla') });
+    // Ad yazılırken form yeniden çizilmez (sonraki tıklama boşa gitmesin); yalnızca başlık güncellenir
+    stepName.oninput = () => { s.name = stepName.value; title.textContent = s.name || T('Adsız adım'); };
+    stepName.onchange = () => ensureFlowKeys(f);
+
+    const engineSel = select(s.ekey, opts.map((o) => [o.key, o.label || o.name]), (v) => {
+      s.ekey = v;
+      s.links = s.links.filter((id) => jobLinkChoices(engineOf(s).engine).includes(id));
+      fixFlowSessions(f);
+      renderFlowForm();
+    });
+    const workSel = select(s.work, [['ask', T('Ask: yalnızca okur')], ['agent', T('Agent: dosya düzenler, komut çalıştırır')]], (v) => { s.work = v; });
+    const sameOk = i > 0 && f.steps[i - 1].ekey === s.ekey;
+    const sessionSel = select(s.session, [['new', T('Yeni oturum (temiz bağlam)')], ['same', T('Önceki adımın oturumunda sür'), !sameOk]], (v) => { s.session = v; });
+    const gateSel = select(s.gate, [['auto', T('Otomatik devam et')], ['approve', T('Onayımı bekle')]], (v) => { s.gate = v; });
+
+    const choices = jobLinkChoices(engineOf(s).engine);
+    const linkBox = choices.length
+      ? el('div', { class: 'job-checks' }, ...choices.map((id) => {
+        const box = el('input', { type: 'checkbox' });
+        box.checked = s.links.includes(id);
+        box.onchange = () => { s.links = box.checked ? [...s.links, id].slice(0, 4) : s.links.filter((x) => x !== id); renderFlowForm(); };
+        return el('label', { class: 'job-check' }, box, el('span', { text: LINKS[id].name }));
+      }))
+      : el('small', { class: 'job-hint', text: T('Bu yapay zekâ için kurulu bağlantı yok. Gerekirse sağ üstteki Bağlantılar\'dan ekleyin.') });
+
+    const prompt = el('textarea', { rows: '4', placeholder: i ? T('Bu adım ne yapsın? ör. "Şu kayıtlardan sürüm notu yaz."') : T('Bu adım ne yapsın? ör. "Bu sürümde kapanan Jira kayıtlarını listele."') });
+    prompt.value = s.prompt;
+    prompt.oninput = () => { s.prompt = prompt.value; };
+    // Yer tutucu düğmeleri: tıklanınca imlecin olduğu yere yazılır
+    const insert = (text) => {
+      const a = prompt.selectionStart ?? prompt.value.length;
+      prompt.setRangeText(text, a, prompt.selectionEnd ?? a, 'end');
+      s.prompt = prompt.value;
+      prompt.focus();
+    };
+    const refs = [
+      ...f.inputs.map((x) => [`{{${x.key}}}`, x.label]),
+      ...(i ? [['{{onceki}}', T('önceki adımın çıktısı')]] : []),
+      ...f.steps.map((p, n) => (n < i - 1 && p.key ? [`{{${p.key}.cikti}}`, T('{n}. adımın çıktısı', { n: n + 1 })] : null)).filter(Boolean),
+    ];
+    const refRow = refs.length ? el('div', { class: 'flow-refs' }, el('small', { text: T('Ekle:') }),
+      ...refs.map(([text, label]) => el('button', { class: 'flow-chip ref', type: 'button', title: text, text: label, onclick: () => insert(text) }))) : null;
+
+    return el('div', { class: 'flow-ed-step open' }, head, el('div', { class: 'flow-ed-body' },
+      sField(T('Adımın adı'), stepName),
+      el('div', { class: 'flow-ed-grid' },
+        sField(T('Yapay zekâ'), engineSel),
+        sField(T('Çalışma kipi'), workSel),
+        sField(T('Oturum'), sessionSel)),
+      el('div', { class: 'links-field' }, el('span', { text: T('Bağlantılar') }), linkBox),
+      sField(T('İstem'), prompt, i ? T('Hiçbir çıktıya başvurmazsanız önceki adımın çıktısı kendiliğinden eklenir.') : ''),
+      refRow,
+      sField(T('Adım bitince'), gateSel, last ? T('Son adımda akış biter; bu seçim, arkasına adım eklerseniz geçerli olur.') : '')));
+  });
+
+  $('#flowsBody').replaceChildren(...[
+    sField(T('Akışın adı'), name),
+    el('div', { class: 'links-field' }, el('span', { text: T('Klasör') }), folder),
+    el('div', { class: 'links-field' }, el('span', { text: T('Başlatırken sorulacak girdiler') }), inputs),
+    el('div', { class: 'flow-ed-steps' }, ...steps.flatMap((node, i) => (i ? [el('div', { class: 'flow-ed-arrow' }, icon(ICONS.down)), node] : [node]))),
+    el('div', { class: 'links-actions' }, el('button', { class: 'btn small', type: 'button', text: T('Adım ekle'), disabled: f.steps.length >= 12, onclick: () => {
+      // Yeni adım bir öncekinin yapay zekâsıyla başlar (çoğu akış tek motorla kurulur)
+      f.steps.push({ ...f.blank(), ekey: f.steps.at(-1)?.ekey || f.blank().ekey });
+      flowsUi.open = f.steps.length - 1;
+      renderFlowForm();
+    } })),
+    flowsUi.error ? sNote(flowsUi.error, 'err') : null,
+    el('div', { class: 'links-actions' },
+      el('button', { class: 'btn primary', type: 'button', text: T('Kaydet'), onclick: () => saveFlow(false) }),
+      el('button', { class: 'btn', type: 'button', text: T('Kaydet ve çalıştır'), onclick: () => saveFlow(true) }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { flowsUi.view = 'list'; flowsUi.error = ''; renderFlows(); } })),
+  ].filter(Boolean));
+  if (!f.id && !f.name) name.focus();
+}
+
+async function saveFlow(run) {
+  const f = flowsUi.form;
+  ensureFlowKeys(f);
+  const opts = flowEngineOptions();
+  const body = {
+    id: f.id || undefined, name: f.name, cwd: f.cwd, inputs: f.inputs,
+    steps: f.steps.map((s) => {
+      const o = opts.find((x) => x.key === s.ekey);
+      return { key: s.key || undefined, name: s.name, engine: o?.engine, local: o?.local || null, work: s.work, links: s.links, linkHint: jobLinkHint(s.links), prompt: s.prompt, session: s.session, gate: s.gate };
+    }),
+  };
+  const r = await sCall('/api/flows', body);
+  if (!r.ok) {
+    flowsUi.error = flowError(r);
+    if (Number.isInteger(r.step)) flowsUi.open = r.step; // sorunlu adım açılır
+    return renderFlowForm();
+  }
+  if (!isGeneral(r.flow.cwd)) { setCollapsed(pathKey(r.flow.cwd), false); addProject(r.flow.cwd); }
+  state.flows = [...state.flows.filter((x) => x.id !== r.flow.id), r.flow];
+  flowsUi.view = 'list';
+  flowsUi.error = '';
+  if (run) return askFlowInputs(r.flow);
+  renderFlows();
+}
+
+$('#flowsBtn').onclick = () => openFlows();
+$('#flowsClose').onclick = () => flowsDlg.close();
+flowsDlg.addEventListener('click', (e) => { if (e.target === flowsDlg) flowsDlg.close(); });
 
 // ---------- Bağlam doldu ----------
 // Konuşma modelin bir seferde okuyabileceğinden uzunsa (ör. çok büyük bir araç çıktısından sonra) her yeni istek aynı

@@ -87,6 +87,11 @@
           <span data-i18n>İşler</span>
           <span class="links-count" id="jobsCount" hidden></span>
         </button>
+        <button class="links-btn jobs-btn" id="flowsBtn" type="button" title="Akışlar: adımları sırayla çalışan işler kurun; her adım kendi oturumunda çalışır ve çıktısı sonraki adıma gider" data-i18n-attr="title">
+          <svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.5 5H15a3.5 3.5 0 0 1 0 7H9a3.5 3.5 0 0 0 0 7h6.5"/></svg>
+          <span data-i18n>Akışlar</span>
+          <span class="links-count" id="flowsCount" hidden></span>
+        </button>
         <div class="engine-wrap" id="engineWrap">
           <button class="engine-btn" id="engineBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Yapay zekâ motoru: yeni oturumların motorunu ve listede hangi motorların oturumlarının görüneceğini seçin" data-i18n-attr="title">
             <span class="engine-btn-icon" id="engineBtnIcon"></span>
@@ -129,6 +134,9 @@
         </div>
         <div class="conn" id="connState" title="Bağlantı durumu" data-i18n-attr="title"><span class="dot"></span><span class="label">Bağlanıyor</span></div>
       </header>
+
+      <!-- Açık oturum bir akışın adımıysa: adım şeridi ve (onay, hata, durma hâlinde) ne yapılacağı -->
+      <div class="flow-strip" id="flowStrip" hidden></div>
 
       <section class="transcript" id="transcript" aria-live="polite">
         <div class="empty" id="emptyState">
@@ -283,6 +291,16 @@
         <button class="icon-btn" id="jobsClose" type="button" aria-label="Pencereyi kapat" data-i18n-attr="aria-label"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <div class="links-body" id="jobsBody"></div>
+    </div>
+  </dialog>
+
+  <dialog id="flowsDialog" class="dialog links-dialog commands-dialog jobs-dialog flows-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-head">
+        <h2 id="flowsTitle"></h2>
+        <button class="icon-btn" id="flowsClose" type="button" aria-label="Pencereyi kapat" data-i18n-attr="aria-label"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="links-body" id="flowsBody"></div>
     </div>
   </dialog>
 

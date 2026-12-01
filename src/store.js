@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadJob } from './jobs.js';
+import { loadFlow, loadRun, MAX_FLOWS, MAX_RUNS } from './akis.js';
 
 const DIR = path.join(os.homedir(), '.atolye');
 // ATOLYE_STATE_FILE: testlerde gerçek proje listesine dokunmamak için
@@ -47,7 +48,10 @@ function normalize(d = {}) {
   const jobs = (Array.isArray(d.jobs) ? d.jobs : []).map(loadJob).filter(Boolean).slice(0, 50);
   // İşlerin oturumlarının varsayılan klasörü (kullanıcı bir kez seçer; yeni işler orada çalışır)
   const jobsDir = str(d.jobsDir);
-  return { projects, collapsed: [...new Set(strings(d.collapsed))], cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, jobs, jobsDir };
+  // Akışlar ve çalıştırmaları (bkz. akis.js)
+  const flows = (Array.isArray(d.flows) ? d.flows : []).map(loadFlow).filter(Boolean).slice(0, MAX_FLOWS);
+  const flowRuns = (Array.isArray(d.flowRuns) ? d.flowRuns : []).map(loadRun).filter(Boolean).slice(-MAX_RUNS);
+  return { projects, collapsed: [...new Set(strings(d.collapsed))], cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, jobs, jobsDir, flows, flowRuns };
 }
 
 export class StateStore {
@@ -97,6 +101,39 @@ export class StateStore {
     if (this.data.jobs.length !== before) this.#save(true);
   }
 
+  // ---------- Akışlar ve çalıştırmaları ----------
+  flows() {
+    return structuredClone(this.data.flows);
+  }
+  setFlow(flow) {
+    const at = this.data.flows.findIndex((f) => f.id === flow.id);
+    if (at >= 0) this.data.flows[at] = structuredClone(flow);
+    else this.data.flows.push(structuredClone(flow));
+    this.#save(true);
+    return flow;
+  }
+  deleteFlow(id) {
+    const before = this.data.flows.length;
+    this.data.flows = this.data.flows.filter((f) => f.id !== id);
+    if (this.data.flows.length !== before) this.#save(true);
+  }
+  flowRuns() {
+    return structuredClone(this.data.flowRuns);
+  }
+  /** Çalıştırmayı ekler ya da değiştirir; her adım değişikliği açık sekmelere bildirilir (adım şeridi oradan çizilir) */
+  setFlowRun(run) {
+    const at = this.data.flowRuns.findIndex((r) => r.id === run.id);
+    if (at >= 0) this.data.flowRuns[at] = structuredClone(run);
+    else this.data.flowRuns.push(structuredClone(run));
+    this.#save(true);
+    return run;
+  }
+  deleteFlowRun(id) {
+    const before = this.data.flowRuns.length;
+    this.data.flowRuns = this.data.flowRuns.filter((r) => r.id !== id);
+    if (this.data.flowRuns.length !== before) this.#save(true);
+  }
+
   addProject(dir) {
     if (!str(dir) || this.data.projects.some((p) => key(p) === key(dir))) return this.data;
     this.data.projects.push(dir);
@@ -143,6 +180,9 @@ export class StateStore {
   importLocal({ projects, collapsed }) {
     const merged = normalize({ ...this.data, projects: [...this.data.projects, ...strings(projects)], collapsed: [...this.data.collapsed, ...strings(collapsed)] });
     const changed = merged.projects.length !== this.data.projects.length || merged.collapsed.length !== this.data.collapsed.length;
+    // Yeniden düzeltme "çalışıyor" durumunu "yarım kaldı"ya çevirir; süren akışın kaydı olduğu gibi kalır
+    merged.flows = this.data.flows;
+    merged.flowRuns = this.data.flowRuns;
     this.data = merged;
     if (changed) this.#save(true);
     return this.data;

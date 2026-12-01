@@ -8,6 +8,8 @@ export const EN = {
   'Konuşma kaydı okunamadı ya da boş.': 'The conversation record could not be read or is empty.',
   'Yerel model özet yazmadı (cevap gelmedi).': 'The local model did not write a summary (no answer).',
   'Klasör bulunamadı: {dir}': 'Folder not found: {dir}',
+  'GitHub Copilot CLI bulunamadı.': 'GitHub Copilot CLI was not found.',
+  'Bu adımın yerel modeli artık tanımlı değil (Ayarlar > Yerel LLM).': 'The local model of this step is no longer defined (Settings > Local LLM).',
   'Aktif oturum yok': 'No active session',
   'Seçilen yerel model artık tanımlı değil': 'The selected local model is no longer defined',
   'Şu an bir işlem sürüyor; bitince yeniden deneyin.': 'Something is still running; try again when it finishes.',
