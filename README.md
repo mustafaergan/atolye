@@ -281,7 +281,11 @@ başka bir sürücüye taşınmışsa gerçek yerleri açılır.
 **Sohbetlerde arama:** kenar çubuğundaki arama kutusu bütün proje klasörlerindeki sohbetlerin (Claude, Copilot, yerel)
 başlıklarında ve mesaj metinlerinde arar; sonuçta eşleşen bölüm vurgulanır, tıklayınca sohbet açılır. Araç çıktıları
 aranmaz. **Sıralama:** kenar çubuğunda proje klasörleri ve bir klasörün içindeki sohbetler sürüklenip bırakılarak
-sıralanır (klasörsüz sohbet hep en üstte kalır).
+sıralanır (klasörsüz sohbet hep en üstte kalır). **Favori:** bir sohbetin üzerine gelince çıkan yıldıza tıklayınca sohbet
+favori olur: yıldızı hep görünür, klasörünün listesinde üstte durur, "N oturum daha" sınırının dışında kalsa da listelenir
+ve Ayarlar'daki eski oturum temizliğinde silinmez. Yıldıza yeniden tıklamak favoriden çıkarır. **Klasörü kaldırma:**
+altında sohbet olan klasör listeden kaldırılırken onay sorulur (sohbetler silinmez, klasör yeniden eklenince geri gelir);
+boş klasör sorulmadan kaldırılır.
 
 **Soru işaretleri:** konuşmanın sağ kenarında her sorunuz için küçük bir çizgi durur; üzerine gelince sorunun başı
 görünür, tıklayınca o soruya gidilir. Ekranda okunan bölümün sorusu vurgulanır (tek soruluk konuşmada gösterilmez).

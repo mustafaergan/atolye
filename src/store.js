@@ -44,6 +44,8 @@ function normalize(d = {}) {
   // Kullanıcının elle sıraladığı oturumlar: { <klasör anahtarı>: [oturum kimlikleri, üstten alta] }
   const sessionOrder = {};
   if (d.sessionOrder && typeof d.sessionOrder === 'object') for (const [k, v] of Object.entries(d.sessionOrder)) { const ids = strings(v).slice(0, 500); if (ids.length) sessionOrder[k] = ids; }
+  // Favori oturumların kimlikleri: kenar çubuğunda yıldızlıdır, klasöründe üstte durur, toplu temizlikte silinmez
+  const favorites = [...new Set(strings(d.favorites))].slice(-2000);
   // Zamanlanmış işler (bkz. jobs.js)
   const jobs = (Array.isArray(d.jobs) ? d.jobs : []).map(loadJob).filter(Boolean).slice(0, 50);
   // İşlerin oturumlarının varsayılan klasörü (kullanıcı bir kez seçer; yeni işler orada çalışır)
@@ -51,7 +53,7 @@ function normalize(d = {}) {
   // Akışlar ve çalıştırmaları (bkz. akis.js)
   const flows = (Array.isArray(d.flows) ? d.flows : []).map(loadFlow).filter(Boolean).slice(0, MAX_FLOWS);
   const flowRuns = (Array.isArray(d.flowRuns) ? d.flowRuns : []).map(loadRun).filter(Boolean).slice(-MAX_RUNS);
-  return { projects, collapsed: [...new Set(strings(d.collapsed))], cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, jobs, jobsDir, flows, flowRuns };
+  return { projects, collapsed: [...new Set(strings(d.collapsed))], cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns };
 }
 
 export class StateStore {
@@ -256,6 +258,17 @@ export class StateStore {
     const list = strings(ids).slice(0, 500);
     if (list.length) this.data.sessionOrder[key(dir)] = list; else delete this.data.sessionOrder[key(dir)];
     this.#save(false);
+  }
+
+  // ---------- Favori oturumlar ----------
+  isFavorite(id) { return this.data.favorites.includes(id); }
+
+  /** Oturumu favorilere ekler ya da çıkarır; değişiklik açık sekmelere bildirilir */
+  setFavorite(id, on) {
+    if (!str(id) || Boolean(on) === this.isFavorite(id)) return this.data;
+    this.data.favorites = on ? [...this.data.favorites, id].slice(-2000) : this.data.favorites.filter((x) => x !== id);
+    this.#save(true);
+    return this.data;
   }
 
   /** Listeyi kullanıcının sırasına göre dizer: sıralanmamış (yeni) oturumlar tarihe göre üstte, sıralananlar kendi sırasında */

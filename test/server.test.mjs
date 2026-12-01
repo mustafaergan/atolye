@@ -3,6 +3,7 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
@@ -100,5 +101,27 @@ test('arka arkaya iki oturum istenince son istenen açılır', async () => {
   const opened = events.filter((e) => e.type === 'opened');
   assert.ok(opened.length >= 1 && opened.length <= 3);
   assert.equal(new Set(opened.map((e) => e.liveId)).size, opened.length);
+  ws.close();
+});
+
+test('favori oturum: yıldız diske yazılır, açık sekmelere duyurulur; oturum silinince favoriden de çıkar', async () => {
+  // fetch yerine node:http: fetch'in açık tuttuğu bağlantılar Windows'ta --test-force-exit kapanışını düşürüyor
+  const call = (method, p, body) => new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : '';
+    const req = http.request({ host: '127.0.0.1', port, path: p, method, agent: false,
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data), origin: `http://127.0.0.1:${port}` } }, (res) => {
+      let text = '';
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => resolve(JSON.parse(text)));
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+  const { ws, events } = await connect();
+  assert.deepEqual((await call('POST', '/api/state/favorite', { id: 'fav-1', on: true })).favorites, ['fav-1']);
+  await until(() => events.some((e) => e.type === 'state' && e.state.favorites.includes('fav-1')));
+  assert.deepEqual((await call('POST', '/api/state/favorite', { on: true })).favorites, ['fav-1']); // kimliksiz istek yok sayılır
+  await call('DELETE', `/api/sessions/fav-1?dir=${encodeURIComponent(process.cwd())}&engine=yerel`);
+  assert.deepEqual((await call('GET', '/api/state')).favorites, []);
   ws.close();
 });

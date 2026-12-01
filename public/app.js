@@ -47,6 +47,7 @@ const ICONS = {
   pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  star: '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.2-4.1 5.8-.8z"/>',
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   down: '<path d="M12 5v14M5 12l7 7 7-7"/>',
   chat: '<path d="M21 12a8.5 8.5 0 0 1-12.4 7.5L3.5 21l1.4-4.6A8.5 8.5 0 1 1 21 12z"/>',
@@ -1853,6 +1854,7 @@ function applyServerState(st, { load = true, render = true } = {}) {
   // Bu sekmede açık olan klasör listede kalsın (başka sekmede kaldırılmış olsa bile)
   if (state.cwd && !state.projects.some((p) => samePath(p, state.cwd))) state.projects.push(state.cwd);
   state.collapsed = new Set(Array.isArray(st.collapsed) ? st.collapsed : []);
+  state.favorites = new Set(Array.isArray(st.favorites) ? st.favorites : []);
   if (load) for (const p of state.projects) if (!before.has(pathKey(p))) loadSessions(p);
   if (render) renderSessions();
 }
@@ -1878,8 +1880,20 @@ state.projects = [];
 state.collapsed = new Set();
 state.expanded = new Set(); // "daha fazla göster" açılan projeler
 state.sessionsByDir = new Map(); // pathKey -> oturumlar
+state.favorites = new Set(); // favori oturumların kimlikleri
 
 const sessionsOf = (dir) => state.sessionsByDir.get(pathKey(dir)) || [];
+
+// Favori oturum: yıldızlıdır, klasörünün listesinde üstte durur ve "N oturum daha" sınırının dışında kalsa da görünür.
+// Liste diskte tutulur (durum.json); sunucu değişikliği öteki sekmelere "state" olayıyla duyurur.
+const isFavorite = (id) => Boolean(id) && state.favorites.has(id);
+function toggleFavorite(s) {
+  const on = !isFavorite(s.id);
+  if (on) state.favorites.add(s.id);
+  else state.favorites.delete(s.id);
+  renderSessions();
+  api('/api/state/favorite', { id: s.id, on }).catch(() => {});
+}
 
 /** Projeyi listeye ekler; yeni eklendiyse true döner. */
 function addProject(dir, { load = true } = {}) {
@@ -1892,7 +1906,17 @@ function addProject(dir, { load = true } = {}) {
 
 function removeProject(dir) {
   const running = state.running.filter((r) => samePath(r.cwd, dir) && (r.busy || r.waiting)).length;
-  if (running && !confirm(T('{folder} klasöründe çalışan {n} oturum var. Yine de listeden kaldırılsın mı? (Çalışmaya devam ederler.)', { folder: folderOf(dir), n: running }))) return;
+  if (running) {
+    if (!confirm(T('{folder} klasöründe çalışan {n} oturum var. Yine de listeden kaldırılsın mı? (Çalışmaya devam ederler.)', { folder: folderOf(dir), n: running }))) return;
+  } else {
+    // Altında oturum olan klasör sorulmadan kaldırılmaz; boş klasör doğrudan kaldırılır. Henüz mesaj yazılmamış
+    // "Yeni oturum" satırı oturum sayılmaz. Liste daha yüklenmediyse oturum olup olmadığı bilinmez: yine sorulur.
+    const count = sessionRows(dir).filter((r) => r.id).length;
+    const note = T('(Oturumlar silinmez; klasörü yeniden eklediğinizde geri gelir.)');
+    const ask = count ? T('{folder} klasöründe {n} oturum var. Klasör listeden kaldırılsın mı?', { folder: folderOf(dir), n: count })
+      : state.sessionsByDir.has(pathKey(dir)) ? '' : T('{folder} klasörü listeden kaldırılsın mı?', { folder: folderOf(dir) });
+    if (ask && !confirm(`${ask}\n${note}`)) return;
+  }
   state.projects = state.projects.filter((p) => !samePath(p, dir));
   api('/api/state/projects', { op: 'remove', dir }).catch(() => {});
   if (samePath(dir, state.selectedProject) && !samePath(dir, state.cwd)) selectProject(state.cwd, { render: false });
@@ -1959,7 +1983,9 @@ function sessionRows(dir) {
     const other = !engineShown(r.engine || r.run?.engine || 'claude', r.local || r.run?.local, shown);
     if (other && !(r.run && (r.run.busy || r.run.waiting || r.run.tasks)) && !jobOf(r.id)) rows.splice(i, 1);
   }
-  rows.sort((a, b) => (b.run ? 1 : 0) - (a.run ? 1 : 0)); // kararlı sıralama: çalışanlar üste
+  // Kararlı sıralama: çalışanlar en üste, ardından favoriler; kalanlar sunucudan gelen sırada
+  const rank = (r) => (r.run ? 2 : 0) + (isFavorite(r.id) ? 1 : 0);
+  rows.sort((a, b) => rank(b) - rank(a));
 
   // Henüz mesaj yazılmamış yeni oturum da listede hemen görünsün
   if (samePath(dir, state.cwd) && !state.sessionId) {
@@ -1986,6 +2012,7 @@ function sessionRow(s) {
   const shown = shownEngines();
   const multi = shown.size > 1;
   const job = jobOf(s.id);
+  const fav = isFavorite(s.id);
   const item = el('button', { class: `session-item ${active ? 'active' : ''} ${job ? 'job' : ''}`, type: 'button', title: job ? `${s.title}\n${T('Zamanlanmış iş: {name}', { name: job.name })}` : s.title },
     // Birden çok motor listeleniyorsa hangisinin oturumu olduğu baştaki simgeden anlaşılır; tek motorda simge çıkmaz
     multi ? engineIcon(engine, local) : null,
@@ -1995,6 +2022,11 @@ function sessionRow(s) {
     // Tek motor listelenirken etiket yalnızca diğer motorda hâlâ çalışan oturumda çıkar
     !multi && !s.draft && !engineShown(engine, local, shown)
       ? el('span', { class: 's-engine', text: engineLabel(engine) })
+      : null,
+    // Yıldız: favoride hep görünür (dolu); diğer oturumlarda satırın üzerine gelince çıkar. Tıklayınca favori değişir.
+    s.id && !s.draft
+      ? el('span', { class: `s-fav ${fav ? 'on' : ''}`, role: 'button', 'aria-pressed': String(fav), title: T(fav ? 'Favorilerden çıkar' : 'Favorilere ekle'),
+        onclick: (e) => { e.stopPropagation(); toggleFavorite(s); } }, icon(ICONS.star))
       : null,
     el('span', { class: 's-time', text: timeAgo(s.lastModified) }),
     // Çalışan oturum açmadan da durdurulabilir (ekranda görünmeyen, arka planda süren işler için)
@@ -2052,8 +2084,8 @@ function renderSessions() {
       return group;
     }
     const showAll = state.expanded.has(k);
-    // Aktif ve çalışan oturumlar sınırın dışında kalsa da görünür
-    const visible = showAll ? rows : rows.filter((r, i) => i < SESSIONS_PER_PROJECT || r.run || r.draft || r.id === state.sessionId);
+    // Aktif, çalışan ve favori oturumlar sınırın dışında kalsa da görünür
+    const visible = showAll ? rows : rows.filter((r, i) => i < SESSIONS_PER_PROJECT || r.run || r.draft || r.id === state.sessionId || isFavorite(r.id));
     group.append(...visible.map(sessionRow));
     if (rows.length > visible.length || showAll) {
       group.append(el('button', { class: 'more-btn', type: 'button',
@@ -3059,7 +3091,7 @@ function settingsSessions() {
   };
   return [
     sessionUsageBox(),
-    el('p', { class: 'links-intro', text: T('Uzun süredir kullanılmayan oturumları toplu olarak silin. Atölye\'deki bütün proje klasörlerine bakılır; açık oturumlara dokunulmaz. Silinen oturum geri getirilemez.') }),
+    el('p', { class: 'links-intro', text: T('Uzun süredir kullanılmayan oturumları toplu olarak silin. Atölye\'deki bütün proje klasörlerine bakılır; açık oturumlara ve favorilere dokunulmaz. Silinen oturum geri getirilemez.') }),
     el('label', { class: 'settings-toggle' }, radio('days'), el('span', { class: 'settings-inline' }, days, T('gündür kullanılmayan oturumlar'))),
     el('label', { class: 'settings-toggle' }, radio('before'), el('span', { class: 'settings-inline' }, before, T('tarihinden önce son kez kullanılan oturumlar'))),
     el('div', { class: 'links-actions' },

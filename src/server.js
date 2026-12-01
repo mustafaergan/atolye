@@ -210,6 +210,12 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (typeof key === 'string' && key) store.setCollapsed(key, Boolean(collapsed));
     res.json(store.get());
   }));
+  // Favori oturum (kenar çubuğundaki yıldız)
+  app.post('/api/state/favorite', wrap(async (req, res) => {
+    const { id, on } = req.body || {};
+    if (typeof id === 'string' && id) store.setFavorite(id, Boolean(on));
+    res.json(store.get());
+  }));
   app.post('/api/state/remember', wrap(async (req, res) => {
     const { cwd, selected, open, engine, role } = req.body || {};
     res.json(store.remember({ cwd, selected, open, engine, role }));
@@ -455,7 +461,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.post('/api/sessions/cleanup', guard(async (req) => {
     const cutoff = settings.cleanupCutoff(req.body || {});
     const openIds = new Set([...manager.entries.values()].map((e) => e.agent.sessionId).filter(Boolean));
-    const old = settings.selectOld(await allSessions(req.query.lang), cutoff, openIds);
+    // Favori oturumlar ne kadar eski olursa olsun toplu temizlikte silinmez
+    const old = settings.selectOld(await allSessions(req.query.lang), cutoff, new Set([...openIds, ...store.get().favorites]));
     if (!req.body?.apply) return { ok: true, count: old.length, bytes: old.reduce((n, s) => n + (Number(s.size) || 0), 0), cutoff, sample: old.slice(0, 6).map((s) => ({ title: s.title, cwd: s.cwd, lastModified: s.lastModified })) };
     let deleted = 0;
     for (const s of old) {
@@ -926,6 +933,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Copilot oturumu: listeden kaldırılır (Copilot'un kendi kayıtlarına dokunulmaz)
     if (req.query.engine === 'copilot' || req.query.engine === 'acp') { store.deleteCopilotSession(req.params.id); transcript.remove(req.params.id); }
     else { await deleteSession(req.params.id, { dir }); store.deleteLocalSession(req.params.id); }
+    store.setFavorite(req.params.id, false);
     res.json({ ok: true });
   }));
 

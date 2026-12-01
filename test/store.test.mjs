@@ -50,6 +50,31 @@ test('proje değişiklikleri dinleyicilere duyurulur, hatırlananlar duyurulmaz'
   assert.deepEqual(seen, [1, 1]);
 });
 
+test('favori oturumlar saklanır, öteki sekmelere duyurulur; yinelenen istek dosyayı yeniden yazmaz', () => {
+  const file = tmpFile();
+  const a = new StateStore(file);
+  const seen = [];
+  a.onChange((st) => seen.push([...st.favorites]));
+  a.setFavorite('s1', true);
+  a.setFavorite('s2', true);
+  a.setFavorite('s1', true); // zaten favori: değişiklik yok, duyuru yok
+  a.setFavorite('', true);   // kimliksiz istek yok sayılır
+  assert.deepEqual(seen, [['s1'], ['s1', 's2']]);
+  assert.ok(a.isFavorite('s1'));
+
+  const b = new StateStore(file); // Atölye yeniden başladı
+  assert.deepEqual(b.get().favorites, ['s1', 's2']);
+  b.setFavorite('s1', false);
+  b.setFavorite('yok', false); // favori olmayan oturum: değişiklik yok
+  assert.deepEqual(new StateStore(file).get().favorites, ['s2']);
+
+  // Eski sürümün kaydında alan yoktur; bozuk değerler ayıklanır
+  fs.writeFileSync(file, JSON.stringify({ projects: [], favorites: ['x', 7, '', 'x'] }));
+  assert.deepEqual(new StateStore(file).get().favorites, ['x']);
+  fs.writeFileSync(file, JSON.stringify({ projects: [] }));
+  assert.deepEqual(new StateStore(file).get().favorites, []);
+});
+
 test('motor seçimi saklanmaz: her açılışta Copilot (eski kayıtlardaki seçim yok sayılır)', () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-eng-')), 'durum.json');
   // Eski sürümün kaydı: kullanıcı Claude Code'u seçmişti
