@@ -20,6 +20,10 @@ import { ensureInstalled, spawnMotor } from './motorlar.js';
 
 export const PROTOCOL_VERSION = 1;
 const isWin = process.platform === 'win32';
+// Oturum sürerken beklenmedik biçimde kapanan ajan yeniden başlatılır ve aynı oturum yüklenir. Sonsuz döngü olmasın diye:
+// yeniden başlatmadan sonraki bu süre içinde yine kapanırsa vazgeçilir; bir oturumda en çok REVIVE_MAX kez denenir.
+const REVIVE_GAP_MS = Number(process.env.ATOLYE_ACP_YENIDEN_ARALIK) || 60_000;
+const REVIVE_MAX = 5;
 export const COPILOT_MODEL_LABEL = 'GitHub Copilot';
 
 // Copilot CLI'ın yeri. Atölye bir kısayoldan ya da Windows açılışında başlatıldığında PATH güncel olmayabilir
@@ -136,7 +140,8 @@ export class AcpConnection {
     });
     child.on('exit', (code) => {
       const tail = this.lastError();
-      for (const w of this.waiting.values()) w.reject(new Error(`ACP ajanı kapandı (kod ${code})${tail ? `: ${tail}` : ''}`));
+      // exited: bekleyen isteğin sahibi (ör. süren tur) bunun sıradan bir hata değil, sürecin kapanması olduğunu bilsin
+      for (const w of this.waiting.values()) w.reject(Object.assign(new Error(`ACP ajanı kapandı (kod ${code})${tail ? `: ${tail}` : ''}`), { exited: true, tail }));
       this.waiting.clear();
       onExit?.(code);
     });
@@ -297,6 +302,10 @@ export class CopilotSession {
     this.loading = false;
     this.usage = null;
     this.promptCaps = {};
+    this.canLoad = false; // ajan kayıtlı oturumu yükleyebiliyor mu (session/load); çöküşten sonra toparlanmanın şartı
+    this.revives = 0; // bu oturumda çöküşten sonra kaç kez yeniden başlatıldı
+    this.lastRevive = 0;
+    this.reviving = false;
     this.planCount = 0;
     this.ready = null;
   }
@@ -333,10 +342,12 @@ export class CopilotSession {
       onExit: () => {
         // Bağlam değişirken bilerek kapatılan eski süreç hata sayılmaz
         if (this.closed || this.conn !== conn) return;
-        this.#setBusy(false);
-        this.#cancelPending();
         const tail = conn.lastError();
         if (tail) console.warn(`${this.tag} kapandı: ${tail}`);
+        // Oturum açıkken kapanan ajan: oturum bitirilmez, süreç yeniden başlatılıp aynı oturum yüklenir (bkz. #revive)
+        if (this.#canRevive()) { this.#revive(tail); return; }
+        this.#setBusy(false);
+        this.#cancelPending();
         this.emit({ type: 'error', message: this.acp
           ? msg(this.lang, '{name} beklenmedik şekilde kapandı', { name: this.agentName }) + (tail ? `\n${msg(this.lang, 'Programın son iletisi: {detail}', { detail: tail })}` : '')
           : msg(this.lang, 'Copilot CLI beklenmedik şekilde kapandı') });
@@ -356,6 +367,7 @@ export class CopilotSession {
     let opened = null;
 
     const canLoad = Boolean(init?.agentCapabilities?.loadSession);
+    this.canLoad = canLoad;
     let loaded = false;
     if (this.resume && canLoad) {
       // Copilot eski konuşmayı session/update mesajlarıyla yeniden gönderir
@@ -397,6 +409,60 @@ export class CopilotSession {
     if (this.wantContext && this.contextOpt.id && this.wantContext !== this.contextOpt.current) await this.setContext(this.wantContext).catch(() => {});
     this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'init', session_id: this.sessionId, permissionMode: this.permissionMode, model: this.#modelName() } });
     this.#drain();
+  }
+
+  /** "… beklenmedik şekilde kapandı" iletisi; tail: programın son hata satırları (varsa eklenir) */
+  #exitText(tail) {
+    const head = this.acp ? msg(this.lang, '{name} beklenmedik şekilde kapandı', { name: this.agentName }) : msg(this.lang, 'Copilot CLI beklenmedik şekilde kapandı');
+    return `${head}${tail ? `\n${msg(this.lang, 'Programın son iletisi: {detail}', { detail: tail })}` : ''}`;
+  }
+
+  /**
+   * Kapanan ajan yeniden başlatılabilir mi: oturum açılmış olmalı (açılışta çöken ajan yeniden denenmez), ajan kayıtlı
+   * oturumu yükleyebilmeli (yoksa konuşmayı hatırlamayan bir oturum açılırdı) ve art arda çökmüyor olmalı.
+   */
+  #canRevive() {
+    if (!this.booted || !this.sessionId || !this.canLoad) return false;
+    if (this.revives >= REVIVE_MAX) return false;
+    return !this.lastRevive || Date.now() - this.lastRevive >= REVIVE_GAP_MS;
+  }
+
+  /**
+   * Ajan süreci oturum sürerken beklenmedik biçimde kapandı: süreç yeniden başlatılır ve aynı oturum yüklenir (bağlam
+   * değişimindeki yeniden başlatma yolu). Konuşma ekranda kalır; ajanın yükleme sırasında yeniden gönderdiği eski mesajlar
+   * gösterilmez. Süren tur varsa hatayla biter (bkz. #drain) ve kullanıcı "Devam et" ile sürdürebilir; sıradaki mesajlar
+   * ajan hazır olunca gönderilir. Yeniden başlatılamazsa start() hatayı ve oturumun bittiğini bildirir.
+   */
+  async #revive(tail) {
+    const midTurn = Boolean(this.draining);
+    this.revives += 1;
+    this.lastRevive = Date.now();
+    this.reviving = true;
+    this.conn = null; // kapanan sürecin bağlantısı; yenisi #boot'ta kurulur
+    this.booted = false; // hazır olana kadar yeni istem gönderilmez (bkz. send, #drain)
+    this.#cancelPending();
+    // Sonucu gelmeden kalan araç kartları kapatılır (arayüzde "çalışıyor" görünüp kalmasın)
+    for (const tc of this.tools.values()) {
+      if (!this.cards.has(tc.toolCallId) || tc.done) continue;
+      tc.status = 'failed';
+      if (!resultText(tc)) tc.rawOutput = msg(this.lang, 'İşlem tamamlanmadan kesildi: {name} kapandı.', { name: this.agentName });
+      this.#finishTool(tc);
+    }
+    this.resume = this.sessionId;
+    this.skipReplay = true;
+    this.hadHistory = true;
+    this.wantModel = this.model || this.wantModel;
+    this.wantEffort = this.effort.current || this.wantEffort;
+    this.usage = null;
+    console.log(`${this.tag} beklenmedik şekilde kapandı; yeniden başlatılıyor (${this.revives}. kez)`);
+    this.start();
+    await this.ready;
+    this.reviving = false;
+    if (this.closed) return;
+    this.#sendCapabilities(); // yüklenen oturumda ajan seçenekleri yeniden bildirmeyebilir
+    const restarted = msg(this.lang, '{name} yeniden başlatıldı ve konuşma kaldığı yerden yüklendi.', { name: this.agentName });
+    // Tur sürerken kapandıysa sebep turun hata iletisinde zaten yazdı; boştayken kapandıysa burada söylenir
+    this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: midTurn ? restarted : `${this.#exitText(tail)}\n${restarted}` } });
   }
 
   // Copilot'a özgü olaylar. usage_checkpoint: oturumun birikimli harcaması (1 AI kredisi = 10^9 nano AIU).
@@ -702,14 +768,15 @@ export class CopilotSession {
     if (this.closed) throw new Error(msg(this.lang, 'Oturum kapalı'));
     this.queue.push({ text, images });
     this.#setBusy(true);
-    if (this.sessionId && this.conn) this.#drain();
+    // Ajan hazır değilse (açılıyor ya da çöküşten sonra yeniden başlatılıyor) istem kuyrukta bekler; #boot sonunda gönderilir
+    if (this.booted && this.conn) this.#drain();
   }
 
   async #drain() {
     if (this.draining) return;
     this.draining = true;
     try {
-      while (this.queue.length && !this.closed) {
+      while (this.queue.length && !this.closed && this.booted) {
         const { text, images } = this.queue.shift();
         const prompt = [
           ...(this.promptCaps.image ? images.map((i) => ({ type: 'image', mimeType: i.mediaType, data: i.data })) : []),
@@ -729,6 +796,11 @@ export class CopilotSession {
         this.#closeBlock();
         if (this.closed) break;
         const ok = !error && stopReason === 'end_turn';
+        // Tur sürerken ajan kapandı: sebep (programın son iletisi) ve yeniden başlatıldığı söylenir; arayüz bu hatanın
+        // altında "Devam et" düğmesini gösterir
+        const crash = error?.exited
+          ? `${this.#exitText(error.tail)}${this.reviving ? `\n${msg(this.lang, 'Yeniden başlatılıyor; hazır olunca "Devam et" ile sürdürebilirsiniz.')}` : ''}`
+          : '';
         this.emit({ type: 'sdk', msg: {
           type: 'result',
           subtype: ok ? 'success' : 'error_during_execution',
@@ -736,7 +808,7 @@ export class CopilotSession {
           duration_ms: Date.now() - started,
           num_turns: 1,
           terminal_reason: stopReason === 'cancelled' ? 'interrupted' : undefined,
-          result: error ? (this.acp ? acpError(error, this.lang, this.agentName) : friendlyError(error, this.lang)) : ok ? '' : msg(this.lang, '{name} durdu: {reason}', { name: this.agentName, reason: stopReason }),
+          result: crash || (error ? (this.acp ? acpError(error, this.lang, this.agentName) : friendlyError(error, this.lang)) : ok ? '' : msg(this.lang, '{name} durdu: {reason}', { name: this.agentName, reason: stopReason })),
           copilot_credits: this.credits || undefined,
         } });
       }

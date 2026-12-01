@@ -2,8 +2,19 @@
 // Testler için sahte "copilot --acp --stdio": resmî ACP kütüphanesiyle yazılmış bir ajan.
 // Gerçek Copilot CLI'ın gönderdiği türde mesajları gönderir; Atölye'nin ACP istemcisinin
 // protokole uygun konuştuğunu resmî kütüphanenin doğrulamasından geçirerek sınar.
+import fs from 'node:fs';
 import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
+
+// Çöken ajan denemeleri: hata satırını yazıp süreci kapatır (gerçek bir çöküş gibi: yanıt vermeden)
+const crash = (text, code = 9) => process.stderr.write(`${text}\n`, () => process.exit(code));
+// Oturum açıldıktan / yüklendikten kısa süre sonra çöküş. FAKE_CRASH_ALWAYS: her süreçte; FAKE_CRASH_ONCE_FILE: yalnızca
+// bu dosya yokken (dosya oluşturulur; yeniden başlatılan süreç çökmez)
+function crashSoon() {
+  const once = process.env.FAKE_CRASH_ONCE_FILE;
+  if (process.env.FAKE_CRASH_ALWAYS) setTimeout(() => crash('Error: sahte ajan hep çöküyor'), 250);
+  else if (once && !fs.existsSync(once)) { fs.writeFileSync(once, '1'); setTimeout(() => crash('Error: sahte ajan bir kez çöktü'), 250); }
+}
 
 if (process.argv.includes('login')) {
   // FAKE_LOGIN: 'ok' (kod yaz, kısa süre sonra başarıyla çık), 'fail' (hata ile çık), 'wait' (kod yaz ve bekle)
@@ -61,6 +72,7 @@ acp.agent({ name: 'sahte-copilot' })
       update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Konuşmayı özetle' }, { name: 'review', description: 'Kod incelemesi' }] },
     });
     sessions.get(sessionId).effort = 'medium';
+    crashSoon();
     return { sessionId, models: { availableModels: MODELS, currentModelId: 'sahte-hizli' }, configOptions: [...effortOptions('medium'), ...contextOptions('default')] };
   })
   .onRequest('session/set_config_option', (ctx) => {
@@ -83,6 +95,7 @@ acp.agent({ name: 'sahte-copilot' })
     for (const h of s.history) {
       await send(ctx.client, sessionId, { sessionUpdate: h.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text: h.text } });
     }
+    crashSoon();
     return {};
   })
   .onNotification('session/cancel', (ctx) => {
@@ -98,6 +111,13 @@ acp.agent({ name: 'sahte-copilot' })
     const cx = ctx.client;
     // Bağlam taşması: uzun bağlam yokken DOLDUR içeren istek gerçek Copilot'un hatasıyla reddedilir
     if (text.includes('DOLDUR') && !LONG && s.context !== 'long_context') throw new acp.RequestError(-32603, "Execution failed: Request exceeds the model's prompt budget after reserving output (509859 tokens; limit 272000). Reduce context or compact before continuing.");
+    // Tur ortasında çöküş: yarım metin ve sonucu gelmemiş bir araç çağrısı bırakıp yanıt vermeden kapanır
+    if (text.includes('çök')) {
+      await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Çalışmaya başladım' } });
+      await send(cx, sessionId, { sessionUpdate: 'tool_call', toolCallId: 'k1', title: 'npm run build', kind: 'execute', status: 'in_progress', rawInput: { command: 'npm run build' } });
+      crash('Error: bellek yetmedi', 7);
+      await new Promise(() => {}); // süreç kapanana kadar yanıt verilmez
+    }
     try {
       if (text.includes('yavaş')) {
         await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Uzun bir iş başlıyor…' } });

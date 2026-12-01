@@ -130,6 +130,76 @@ test('açılışta çöken motor: programın son hata iletisi kullanıcıya gös
   assert.match(err.message, /eksik paket win32-x64/);
 });
 
+// ---------- Oturum sürerken çöken motor ----------
+const noteOf = (events) => sdk(events, 'system').filter((m) => m.subtype === 'local_command_output').map((m) => m.content).join('\n');
+const inits = (events) => sdk(events, 'system').filter((m) => m.subtype === 'init');
+const session = (ortam, events) => {
+  const s = new CopilotSession({
+    cwd: process.cwd(),
+    acp: { id: 'cokme', ad: 'Ajanım', komut: KOMUT, ortam },
+    emit: (e) => { events.push(e); if (e.type === 'permission') setTimeout(() => s.answer(e.id, { behavior: 'allow' }), 5); },
+  });
+  return s;
+};
+
+test('boştayken çöken motor yeniden başlar, aynı oturum yüklenir ve sonraki mesaj yanıtlanır', async () => {
+  const events = [];
+  const s = session({ FAKE_CRASH_ONCE_FILE: path.join(HOME, `bir-kez-${Date.now()}.txt`) }, events);
+  s.start();
+  await until(() => /yeniden başlatıldı/.test(noteOf(events)));
+  assert.match(noteOf(events), /Ajanım beklenmedik şekilde kapandı/);
+  assert.match(noteOf(events), /sahte ajan bir kez çöktü/); // programın son hata satırı sebep olarak görünür
+  assert.equal(inits(events).length, 2);
+  assert.equal(inits(events)[1].session_id, inits(events)[0].session_id); // yeni oturum değil, aynı oturum yüklendi
+  assert.ok(!events.some((e) => e.type === 'session_ended' || e.type === 'error'));
+  // Yükleme sırasında ajanın yeniden gönderdiği eski mesajlar ekrana ikinci kez gelmez
+  assert.ok(!events.some((e) => e.type === 'user_prompt'));
+  assert.ok(!sdk(events, 'assistant').length);
+  s.send('testleri çalıştır');
+  await until(() => sdk(events, 'result').length);
+  assert.equal(sdk(events, 'result')[0].subtype, 'success');
+  assert.equal(s.revives, 1);
+  s.close();
+});
+
+test('tur sürerken çöken motor: tur hatayla biter, oturum açık kalır, kuyruktaki mesaj ajan hazır olunca yanıtlanır', async () => {
+  const events = [];
+  const s = session({}, events);
+  s.start();
+  s.send('şimdi çök');
+  await until(() => sdk(events, 'result').length);
+  const failed = sdk(events, 'result')[0];
+  assert.equal(failed.is_error, true);
+  assert.match(failed.result, /Ajanım beklenmedik şekilde kapandı/);
+  assert.match(failed.result, /bellek yetmedi/);
+  assert.match(failed.result, /Yeniden başlatılıyor/); // arayüz bu hatanın altında "Devam et" düğmesini gösterir
+  // Sonucu gelmemiş araç kartı "çalışıyor" görünüp kalmaz
+  const open = sdk(events, 'user').flatMap((m) => m.message.content).find((c) => c.tool_use_id === 'k1');
+  assert.equal(open.is_error, true);
+  assert.match(open.content, /tamamlanmadan kesildi/);
+  // Yarım kalan metin ekranda kalır
+  assert.ok(sdk(events, 'assistant').flatMap((m) => m.message.content).some((c) => c.type === 'text' && c.text === 'Çalışmaya başladım'));
+  s.send('testleri çalıştır'); // ajan henüz yeniden başlarken gönderildi
+  await until(() => sdk(events, 'result').length === 2);
+  assert.equal(sdk(events, 'result')[1].subtype, 'success');
+  assert.match(noteOf(events), /yeniden başlatıldı ve konuşma kaldığı yerden yüklendi/);
+  assert.ok(!events.some((e) => e.type === 'session_ended'));
+  await until(() => s.busy === false);
+  s.close();
+});
+
+test('art arda çöken motor bir kez yeniden başlatılır; yine çökünce oturum hata ile biter', async () => {
+  const events = [];
+  const s = session({ FAKE_CRASH_ALWAYS: '1' }, events);
+  s.start();
+  await until(() => events.some((e) => e.type === 'session_ended'));
+  const err = events.find((e) => e.type === 'error');
+  assert.match(err.message, /Ajanım beklenmedik şekilde kapandı/);
+  assert.match(err.message, /sahte ajan hep çöküyor/);
+  assert.equal(s.revives, 1); // sonsuz yeniden başlatma yok
+  assert.equal(s.closed, true);
+});
+
 // ---------- Kurulum komutu ----------
 const KUR = fileURLToPath(new URL('./fixtures/sahte-kurulum.mjs', import.meta.url));
 /** Henüz var olmayan bir ajan yolu ve onu oluşturan kurulum komutu; runs(): kurulumun kaç kez çalıştığı */

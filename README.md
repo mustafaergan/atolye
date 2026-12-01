@@ -309,6 +309,11 @@ sürdürülebilir bitmesidir.
 - Kapanan bağlantı (MCP) sunucusu bir sonraki çağrıda yeniden başlatılır; uzun süren bağlantı çağrısı **Durdur** ile
   kesilir. Çıktı sınırında yarıda kesilen araç girdisi (ör. yarısı gelen dosya içeriği) çalıştırılmaz.
 
+**Kapanan Copilot ya da eklenen motor:** oturum sürerken beklenmedik biçimde kapanan ajan yeniden başlatılır ve aynı
+oturum yüklenir; konuşma ekranda kalır. Bir tur sürerken kapandıysa tur, programın son hata iletisiyle biter ve altında
+**Devam et** düğmesi çıkar; bu sırada yazdığınız mesajlar ajan hazır olunca gönderilir. Yeniden başladıktan sonraki bir
+dakika içinde yine kapanan ya da kayıtlı oturumu yükleyemeyen ajanda oturum eskisi gibi hata ile biter.
+
 **Güncelleme denetimi:** Atölye açılır açılmaz ve her sabah 9'da depoya bakar; bilgisayar o saatte kapalı ya da
 uykudaysa açıldığında bakar (`ATOLYE_UPDATE_HOUR` saati değiştirir).
 

@@ -399,3 +399,22 @@ test('Ask kipinde Copilot\'un düzenleme izni sorulmadan reddedilir; komut izni 
   assert.equal(edit.is_error, true, 'düzenleme reddedildi');
   s.close();
 });
+
+test('tur sürerken kapanan Copilot yeniden başlatılır: tur hatayla biter, aynı oturum yüklenir, sonraki mesaj yanıtlanır', async () => {
+  const { s, events } = run(() => ({ behavior: 'allow' }));
+  s.send('şimdi çök');
+  await until(() => sdk(events, 'result').length);
+  const failed = sdk(events, 'result')[0];
+  assert.equal(failed.is_error, true);
+  assert.match(failed.result, /Copilot CLI beklenmedik şekilde kapandı/);
+  assert.match(failed.result, /bellek yetmedi/);
+  assert.equal(toolResults(events).find((c) => c.tool_use_id === 'k1').is_error, true); // yarım kalan araç kartı kapatıldı
+  const first = sdk(events, 'system').find((m) => m.subtype === 'init').session_id;
+  s.send('testleri çalıştır');
+  await until(() => sdk(events, 'result').length === 2);
+  assert.equal(sdk(events, 'result')[1].subtype, 'success');
+  assert.equal(s.sessionId, first);
+  assert.ok(sdk(events, 'system').some((m) => m.subtype === 'local_command_output' && /yeniden başlatıldı/.test(m.content)));
+  assert.ok(!events.some((e) => e.type === 'session_ended'));
+  s.close();
+});
