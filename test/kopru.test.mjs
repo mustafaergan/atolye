@@ -78,7 +78,8 @@ test('akış çevirisi: metin geldikçe, araç çağrıları sonda; olay sıras�
     'content_block_start', 'content_block_delta', 'content_block_stop',
     'content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop',
   ]);
-  assert.deepEqual(events.filter(([e]) => e === 'content_block_delta').map(([, d]) => d.delta.text ?? d.delta.partial_json), ['Mer', 'haba', '{"path":"a"}', '{}']);
+  // Araç girdisi olduğu gibi iletilir: bozuk girdi boş nesneye çevrilmez, motor modele "girdi geçersiz" diye bildirir
+  assert.deepEqual(events.filter(([e]) => e === 'content_block_delta').map(([, d]) => d.delta.text ?? d.delta.partial_json), ['Mer', 'haba', '{"path":"a"}', 'bozuk']);
   assert.deepEqual(events[5][1].content_block, { type: 'tool_use', id: 'c1', name: 'Read', input: {} });
   assert.deepEqual(events.at(-2)[1], { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { input_tokens: 30, output_tokens: 9 } });
   assert.equal(events[0][1].message.usage.input_tokens, 7);

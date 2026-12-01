@@ -170,6 +170,7 @@ export async function deleteSession(sessionId, _opts = {}, store = storeDir()) {
   const file = fileOf(sessionId, store);
   fs.rmSync(file, { force: true });
   fs.rmSync(file.replace(/\.jsonl$/, '.noktalar'), { recursive: true, force: true }); // geri alma noktaları
+  fs.rmSync(file.replace(/\.jsonl$/, '.ciktilar'), { recursive: true, force: true }); // bağlama sığmayan araç çıktılarının tamamı
   infoCache.delete(file);
 }
 

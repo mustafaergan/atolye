@@ -9,15 +9,56 @@ const VERSION = '2023-06-01';
 /** Sunucudan hiç veri gelmeden geçebilecek en uzun süre (yerel model ilk yanıtı geç verebilir) */
 const IDLE_MS = Number(process.env.ATOLYE_MOTOR_BEKLEME) || 300_000;
 const RETRY_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
-const RETRY_CODES = /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|UND_ERR|socket hang up|other side closed/i;
+const RETRY_CODES = /ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN|UND_ERR|socket hang up|other side closed|premature close|terminated/i;
+/** Akış içinde ya da JSON gövdede gelen hata türü → HTTP durumu (yeniden deneme kararı tek yerden verilsin) */
+const ERROR_STATUS = { overloaded_error: 529, rate_limit_error: 429, api_error: 500, timeout_error: 504, invalid_request_error: 400, authentication_error: 401, permission_error: 403, not_found_error: 404, request_too_large: 413 };
 
-/** Yeniden denemeye değer bir hata mı (ağ kesintisi, aşırı yük, sunucu hatası, yanıt gelmemesi) */
+/** Yeniden denemeye değer bir hata mı (ağ kesintisi, aşırı yük, sunucu hatası, yanıt gelmemesi, yarıda kesilen akış) */
 export function retryable(err) {
   if (!err || err.name === 'AbortError') return false;
-  if (err.idle) return true;
+  if (err.idle || err.incomplete) return true;
   if (err.status) return RETRY_STATUS.has(err.status);
-  return RETRY_CODES.test(`${err.message} ${err.cause?.code || ''} ${err.cause?.message || ''}`);
+  return RETRY_CODES.test(`${err.message} ${err.code || ''} ${err.cause?.code || ''} ${err.cause?.message || ''}`);
 }
+
+const OVERFLOW = /prompt is too long|context[ _-]?(length|window|size)|maximum context|too many (input )?tokens|input (is )?too long|exceeds? (the )?(model'?s? )?(maximum |max )?(context|token limit|input)|context_length_exceeded|request too large|reduce the length|greater than the context/i;
+/** Sunucu isteği bağlam penceresine sığmadığı için mi reddetti (yeniden denemek işe yaramaz; konuşma küçültülmeli) */
+export function contextOverflow(err) {
+  if (!err || err.name === 'AbortError' || err.idle || err.incomplete) return false;
+  if ([401, 403, 404, 429].includes(err.status)) return false;
+  if (err.status === 413) return true;
+  return OVERFLOW.test(`${err.message || ''} ${typeof err.body === 'string' ? err.body.slice(0, 2000) : ''}`);
+}
+
+/** Taşma hatasının iletisinde sunucunun bildirdiği bağlam sınırı (token); yoksa 0 */
+export function contextFromError(err) {
+  const text = `${err?.message || ''} ${typeof err?.body === 'string' ? err.body.slice(0, 2000) : ''}`;
+  const m = /maximum context length (?:is|of) (\d[\d,._]*)/i.exec(text)
+    || /> ?(\d[\d,._]*) ?(?:tokens? )?maximum/i.exec(text)
+    || /\d ?\+ ?\d[\d,._]* ?> ?(\d[\d,._]*)/.exec(text)
+    || /context (?:window|length|size)\D{0,20}(\d[\d,._]*)/i.exec(text);
+  const n = m ? Number(m[1].replace(/[,._]/g, '')) : 0;
+  return n >= 1024 && n <= 10_000_000 ? n : 0;
+}
+
+/** Sunucunun önerdiği bekleme (ms): retry-after-ms, saniye cinsinden retry-after ya da tarih biçimli retry-after */
+function retryAfterMs(headers) {
+  const ms = Number(headers?.get?.('retry-after-ms'));
+  if (Number.isFinite(ms) && ms > 0) return ms;
+  const raw = headers?.get?.('retry-after');
+  if (!raw) return undefined;
+  const secs = Number(raw);
+  if (Number.isFinite(secs)) return secs > 0 ? secs * 1000 : undefined;
+  const at = Date.parse(raw);
+  return Number.isFinite(at) && at > Date.now() ? at - Date.now() : undefined;
+}
+
+/**
+ * Bozuk JSON'u onarılarak okunan araç girdileri. Onarım eksik parantezleri kapattığı için çıktı sınırında ya da kopan
+ * akışta yarım kalmış bir girdiyi de "geçerli" yapar (ör. yarısı yazılmış dosya içeriği); böyle bir girdi çalıştırılmaz
+ * (bkz. index.js #guardedCall).
+ */
+export const repairedInputs = new WeakSet();
 
 /** "event: x\ndata: {...}\n\n" akışını olay nesnelerine çevirir */
 export async function* sseEvents(body) {
@@ -44,6 +85,7 @@ export class MessageBuilder {
   constructor() {
     this.message = null;
     this.partial = new Map(); // blok sırası → biriken araç girdisi metni
+    this.finished = false; // bitiş işareti (stop_reason ya da message_stop) geldi mi
   }
 
   add(ev) {
@@ -68,15 +110,18 @@ export class MessageBuilder {
       case 'content_block_stop': {
         const b = this.#msg().content[ev.index];
         if (b?.type === 'tool_use' && this.partial.has(ev.index)) {
-          const text = this.partial.get(ev.index);
-          b.input = text ? (repairJson(text) ?? { __bozuk_girdi: text }) : (b.input || {});
+          b.input = this.#parseInput(this.partial.get(ev.index), b.input);
           this.partial.delete(ev.index);
         }
         break;
       }
+      case 'message_stop':
+        this.finished = true;
+        break;
       case 'message_delta':
         Object.assign(this.#msg(), ev.delta || {});
         if (ev.usage) this.#msg().usage = { ...(this.#msg().usage || {}), ...ev.usage };
+        if (ev.delta?.stop_reason) this.finished = true;
         break;
       default:
         break;
@@ -88,19 +133,37 @@ export class MessageBuilder {
     return this.message;
   }
 
+  /** Araç girdisi: önce olduğu gibi okunur; olmazsa onarılır ve onarıldığı işaretlenir; o da olmazsa bozuk sayılır */
+  #parseInput(text, fallback) {
+    if (!text) return fallback || {};
+    try { const v = JSON.parse(text); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch { /* onarım denenir */ }
+    const fixed = repairJson(text);
+    if (!fixed) return { __bozuk_girdi: text };
+    repairedInputs.add(fixed);
+    return fixed;
+  }
+
   result() {
     const m = this.#msg();
+    // Bloğu kapanmadan akışı biten araç çağrısı: girdisi yarımdır, çalıştırılmaz (model yeniden yazar)
+    for (const [index, text] of this.partial) {
+      const b = m.content[index];
+      if (b?.type === 'tool_use') b.input = { __bozuk_girdi: text };
+    }
+    this.partial.clear();
     return { ...m, content: m.content.filter(Boolean) };
   }
 }
 
 export class ModelError extends Error {
-  constructor(message, { status, body, retryAfter, idle } = {}) {
+  constructor(message, { status, body, retryAfter, idle, incomplete, partial } = {}) {
     super(message);
     this.status = status;
     this.body = body;
     this.retryAfter = retryAfter; // sunucunun önerdiği bekleme (ms)
     this.idle = idle; // sunucu yanıt vermedi
+    this.incomplete = incomplete; // akış bitiş işareti (stop_reason / message_stop) gelmeden kapandı
+    this.partial = partial; // o ana kadar gelen yarım mesaj
   }
 }
 
@@ -169,19 +232,27 @@ export async function createMessage({ baseUrl, token, body, signal, onEvent = ()
       const text = await res.text().catch(() => '');
       let detail = text;
       try { detail = JSON.parse(text)?.error?.message || text; } catch { /* düz metin */ }
-      const ra = Number(res.headers?.get?.('retry-after'));
-      throw new ModelError(`Model sunucusu ${res.status} döndürdü${detail ? `: ${String(detail).slice(0, 500)}` : ''}`, { status: res.status, body: text, retryAfter: Number.isFinite(ra) && ra > 0 ? ra * 1000 : undefined });
+      throw new ModelError(`Model sunucusu ${res.status} döndürdü${detail ? `: ${String(detail).slice(0, 500)}` : ''}`, { status: res.status, body: text, retryAfter: retryAfterMs(res.headers) });
     }
-    if (!String(res.headers.get('content-type') || '').includes('text/event-stream')) {
-      const json = await res.json();
-      if (json?.type === 'error') throw new ModelError(json.error?.message || 'Model sunucusu hata döndürdü', { body: json, status: json.error?.type === 'overloaded_error' ? 529 : undefined });
+    const type = String(res.headers.get('content-type') || '');
+    if (!type.includes('text/event-stream')) {
+      let text = '';
+      let json;
+      if (typeof res.text === 'function') {
+        text = await res.text();
+        try { json = JSON.parse(text); } catch {
+          // 200 ile gelen ama JSON olmayan gövde: çoğu zaman aradaki proxy ya da ağ geçidinin kendi sayfasıdır
+          throw new ModelError(`Model sunucusu beklenen biçimde yanıt vermedi (${type || 'içerik türü yok'}); adres bir proxy ya da ağ geçidi sayfasına gidiyor olabilir: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}`, { body: text });
+        }
+      } else json = await res.json();
+      if (json?.type === 'error') throw new ModelError(json.error?.message || 'Model sunucusu hata döndürdü', { body: text, status: ERROR_STATUS[json.error?.type] });
       return json;
     }
     const builder = new MessageBuilder();
     try {
       for await (const ev of sseEvents(res.body)) {
         arm();
-        if (ev.type === 'error') throw new ModelError(ev.error?.message || 'Model sunucusu akış sırasında hata döndürdü', { body: ev, status: ev.error?.type === 'overloaded_error' ? 529 : undefined });
+        if (ev.type === 'error') throw new ModelError(ev.error?.message || 'Model sunucusu akış sırasında hata döndürdü', { body: JSON.stringify(ev), status: ERROR_STATUS[ev.error?.type] });
         builder.add(ev);
         onEvent(ev);
       }
@@ -189,7 +260,10 @@ export async function createMessage({ baseUrl, token, body, signal, onEvent = ()
       if (idleHit) throw idleError();
       throw err;
     }
-    return builder.result();
+    const message = builder.result();
+    // Bitiş işareti gelmeden kapanan akış tamamlanmış sayılmaz (aradaki proxy bağlantıyı sessizce kesmiş olabilir)
+    if (!builder.finished) throw new ModelError('Model sunucusunun yanıtı bitiş işareti gelmeden kesildi', { incomplete: true, partial: message });
+    return message;
   } finally {
     clearTimeout(timer);
   }

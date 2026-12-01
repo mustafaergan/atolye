@@ -23,7 +23,7 @@ import { loadHooks, runHooks } from './kancalar.js';
 import { compactText, SessionFile, storeDir } from './kayit.js';
 import { expandCommand, loadCommands } from './komutlar.js';
 import { connectAll, mcpToolDefinitions, parseMcpToolName, RESOURCE_TOOLS } from './mcp.js';
-import { AUTH_MODES, createMessage, parseCustomHeaders, retryable } from './model.js';
+import { AUTH_MODES, contextFromError, contextOverflow, createMessage, parseCustomHeaders, repairedInputs, retryable } from './model.js';
 import { agFetch } from '../ag.js';
 import { Checkpoints } from './noktalar.js';
 import { extractTextToolCalls, normalizeCall } from './onarim.js';
@@ -34,7 +34,22 @@ export { deleteSession, getSessionMessages, listSessions, renameSession } from '
 
 const MAX_TOKENS = Number(process.env.ATOLYE_MOTOR_CIKTI) || 16_384;
 const MAX_TURNS = 200;
-const MAX_RETRIES = Number.isFinite(Number(process.env.ATOLYE_MOTOR_DENEME)) && process.env.ATOLYE_MOTOR_DENEME !== '' ? Number(process.env.ATOLYE_MOTOR_DENEME) : 3;
+// Yeniden deneme: 1, 2, 4, 8, 16, 30 sn beklemeyle 6 deneme (≈1 dk). Kısa süreli hız sınırı ya da ağ geçidinin yeniden
+// başlaması turu düşürmesin (Gemini CLI 10, Codex 4+5, Claude Code 10 deneme yapar).
+const MAX_RETRIES = Number.isFinite(Number(process.env.ATOLYE_MOTOR_DENEME)) && process.env.ATOLYE_MOTOR_DENEME !== '' ? Number(process.env.ATOLYE_MOTOR_DENEME) : 6;
+const RETRY_BASE_MS = Number(process.env.ATOLYE_MOTOR_DENEME_ARASI) || 1000; // ilk bekleme; her denemede ikiye katlanır
+const RETRY_MAX_MS = 30_000; // üstel beklemenin tavanı
+const RETRY_AFTER_MAX_MS = 120_000; // sunucu bundan uzun bekleme isterse beklenmez, hata kullanıcıya gider
+const STREAM_RETRIES = 3; // yanıt gelmeye başladıktan sonra kopan akış en çok bu kadar kez baştan istenir
+const EMPTY_RETRIES = 2; // boş yanıt: önce aynı istek yinelenir, sonra model dürtülür
+const OVERFLOW_RECOVERIES = 2; // sunucu "bağlama sığmıyor" derse: önce kısalt/sıkıştır, sonra eski mesajları at
+const ERROR_NUDGE = 5; // üst üste bu kadar araç hatasında model uyarılır
+const ERROR_STOP = 12; // bu kadarında tur durum özetiyle bitirilir
+/** Aynı girdiyle yinelenmesi olağan olan araçlar (arka plan çıktısını yoklama): döngü sayılmaz */
+const POLL_TOOLS = new Set(['BashOutput']);
+/** Bitiş işareti göndermeyen sunucular (adres|model): ikinci kez görülünce yanıtlar geldiği kadarıyla kabul edilir */
+const noStopServers = new Set();
+const CUT_RESULT = 'Bu araç çağrısı tamamlanmadan kesildi (durduruldu ya da oturum kapandı); sonucu bilinmiyor. Gerekiyorsa yeniden çalıştır.';
 const PARALLEL = 4;
 const ALL_SOURCES = ['user', 'project', 'local'];
 const PATH_TOOLS = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path', LS: 'path', Glob: 'path', Grep: 'path' };
@@ -169,6 +184,81 @@ export function trimOldToolResults(messages, keepLast = 6) {
   return changed;
 }
 
+/** Sondakiler dahil bütün araç çıktılarını en çok maxChars karaktere indirir (bağlam taşınca son çare kısaltma) */
+export function shrinkToolResults(messages, maxChars) {
+  let changed = 0;
+  const cut = (s) => (s.length > maxChars ? `${s.slice(0, Math.floor(maxChars * 0.7))}\n… [${TRIM_MARK.slice(1)}: ${s.length} karakter] …\n${s.slice(-Math.floor(maxChars * 0.2))}` : s);
+  for (const m of messages) {
+    if (!Array.isArray(m.content)) continue;
+    m.content = m.content.map((b) => {
+      if (b?.type !== 'tool_result') return b;
+      if (typeof b.content === 'string') { const s = cut(b.content); if (s !== b.content) changed++; return { ...b, content: s }; }
+      if (!Array.isArray(b.content)) return b;
+      return { ...b, content: b.content.map((x) => { if (x?.type !== 'text') return x; const s = cut(x.text || ''); if (s !== x.text) changed++; return { ...x, text: s }; }) };
+    });
+  }
+  return changed;
+}
+
+/**
+ * Konuşmayı API'nin kabul edeceği hâle getirir: yanıtsız kalmış her araç çağrısına (tool_use) "kesildi" sonucu ekler,
+ * çağrısı olmayan sonuçları (tool_result) çıkarır. Araç çalışırken kapanan sunucu, durdurulan alt ajan ya da baştan
+ * kırpılan konuşma böyle izler bırakır; düzeltilmezse sunucu sonraki her isteği reddeder ve oturum kilitlenir.
+ * ids verilirse (kayıt kimlikleri) eklenen mesajlarla hizalı tutulur. Döner: düzeltilen blok sayısı.
+ */
+export function healConversation(messages, ids = null) {
+  let fixed = 0;
+  const usesOf = (m) => (m?.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'tool_use').map((b) => b.id) : []);
+  for (let i = 0; i < messages.length; i++) {
+    const uses = usesOf(messages[i]);
+    if (!uses.length) continue;
+    const next = messages[i + 1]?.role === 'user' ? messages[i + 1] : null;
+    const blocks = next ? asBlocks(next.content) : [];
+    const have = new Set(blocks.filter((b) => b?.type === 'tool_result').map((b) => b.tool_use_id));
+    const missing = uses.filter((id) => !have.has(id)).map((id) => ({ type: 'tool_result', tool_use_id: id, content: CUT_RESULT, is_error: true }));
+    if (!missing.length) continue;
+    fixed += missing.length;
+    if (next) next.content = [...blocks.filter((b) => b?.type === 'tool_result'), ...missing, ...blocks.filter((b) => b?.type !== 'tool_result')];
+    else { messages.splice(i + 1, 0, { role: 'user', content: missing }); ids?.splice(i + 1, 0, []); }
+  }
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== 'user' || !Array.isArray(m.content) || !m.content.some((b) => b?.type === 'tool_result')) continue;
+    const known = new Set(usesOf(messages[i - 1]));
+    const kept = m.content.filter((b) => b?.type !== 'tool_result' || known.has(b.tool_use_id));
+    if (kept.length === m.content.length) continue;
+    fixed += m.content.length - kept.length;
+    m.content = kept.length ? kept : [{ type: 'text', text: '(Bu araç sonucunun çağrısı konuşmada kalmadığı için çıkarıldı.)' }];
+  }
+  return fixed;
+}
+
+/**
+ * Konuşmanın başından, kalan bölüm target token'a inene kadar mesaj atar. Kalan bölüm bir asistan mesajıyla başlar (araç
+ * sonuçları çağrısız kalmasın); keep: baştan korunacak mesaj sayısı (alt ajanda görev metni). Döner: atılan mesaj sayısı.
+ */
+export function dropOldest(messages, target, keep = 0) {
+  let cut = keep;
+  while (cut < messages.length - 2 && estimateTokens(messages.slice(cut)) > target) cut++;
+  while (cut < messages.length - 1 && messages[cut].role !== 'assistant') cut++;
+  if (cut <= keep || messages[cut]?.role !== 'assistant') return 0;
+  messages.splice(keep, cut - keep);
+  return cut - keep;
+}
+
+/** Son çağrıların sonunda k uzunluğundaki dizinin art arda kaç kez yinelendiği (dizi tek bir çağrıdan oluşuyorsa 0) */
+function cycleReps(recent, k) {
+  if (recent.length < k * 2) return 0;
+  const tail = recent.slice(-k);
+  if (new Set(tail).size < 2) return 0;
+  let reps = 1;
+  for (let end = recent.length - k; end - k >= 0; end -= k) {
+    if (!tail.every((s, i) => recent[end - k + i] === s)) break;
+    reps++;
+  }
+  return reps;
+}
+
 function taskTool(agents) {
   const list = [...agents.values()].map((a) => `- ${a.name}: ${a.description || '(açıklama yok)'}`).join('\n');
   return {
@@ -243,6 +333,9 @@ class Query {
     this.mcp = [];
     this.usage = { inputTokens: 0, outputTokens: 0 };
     this.lastInput = 0;
+    this.learnedContext = 0; // sunucunun taşma hatasından öğrenilen bağlam sınırı (elle verilenin de önüne geçer)
+    this.recordFailed = false; // oturum kaydı yazılamadı uyarısı bir kez verilir
+    this.outputs = this.persist ? path.join(storeDir(), `${this.sessionId}.ciktilar`) : null; // sığmayan araç çıktılarının tamamı
     this.closed = false;
     this.turn = null; // { ac: AbortController, interrupted }
     this.closeWaiters = [];
@@ -255,7 +348,12 @@ class Query {
   #emit(msg) { this.out.push({ ...msg, session_id: this.sessionId, uuid: msg.uuid || crypto.randomUUID() }); }
 
   /** Bağlam penceresi: elle verilen (ortam ya da motor.json) > sunucudan öğrenilen > varsayılan */
-  get contextLimit() { return this.config.context || this.detectedContext || 128_000; }
+  get contextLimit() {
+    const base = this.config.context || this.detectedContext || 128_000;
+    return this.learnedContext ? Math.min(base, this.learnedContext) : base;
+  }
+  /** Tek bir araç çıktısının modele giden en büyük boyu (karakter): pencerenin beşte biri, 8 bin ile 100 bin arası */
+  get resultLimit() { return Math.max(8000, Math.min(100_000, Math.floor(this.contextLimit * 0.2 * 3.5))); }
   /** Kısa kip: küçük modeller için kısa yönerge ve az araç (motor.json kisaKip; otomatik: pencere ≤ 24k) */
   get shortMode() { return this.config.shortMode === true || (this.config.shortMode === 'auto' && this.contextLimit <= 24_576); }
   /** Yanıt sınırı: küçük pencerede pencerenin dörtte birini geçmez (yoksa istek sığmaz) */
@@ -265,7 +363,12 @@ class Query {
     this.conn = connection(this.env);
     if (this.persist) {
       this.file = new SessionFile(this.sessionId, { cwd: this.cwd });
-      if (this.options.resume && this.file.exists()) { this.messages = withoutThinking(this.file.conversation()); this.ids = this.file.ids; }
+      if (this.options.resume && this.file.exists()) {
+        this.messages = withoutThinking(this.file.conversation());
+        this.ids = this.file.ids;
+        // Araç çalışırken kapanmış (çökme, güncelleme, bilgisayarın kapanması) oturum: yanıtsız çağrılar kapatılır
+        this.healed = healConversation(this.messages, this.ids);
+      }
     }
     if (!this.noTools) {
       // Bağlantı sunucuları ve bağlam penceresi aynı anda (açılış beklemesi kısalsın)
@@ -282,8 +385,11 @@ class Query {
     this.#emit({
       type: 'system', subtype: 'init', cwd: this.cwd, model: this.model, permissionMode: this.mode,
       tools: this.#tools().map((t) => t.name), mcp_servers: this.mcp.map((c) => ({ name: c.name, status: c.status === 'connected' ? 'connected' : 'failed' })),
-      slash_commands: ['compact', 'geri-al', 'geri-sar', ...this.commands.keys()], agents: [...this.agents.keys()], apiKeySource: 'none', output_style: 'default',
+      slash_commands: ['compact', 'devam', 'geri-al', 'geri-sar', ...this.commands.keys()], agents: [...this.agents.keys()], apiKeySource: 'none', output_style: 'default',
     });
+    if (this.healed) {
+      this.#emit({ type: 'system', subtype: 'local_command_output', content: 'Not: bu oturumda son işlem bir araç çalışırken yarıda kalmış (Atölye kapanmış ya da yeniden başlamış). Konuşma olduğu gibi duruyor; kaldığı yerden sürdürmek için `/devam` yazın ya da yeni isteğinizi yazın.' });
+    }
     if (this.shortMode && this.config.shortMode === 'auto') {
       this.#emit({ type: 'system', subtype: 'local_command_output', content: `Not: bağlam penceresi küçük (${this.contextLimit} token) olduğu için kısa kip açık: yönerge kısaltıldı, yalnızca temel araçlar verildi. Kapatmak için ~/.atolye/motor.json içine "kisaKip": false yazın.` });
     }
@@ -320,7 +426,13 @@ class Query {
   #subagentTools() { return this.#tools().filter((t) => !['Task', 'AskUserQuestion', 'ExitPlanMode', 'SaveMemory'].includes(t.name)); }
 
   #record(type, message, parent = null, uuid = crypto.randomUUID()) {
-    this.file?.appendMessage({ type, uuid, message, parent_tool_use_id: parent });
+    // Kayıt yazılamazsa (disk dolu, dosya kilitli) tur durmaz: konuşma bellekte sürer, kullanıcı bir kez uyarılır
+    try { this.file?.appendMessage({ type, uuid, message, parent_tool_use_id: parent }); } catch (err) {
+      if (!this.recordFailed) {
+        this.recordFailed = true;
+        this.#emit({ type: 'system', subtype: 'local_command_output', content: `Uyarı: oturum kaydı yazılamadı (${String(err?.code || err?.message || err).slice(0, 200)}). Konuşma sürüyor ama bu adımlar Atölye yeniden açıldığında görünmeyebilir.` });
+      }
+    }
     // Ana konuşmada kimlikler this.messages ile hizalı tutulur (birleşen kullanıcı mesajı son girdiye eklenir)
     if (!parent) { if (this.ids.length < this.messages.length) this.ids.push([uuid]); else this.ids[this.ids.length - 1]?.push(uuid); }
     return uuid;
@@ -356,28 +468,46 @@ class Query {
         this.#result({ started, turns: 0, text: out });
         return;
       }
-      // Kullanıcının kendi komutu: "/ad argümanlar" → komut dosyasındaki istem (görüntüde komut adı kalır)
-      const cmd = expandCommand(text, this.commands);
-      if (cmd) {
-        const images = asBlocks(content).filter((b) => b.type !== 'text');
-        content = [...images, { type: 'text', text: `<command-name>/${cmd.name}</command-name><command-args>${cmd.args}</command-args>\n${cmd.text}` }];
+      // Savunma: konuşmada yanıtsız araç çağrısı kalmışsa kapatılır (yoksa sunucu bu ve sonraki her isteği reddeder)
+      healConversation(this.messages, this.ids);
+      if (/^\/devam(\s|$)/.test(text)) {
+        // /devam: yarıda kalan tur (hata, kesinti, durdurma, tur sınırı) yeni bir istek yazılmadan kaldığı yerden sürer.
+        // Model yanıt borçluysa (son mesaj kullanıcıda: istek ya da araç sonuçları) konuşmaya hiçbir şey eklenmez.
+        if (!this.messages.length) {
+          const out = 'Sürdürülecek bir işlem yok.';
+          this.#emit({ type: 'system', subtype: 'local_command_output', content: out });
+          this.#result({ started, turns: 0, text: out });
+          return;
+        }
+        if (this.messages[this.messages.length - 1].role !== 'user') {
+          const go = [reminder('Kullanıcı kaldığın yerden devam etmeni istedi. Yarım kalan işi sürdür; iş bitmişse durumu kısaca yaz.')];
+          pushUser(this.messages, go);
+          this.#record('user', { role: 'user', content: go });
+        }
+      } else {
+        // Kullanıcının kendi komutu: "/ad argümanlar" → komut dosyasındaki istem (görüntüde komut adı kalır)
+        const cmd = expandCommand(text, this.commands);
+        if (cmd) {
+          const images = asBlocks(content).filter((b) => b.type !== 'text');
+          content = [...images, { type: 'text', text: `<command-name>/${cmd.name}</command-name><command-args>${cmd.args}</command-args>\n${cmd.text}` }];
+        }
+        const hook = await runHooks(this.hooks, 'UserPromptSubmit', { session_id: this.sessionId, cwd: this.cwd, prompt: text }, this.#hookOpts());
+        if (hook.block) { this.#result({ started, error: new Error(`Mesaj bir kanca tarafından engellendi: ${hook.reason}`) }); return; }
+        const notes = [this.shells.takeNotes(), ...this.pendingNotes.splice(0), hook.context ? `<system-reminder>${hook.context}</system-reminder>` : ''].filter(Boolean);
+        if (notes.length) content = [...asBlocks(content), { type: 'text', text: notes.join('\n') }];
+        this.checkpoints.begin();
+        // Her tur ayrı bir kullanıcı mesajıyla başlasın (geri sarma tam o noktadan kesebilsin): önceki tur yanıtsız kaldıysa
+        // ya da konuşma özetle başlıyorsa araya kısa bir yanıt konur
+        if (this.messages[this.messages.length - 1]?.role === 'user') {
+          const summaryOnly = this.messages.length === 1 && !this.ids[0]?.length;
+          const filler = { role: 'assistant', content: [{ type: 'text', text: summaryOnly ? 'Özetten devam ediyorum.' : '(Önceki tur yarıda kaldı.)' }] };
+          this.messages.push(filler);
+          this.#record('assistant', filler);
+        }
+        pushUser(this.messages, content);
+        const startId = this.#record('user', { role: 'user', content });
+        this.turnStarts.set(startId, this.checkpoints.current);
       }
-      const hook = await runHooks(this.hooks, 'UserPromptSubmit', { session_id: this.sessionId, cwd: this.cwd, prompt: text }, this.#hookOpts());
-      if (hook.block) { this.#result({ started, error: new Error(`Mesaj bir kanca tarafından engellendi: ${hook.reason}`) }); return; }
-      const notes = [this.shells.takeNotes(), ...this.pendingNotes.splice(0), hook.context ? `<system-reminder>${hook.context}</system-reminder>` : ''].filter(Boolean);
-      if (notes.length) content = [...asBlocks(content), { type: 'text', text: notes.join('\n') }];
-      this.checkpoints.begin();
-      // Her tur ayrı bir kullanıcı mesajıyla başlasın (geri sarma tam o noktadan kesebilsin): önceki tur yanıtsız kaldıysa
-      // ya da konuşma özetle başlıyorsa araya kısa bir yanıt konur
-      if (this.messages[this.messages.length - 1]?.role === 'user') {
-        const summaryOnly = this.messages.length === 1 && !this.ids[0]?.length;
-        const filler = { role: 'assistant', content: [{ type: 'text', text: summaryOnly ? 'Özetten devam ediyorum.' : '(Önceki tur yarıda kaldı.)' }] };
-        this.messages.push(filler);
-        this.#record('assistant', filler);
-      }
-      pushUser(this.messages, content);
-      const startId = this.#record('user', { role: 'user', content });
-      this.turnStarts.set(startId, this.checkpoints.current);
       let r = await this.#agentLoop({ messages: this.messages, compact: true });
       // Stop kancaları: tur bitti ama kanca (ör. testler) devam istedi → geri bildirimle sürer (en çok 3 kez)
       for (let i = 0; i < 3 && !r.subtype && this.hooks.Stop?.length; i++) {
@@ -407,41 +537,147 @@ class Query {
     let turns = 0;
     let lastText = '';
     let continuations = 0;
-    const recent = []; // döngü koruması için son çağrıların imzaları
+    let empties = 0; // üst üste boş yanıt sayısı
+    let overflows = 0; // bu döngüde yapılan bağlam taşması kurtarmaları
+    const guard = { recent: [], errors: 0, nudged: false }; // döngü koruması: son çağrıların imzaları, üst üste hata sayısı
+    const ending = (reason) => this.#wrapUp({ messages, parent, system, tools, model, reason });
     for (;;) {
-      if (turns >= maxTurns) return { turns, text: lastText, subtype: 'error_max_turns' };
+      // Adım sınırı: tur kuru bir hatayla değil, modelin yazdığı durum özetiyle biter (kullanıcı /devam ile sürdürebilir)
+      if (turns >= maxTurns) return { turns, text: (await ending(`Bu tur için adım sınırına (${maxTurns}) ulaşıldı.`)) || lastText, subtype: 'error_max_turns' };
       turns++;
-      if (!parent) {
-        if (this.#contextTokens(messages) > this.contextLimit * 0.5) trimOldToolResults(messages);
-        if (compact && this.#contextTokens(messages) > this.contextLimit * 0.8 && this.messages.length > 2) { await this.#compact('auto'); messages = this.messages; }
+      if (this.#contextTokens(messages, parent) > this.contextLimit * 0.5) trimOldToolResults(messages);
+      if (!parent && compact && this.#contextTokens(messages) > this.contextLimit * 0.8 && this.messages.length > 2) { await this.#compact('auto'); messages = this.messages; }
+      let assistant;
+      try {
+        assistant = await this.#callModel({ messages, parent, system, tools: tools ?? this.#tools(), model });
+      } catch (err) {
+        // Sunucu "bağlama sığmıyor" dedi: konuşma küçültülüp aynı adım yeniden denenir (tur düşmez)
+        if (err?.name === 'AbortError' || this.turn.interrupted || !contextOverflow(err) || overflows >= OVERFLOW_RECOVERIES) throw err;
+        overflows++;
+        messages = await this.#recoverOverflow({ messages, parent, compact, err, stage: overflows });
+        turns--;
+        continue;
       }
-      const assistant = await this.#callModel({ messages, parent, system, tools: tools ?? this.#tools(), model });
       if (this.turn.interrupted) throw abortError();
-      if (!assistant.content.length) return { turns, text: lastText }; // boş yanıt: konuşmaya boş mesaj eklenmez
+      const calls = assistant.content.filter((b) => b.type === 'tool_use');
+      const said = textOf(assistant.content);
+      if (!calls.length && !said.trim()) {
+        // Boş (ya da yalnızca düşünme içeren) yanıt konuşmaya eklenmez. Yerel modellerde ve araç sonucundan sonra sık
+        // görülür: önce aynı istek yinelenir, sonra model dürtülür; yine boşsa tur açık bir iletiyle biter.
+        if (this.noTools) return { turns, text: lastText };
+        if (++empties <= EMPTY_RETRIES) {
+          if (empties === EMPTY_RETRIES) {
+            const nudge = [reminder('Son yanıtın boş geldi (ne metin ne araç çağrısı). Kaldığın yerden devam et: gereken aracı çağır ya da kullanıcıya sonucu yaz.')];
+            pushUser(messages, nudge);
+            this.#record('user', { role: 'user', content: nudge }, parent);
+          }
+          turns--;
+          continue;
+        }
+        if (lastText) return { turns, text: lastText };
+        throw new Error('Model üst üste boş yanıt verdi; tur tamamlanamadı. "Devam et" ile yeniden deneyebilir ya da başka bir model seçebilirsiniz.');
+      }
+      empties = 0;
       messages.push({ role: 'assistant', content: assistant.content });
       this.#record('assistant', { role: 'assistant', content: assistant.content, id: assistant.id, model: assistant.model }, parent);
-      const t = textOf(assistant.content);
-      if (t) lastText = t;
-      const calls = assistant.content.filter((b) => b.type === 'tool_use');
+      if (said) lastText = said;
+      const truncated = assistant.stop_reason === 'max_tokens' || assistant.kesik === true;
       if (!calls.length || this.noTools) {
         // Çıktı sınırında kesilen yanıt: model kaldığı yerden devam eder (en çok 3 kez)
         if (assistant.stop_reason === 'max_tokens' && !this.noTools && continuations++ < 3) {
-          const note = [reminder('Çıktı sınırına ulaşıldı. Kaldığın yerden, tekrar etmeden devam et.')];
+          const note = [reminder('Çıktı sınırına ulaşıldı. Kaldığın yerden, tekrar etmeden devam et; kalan işi daha küçük parçalara böl.')];
           pushUser(messages, note);
           this.#record('user', { role: 'user', content: note }, parent);
           continue;
         }
         return { turns, text: lastText };
       }
-      const { results, stop } = await this.#executeCalls(calls, parent, recent, assistant.stop_reason === 'max_tokens');
+      const { results, stop } = await this.#executeCalls(calls, parent, guard, truncated);
+      // Üst üste hata: her çağrısı hata veren adımlar sayılır; başarılı bir çağrı sayacı sıfırlar
+      const failed = results.filter((r) => r.is_error).length;
+      if (failed === results.length) guard.errors += failed; else { guard.errors = 0; guard.nudged = false; }
+      const extra = [];
       const notes = parent ? '' : this.shells.takeNotes();
-      const content = notes ? [...results, { type: 'text', text: notes }] : results;
+      if (notes) extra.push({ type: 'text', text: notes });
+      if (!stop && guard.errors >= ERROR_NUDGE && guard.errors < ERROR_STOP && !guard.nudged) {
+        guard.nudged = true;
+        extra.push(reminder(`Üst üste ${guard.errors} araç çağrısı hata verdi. Aynı yaklaşımı yineleme: hata iletilerini yeniden oku ve farklı bir yol dene; ilerleyemiyorsan araç çağırmadan kullanıcıya durumu ve neye ihtiyacın olduğunu yaz.`));
+      }
+      const content = extra.length ? [...results, ...extra] : results;
       pushUser(messages, content);
       const uuid = this.#record('user', { role: 'user', content }, parent);
       this.#emit({ type: 'user', uuid, message: { role: 'user', content: results }, parent_tool_use_id: parent });
-      if (stop === 'loop') throw new LoopError('Model aynı adımı tekrarlayıp duruyor; tur durduruldu. İsteği farklı anlatmayı ya da başka bir model seçmeyi deneyin.');
-      if (stop || this.turn.interrupted) throw abortError();
+      if (stop === true || this.turn.interrupted) throw abortError();
+      if (stop === 'loop' || guard.errors >= ERROR_STOP) {
+        // Takılma: tur bitmeden önce model araçsız bir durum özeti yazar (ne yapıldı, neden ilerlenemedi)
+        const loop = stop === 'loop';
+        await ending(loop ? 'Aynı araç çağrılarını aynı girdilerle yineleyip duruyorsun.' : `Üst üste ${guard.errors} araç çağrısı hata verdi.`);
+        throw new LoopError(loop
+          ? 'Model aynı adımı tekrarlayıp duruyor; tur durduruldu. İsteği farklı anlatmayı ya da başka bir model seçmeyi deneyin.'
+          : 'Araç çağrıları üst üste hata verdi; tur durduruldu. Hata iletilerine bakıp isteği netleştirmeyi ya da başka bir model seçmeyi deneyin.');
+      }
     }
+  }
+
+  /**
+   * Tur bir sınıra takıldığında (adım sınırı, döngü, üst üste hata) modelden araçsız bir durum özeti alır; böylece tur
+   * kuru bir hata yerine "ne yapıldı, ne kaldı, sıradaki adım ne" bilgisiyle biter. Özet alınamazsa boş döner.
+   */
+  async #wrapUp({ messages, parent, system, tools, model, reason }) {
+    const note = [reminder(`${reason} Bu turda araçlar artık kullanılamaz: araç çağırma. Kullanıcıya düz metinle kısa bir durum yaz: ne yapıldı, ne yarım kaldı, neden ilerlenemedi ve sıradaki adım ne olmalı.`)];
+    pushUser(messages, note);
+    this.#record('user', { role: 'user', content: note }, parent);
+    try {
+      const a = await this.#callModel({ messages, parent, system, tools: tools ?? this.#tools(), model, maxRetries: 1, textOnly: true });
+      const text = textOf(a.content).trim();
+      if (!text) return '';
+      messages.push({ role: 'assistant', content: a.content });
+      this.#record('assistant', { role: 'assistant', content: a.content, id: a.id, model: a.model }, parent);
+      return text;
+    } catch (err) {
+      if (err?.name === 'AbortError' || this.turn?.interrupted) throw err;
+      return '';
+    }
+  }
+
+  /**
+   * Sunucu isteği bağlama sığmadığı için reddetti. 1. aşama: sunucunun bildirdiği sınır öğrenilir, araç çıktıları
+   * kısaltılır, gerekiyorsa konuşma özetlenir. 2. aşama: eski mesajlar atılır. Döner: sürdürülecek mesaj dizisi.
+   */
+  async #recoverOverflow({ messages, parent, compact, err, stage }) {
+    const size = estimateTokens(messages);
+    const told = contextFromError(err);
+    // Sınır iletide yoksa bile bir şey öğrenildi: gerçek sınır şu anki konuşmadan küçük
+    const limit = told || Math.max(4096, Math.floor(size * 0.9));
+    if (limit < this.contextLimit) this.learnedContext = limit;
+    if (!parent) this.lastInput = 0;
+    if (stage === 1) {
+      trimOldToolResults(messages, 4);
+      shrinkToolResults(messages, this.resultLimit);
+      // Yalnızca yanıt payı sığmadıysa (konuşma küçük, max_tokens büyük) sınırı öğrenmek yeter: yanıt payı kendiliğinden küçülür
+      if (!parent && compact && this.messages.length > 2 && estimateTokens(messages) > this.contextLimit * 0.6) { await this.#compact('auto'); return this.messages; }
+      return messages;
+    }
+    this.#hardTrim(messages, parent);
+    return messages;
+  }
+
+  /** Son çare: konuşmanın eski bölümü atılır (özetlenemediğinde ya da özet de sığmadığında); araç çıktıları da kısalır */
+  #hardTrim(messages, parent = null) {
+    const target = Math.min(this.contextLimit * 0.5, estimateTokens(messages) * 0.5);
+    const note = 'Not: bağlam penceresine sığmadığı için konuşmanın eski bölümü çıkarıldı; çıkarılan adımların ayrıntısı artık görünmüyor. Gereken bilgiyi dosyalardan ve araçlardan yeniden al.';
+    if (parent) {
+      // Alt ajan: ilk mesaj görevin kendisidir, korunur
+      if (dropOldest(messages, target, 1)) messages[0] = { ...messages[0], content: [...asBlocks(messages[0].content), { type: 'text', text: `(${note})` }] };
+    } else if (dropOldest(messages, target)) {
+      this.ids.splice(0, this.ids.length - messages.length);
+      messages.unshift({ role: 'user', content: [{ type: 'text', text: note }] });
+      this.ids.unshift([]);
+      this.#emit({ type: 'system', subtype: 'local_command_output', content: 'Not: konuşma bağlam penceresine sığmadı ve özetlenemedi; sürdürebilmek için eski mesajlar bağlamdan çıkarıldı (kayıtta duruyor).' });
+    }
+    shrinkToolResults(messages, Math.max(2000, Math.floor(this.resultLimit / 4)));
+    healConversation(messages, parent ? null : this.ids);
+    if (!parent) this.lastInput = 0;
   }
 
   /** Okuma araçları (çalışma alanı içinde) ve alt ajanlar aynı anda çalışabilir; onay isteyenler sırayla */
@@ -449,21 +685,30 @@ class Query {
     return call.name === 'Task' || (READ_ONLY_TOOLS.has(call.name) && !this.#outside(call.name, call.input));
   }
 
-  async #executeCalls(calls, parent, recent, truncated) {
+  async #executeCalls(calls, parent, guard, truncated) {
     const results = new Array(calls.length);
     let stop = false;
+    // Her araç çağrısı bir sonuçla kapanır: beklenmeyen hata ya da durdurma da sonuca çevrilir. Yanıtsız kalan bir
+    // tool_use konuşmayı geçersiz kılar ve sunucu sonraki her isteği reddeder (oturum kilitlenir).
+    const run = async (c) => {
+      try {
+        // Kesilen yanıtta yalnızca son çağrının girdisi yarım kalmış olabilir
+        return await this.#guardedCall(c, parent, guard, truncated && c === calls[calls.length - 1]);
+      } catch (err) {
+        if (err?.name === 'AbortError' || this.turn?.interrupted) return { content: 'Kullanıcı durdurdu.', is_error: true, interrupt: true };
+        return { content: `Araç çalıştırılırken beklenmeyen bir hata oluştu: ${String(err?.message || err).slice(0, 500)}`, is_error: true };
+      }
+    };
     for (let i = 0; i < calls.length;) {
       if (stop || this.turn.interrupted) {
-        results[i] = { content: 'Kullanıcı durdurdu.', is_error: true };
+        results[i] = { content: stop === 'loop' ? 'Tur durduruldu; bu çağrı çalıştırılmadı.' : 'Kullanıcı durdurdu.', is_error: true };
         i++;
         continue;
       }
       let j = i + 1;
       if (this.#parallelSafe(calls[i])) while (j < calls.length && this.#parallelSafe(calls[j])) j++;
       const group = calls.slice(i, j);
-      const out = group.length > 1
-        ? await mapLimit(group, PARALLEL, (c) => this.#guardedCall(c, parent, recent, truncated))
-        : [await this.#guardedCall(group[0], parent, recent, truncated)];
+      const out = group.length > 1 ? await mapLimit(group, PARALLEL, run) : [await run(group[0])];
       out.forEach((r, k) => {
         results[i + k] = r;
         if (r.interrupt) stop = true;
@@ -478,16 +723,29 @@ class Query {
   }
 
   /** Döngü koruması ve kesik girdi denetimiyle araç çağrısı */
-  async #guardedCall(call, parent, recent, truncated) {
-    const sig = `${call.name}:${JSON.stringify(call.input ?? {})}`;
-    recent.push(sig);
-    let same = 0;
-    for (let k = recent.length - 1; k >= 0 && recent[k] === sig; k--) same++;
-    if (same >= 6) return { content: 'Aynı çağrı çok kez tekrarlandı; tur durduruluyor.', is_error: true, loop: true };
-    if (same >= 3) return { content: `Bu aracı aynı girdiyle üst üste ${same}. kez çağırdın; sonuç değişmeyecek. Farklı bir yol dene ya da kullanıcıya durumu yaz.`, is_error: true };
-    if (call.input?.__bozuk_girdi !== undefined) {
+  async #guardedCall(call, parent, guard, truncated) {
+    const recent = guard.recent;
+    if (!POLL_TOOLS.has(call.name)) {
+      const sig = `${call.name}:${JSON.stringify(call.input ?? {})}`;
+      recent.push(sig);
+      if (recent.length > 60) recent.shift();
+      // Aynı çağrı üst üste: 3'te uyarı, 6'da dur
+      let same = 0;
+      for (let k = recent.length - 1; k >= 0 && recent[k] === sig; k--) same++;
+      if (same >= 6) return { content: 'Aynı çağrı çok kez tekrarlandı; tur durduruluyor.', is_error: true, loop: true };
+      if (same >= 3) return { content: `Bu aracı aynı girdiyle üst üste ${same}. kez çağırdın; sonuç değişmeyecek. Farklı bir yol dene ya da kullanıcıya durumu yaz.`, is_error: true };
+      // Kısa döngü (A, B, A, B… ya da 3-4 çağrılık dizi): aynı dizi 3. kez yinelenince uyarı, 4. kez dur
+      for (const k of [2, 3, 4]) {
+        const reps = cycleReps(recent, k);
+        if (reps >= 4) return { content: 'Aynı çağrı dizisi çok kez tekrarlandı; tur durduruluyor.', is_error: true, loop: true };
+        if (reps === 3) return { content: `Aynı ${k} araç çağrısını aynı girdilerle sırayla 3. kez yineliyorsun; sonuç değişmeyecek. Farklı bir yol dene ya da kullanıcıya durumu yaz.`, is_error: true };
+      }
+    }
+    // Yarım kalmış girdi çalıştırılmaz: bozuk JSON ya da kesilen yanıtta onarılarak "tamamlanmış" girdi (onarım eksik
+    // parantezleri kapatır; yarısı gelmiş bir dosya içeriği böylece diske yazılırdı)
+    if (call.input?.__bozuk_girdi !== undefined || (truncated && repairedInputs.has(call.input))) {
       return truncated
-        ? { content: 'Araç girdisi çıktı sınırında kesildi. Daha küçük parçalarla yaz (ör. önce Write ile kısa bir iskelet, sonra Edit ile bölüm bölüm).', is_error: true }
+        ? { content: 'Araç girdisi yarıda kesildi (çıktı sınırı ya da kopan yanıt); araç çalıştırılmadı. Daha küçük parçalarla yaz (ör. önce Write ile kısa bir iskelet, sonra Edit ile bölüm bölüm).', is_error: true }
         : { content: 'Araç girdisi geçerli JSON değil; çağrıyı düzeltip yeniden deneyin.', is_error: true };
     }
     return this.#runCall(call, parent);
@@ -538,9 +796,14 @@ class Query {
     });
   }
 
-  #contextTokens(messages) { return Math.max(this.lastInput, estimateTokens(messages)); }
+  /** Bağlam doluluğu: ana konuşmada sunucunun bildirdiği son sayı ile tahminin büyüğü; alt ajanda yalnızca tahmin */
+  #contextTokens(messages, parent = null) { return parent ? estimateTokens(messages) : Math.max(this.lastInput, estimateTokens(messages)); }
 
-  async #callModel({ tools = this.#tools(), system, messages = this.messages, parent = null, emit = true, model } = {}) {
+  /**
+   * Tek model isteği (yeniden denemeleriyle). maxRetries: bu çağrıya özel deneme sınırı; textOnly: yanıttaki araç
+   * çağrıları yok sayılır (tur sonu durum özeti).
+   */
+  async #callModel({ tools = this.#tools(), system, messages = this.messages, parent = null, emit = true, model, maxRetries = MAX_RETRIES, textOnly = false } = {}) {
     const stream = emit && !parent;
     const body = {
       model: model || this.model,
@@ -559,10 +822,15 @@ class Query {
       }
     }
     const known = new Set(tools.map((t) => t.name));
+    const server = `${this.conn.baseUrl}|${body.model}`;
+    let streamRetries = 0; // yanıt gelmeye başladıktan sonra kopan akış için yapılan denemeler
+    let idleRetries = 0; // hiç yanıt vermeyen sunucu için yapılan denemeler (her biri bekleme süresi kadar sürer)
+    let incompletes = 0; // bitiş işareti gelmeden kapanan akışlar
     for (let attempt = 1; ; attempt++) {
       const id = `msg_${crypto.randomUUID().replace(/-/g, '')}`;
       let msgId = id;
       let streamed = false;
+      const finish = (message) => this.#finishMessage(message, { msgId, stream, parent, emit, known, model: body.model, textOnly });
       try {
         const message = await createMessage({
           baseUrl: this.conn.baseUrl, token: this.conn.token, body, signal: this.turn?.ac.signal, auth: this.authMode,
@@ -578,7 +846,7 @@ class Query {
             this.#emit({ type: 'stream_event', event: ev, parent_tool_use_id: null });
           },
         });
-        return this.#finishMessage(message, { msgId, stream, parent, emit, known, model: body.model });
+        return finish(message);
       } catch (err) {
         if (err?.name === 'AbortError' || this.turn?.interrupted) throw err;
         // Kimlik reddedildi: anahtarı tek başlıkla dene (x-api-key, sonra Bearer); hiçbiri olmazsa hata kullanıcıya gider
@@ -587,37 +855,69 @@ class Query {
           if (next) { this.authMode = next; continue; }
           this.authMode = 'both';
         }
+        // Bağlama sığmayan istek yeniden denenmez: konuşmayı küçültmek ajan döngüsünün işidir (bkz. #recoverOverflow)
+        if (contextOverflow(err)) throw err;
         // Sunucu düşünme ayarını tanımıyorsa ayarsız yeniden dene ve bu oturumda bir daha gönderme
-        if ((body.thinking || body.reasoning_effort) && err?.status >= 400 && err?.status < 500 && err.status !== 401 && !streamed) {
+        if ((body.thinking || body.reasoning_effort) && (err?.status === 400 || err?.status === 422) && !streamed) {
           delete body.thinking;
           delete body.reasoning_effort;
           body.max_tokens = this.maxOutput;
           this.effortOff = true;
           continue;
         }
-        // Yeniden deneme: yalnızca henüz metin akmadıysa (yarım yanıt arayüzde iki kez görünmesin)
-        if (retryable(err) && !streamed && attempt <= MAX_RETRIES) {
-          const delay = err.retryAfter ?? Math.round(Math.min(30_000, 1000 * 2 ** (attempt - 1)) * (1 + Math.random() * 0.2));
-          if (emit) this.#emit({ type: 'system', subtype: 'api_retry', attempt, max_retries: MAX_RETRIES, retry_delay_ms: delay, error_status: err.status ?? null, error: String(err.message || err) });
+        // Bitiş işareti gelmeden kapanan akış: bir kez baştan istenir. Yine öyle biterse sunucu bu işareti hiç
+        // göndermiyor (ya da aradaki proxy hep aynı yerde kesiyor) demektir; yanıt geldiği kadarıyla kabul edilir.
+        if (err?.incomplete && (noStopServers.has(server) || ++incompletes > 1)) {
+          if (!noStopServers.has(server)) {
+            noStopServers.add(server);
+            if (emit) this.#emit({ type: 'system', subtype: 'local_command_output', content: 'Not: model sunucusu yanıtın bittiğini bildirmeden akışı kapatıyor; yanıtlar geldiği kadarıyla kabul ediliyor. Yanıtlar yarım görünüyorsa aradaki proxy ya da ağ geçidi bağlantıyı kesiyor olabilir.' });
+          }
+          return Object.assign(finish(err.partial), { kesik: true });
+        }
+        // Yeniden deneme. Yanıt gelmeye başladıktan sonra kopan akışta yarım yanıt atılır ve istek baştan gönderilir
+        // (araçlar ancak tamamlanan yanıttan sonra çalıştığı için hiçbir şey iki kez yapılmaz); arayüz api_retry
+        // olayında ekrandaki yarım metni kaldırır.
+        const allowed = retryable(err) && attempt <= maxRetries && (!streamed || streamRetries < STREAM_RETRIES) && (!err.idle || idleRetries < 1);
+        if (allowed && err.retryAfter > RETRY_AFTER_MAX_MS) {
+          throw Object.assign(new Error(`${err.message} (sunucu ${Math.ceil(err.retryAfter / 60_000)} dakika sonra yeniden denenmesini istiyor; hız ya da kota sınırına takılmış olabilirsiniz)`), { status: err.status, cause: err });
+        }
+        if (allowed) {
+          if (streamed) streamRetries++;
+          if (err.idle) idleRetries++;
+          const backoff = Math.round(Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempt - 1)) * (1 + Math.random() * 0.2));
+          const delay = Math.max(backoff, err.retryAfter || 0); // sunucunun istediği süre alt sınırdır
+          if (emit) this.#emit({ type: 'system', subtype: 'api_retry', attempt, max_retries: maxRetries, retry_delay_ms: delay, error_status: err.status ?? null, error: String(err.message || err), partial_discarded: streamed });
           await sleep(delay, this.turn?.ac.signal);
           continue;
         }
-        const code = err?.cause?.code;
-        throw code ? Object.assign(new Error(`Model sunucusuna bağlanılamadı (${code}): ${this.conn.baseUrl}`), { cause: err }) : err;
+        const tried = attempt > 1 ? ` (${attempt} kez denendi)` : '';
+        const code = err?.cause?.code || err?.code;
+        if (code && !err.status && !err.idle && !err.incomplete) {
+          const what = streamed ? 'Model sunucusuyla bağlantı yanıt gelirken koptu' : 'Model sunucusuna bağlanılamadı';
+          throw Object.assign(new Error(`${what} (${code}): ${this.conn.baseUrl}${tried}`), { cause: err });
+        }
+        if (tried && err instanceof Error) err.message += tried;
+        throw err;
       }
     }
   }
 
   /** Yanıtı düzeltir (araç adı/alanları, metne yazılmış çağrılar), kullanım bilgisini işler ve arayüze verir */
-  #finishMessage(message, { msgId, stream, parent, emit, known, model }) {
+  #finishMessage(message, { msgId, stream, parent, emit, known, model, textOnly = false }) {
     let content = (message.content || []).filter((b) => b.type !== 'text' || b.text);
     content = content.map((b) => {
       if (b.type !== 'tool_use') return b;
       const n = normalizeCall(b.name, b.input, known);
-      return n.fixed ? { ...b, name: n.name, input: n.input } : b;
+      if (!n.fixed) return b;
+      if (repairedInputs.has(b.input)) repairedInputs.add(n.input); // onarım işareti düzeltilen girdiye taşınır
+      return { ...b, name: n.name, input: n.input };
     });
     let stopReason = message.stop_reason;
-    if (known.size && !content.some((b) => b.type === 'tool_use')) {
+    if (textOnly) {
+      // Durum özeti isteği: model yine de araç çağırdıysa yok sayılır (çalıştırılmayacak çağrı arayüze de gitmez)
+      content = content.filter((b) => b.type !== 'tool_use');
+      if (stopReason === 'tool_use') stopReason = 'end_turn';
+    } else if (known.size && !content.some((b) => b.type === 'tool_use')) {
       const text = textOf(content);
       const ex = text ? extractTextToolCalls(text, known) : { calls: [] };
       if (ex.calls.length) {
@@ -660,20 +960,23 @@ class Query {
       return { content: lines.length ? `Kullanıcının yanıtları:\n${lines.join('\n')}` : 'Kullanıcı yanıt vermedi.' };
     }
     if (name === 'ExitPlanMode') return { content: 'Kullanıcı planı onayladı. Artık uygulamaya geçebilirsin.' };
-    if (name === 'Task') return parent ? { content: 'Alt ajan başka alt ajan açamaz.', is_error: true } : this.#runSubagent(call, input);
+    if (name === 'Task') return parent ? { content: 'Alt ajan başka alt ajan açamaz.', is_error: true } : this.#fitResult(call, await this.#runSubagent(call, input));
     const pre = await runHooks(this.hooks, 'PreToolUse', { session_id: this.sessionId, cwd: this.cwd, tool_name: name, tool_input: input }, this.#hookOpts());
     if (pre.block) return { content: `Bir kanca bu işlemi engelledi: ${pre.reason}`, is_error: true };
     let warn = '';
-    if (EDIT_TOOLS.has(name) && input.file_path && !this.checkpoints.before(resolveIn(this.cwd, input.file_path))) warn = '\n(Not: dosya çok büyük olduğu için /geri-al ile geri alınamaz.)';
+    if (EDIT_TOOLS.has(name) && input.file_path) {
+      // Geri alma noktası yazılamasa da (dosya çok büyük, disk dolu, dosya kilitli) düzenleme yapılır; model uyarılır
+      let saved = false;
+      try { saved = this.checkpoints.before(resolveIn(this.cwd, input.file_path)); } catch { saved = false; }
+      if (!saved) warn = '\n(Not: bu değişiklik /geri-al ile geri alınamaz: dosya çok büyük ya da geri alma noktası yazılamadı.)';
+    }
     let r;
     if (name === 'SaveMemory') r = this.#saveMemory(input);
     else if (name === 'ListMcpResources' || name === 'ReadMcpResource') r = await this.#resources(name, input);
     else {
       const mcp = parseMcpToolName(name);
-      if (mcp) {
-        const client = this.mcp.find((c) => c.name === mcp.server && c.status === 'connected');
-        r = client ? await client.call(mcp.tool, input) : { content: `Bağlantı sunucusu çalışmıyor: ${mcp.server}`, is_error: true };
-      } else {
+      if (mcp) r = await this.#mcpCall(mcp, input);
+      else {
         r = await runTool(name, input, { ...this.toolCtx, signal: this.turn?.ac.signal });
         if (name === 'TodoWrite') this.toolCtx.todos = input.todos || [];
       }
@@ -684,7 +987,49 @@ class Query {
       const post = await runHooks(this.hooks, 'PostToolUse', { session_id: this.sessionId, cwd: this.cwd, tool_name: name, tool_input: input, tool_response: resp.slice(0, 20_000) }, this.#hookOpts());
       if (post.block) r = { ...r, content: appendText(r.content, `\n\n[Kanca geri bildirimi]\n${post.reason}`) };
     }
+    return this.#fitResult(call, r);
+  }
+
+  /**
+   * Bağlantı (MCP) aracı. Kapanmış sunucu çağrı anında yeniden başlatılır; çağrı Durdur ile kesilebilir. Çağrı sürerken
+   * kapanan sunucuda işlemin yapılıp yapılmadığı bilinmez: çağrı kendiliğinden yinelenmez, modele durum söylenir.
+   */
+  async #mcpCall({ server, tool }, input) {
+    const client = this.mcp.find((c) => c.name === server);
+    if (!client) return { content: `Bağlantı sunucusu tanımlı değil: ${server}`, is_error: true };
+    if (client.status !== 'connected' && !(await client.reconnect())) {
+      return { content: `Bağlantı sunucusu çalışmıyor: ${server}${client.error ? ` (${client.error})` : ''}. Bu bağlantı olmadan ilerle ya da kullanıcıya durumu bildir.`, is_error: true };
+    }
+    const r = await client.call(tool, input, { signal: this.turn?.ac.signal });
+    if (r.is_error && !r.interrupt && client.status !== 'connected') {
+      return { ...r, content: `${typeof r.content === 'string' ? r.content : textOf(r.content)}\nBağlantı sunucusu (${server}) çağrı sırasında kapandı; bir sonraki çağrıda yeniden başlatılacak. İşlemin yapılıp yapılmadığı belli değil: yinelemeden önce durumu kontrol et.` };
+    }
     return r;
+  }
+
+  /**
+   * Bağlama sığmayacak kadar büyük araç çıktısı kısaltılır (baş + son); tamamı oturumun çıktı klasörüne yazılır ki model
+   * gerekirse Read/Grep ile bakabilsin. Sınır bağlam penceresine göre belirlenir (bkz. resultLimit).
+   */
+  #fitResult(call, r) {
+    const limit = this.resultLimit;
+    const texts = typeof r.content === 'string' ? [r.content] : (Array.isArray(r.content) ? r.content : []).filter((b) => b?.type === 'text').map((b) => b.text || '');
+    const size = texts.reduce((n, t) => n + t.length, 0);
+    if (size <= limit) return r;
+    const full = texts.join('\n\n');
+    let where = '';
+    if (this.outputs) {
+      try {
+        fs.mkdirSync(this.outputs, { recursive: true });
+        const file = path.join(this.outputs, `${String(call.id || crypto.randomUUID()).replace(/[^\w-]/g, '_').slice(0, 80)}.txt`);
+        fs.writeFileSync(file, full);
+        if (!this.roots.includes(this.outputs)) this.roots.push(this.outputs); // okumak için onay sorulmasın
+        where = ` Tamamı şu dosyada: ${file} (Read ile offset/limit vererek ya da Grep ile bak).`;
+      } catch { /* yazılamadı: yalnızca kısaltılır */ }
+    }
+    const short = `${full.slice(0, Math.floor(limit * 0.7))}\n… [çıktı ${size} karakterdi; bağlama sığması için kısaltıldı.${where}] …\n${full.slice(-Math.floor(limit * 0.2))}`;
+    const rest = typeof r.content === 'string' ? [] : r.content.filter((b) => b?.type !== 'text');
+    return { ...r, content: rest.length ? [...rest, { type: 'text', text: short }] : short };
   }
 
   async #resources(name, { server, uri }) {
@@ -785,25 +1130,70 @@ class Query {
       'and the next steps. Write it in the language of the conversation. Reply with the summary only.',
       focus ? `Pay special attention to: ${focus}` : '',
     ].filter(Boolean).join(' ');
-    const messages = structuredClone(this.messages);
-    trimOldToolResults(messages, 2); // özet isteği de bağlama sığsın
-    if (messages[messages.length - 1]?.role === 'user') messages.push({ role: 'assistant', content: [{ type: 'text', text: '…' }] });
-    messages.push({ role: 'user', content: [{ type: 'text', text: request }] });
+    let history = structuredClone(this.messages);
+    trimOldToolResults(history, 2); // özet isteği de bağlama sığsın
+    healConversation(history);
     // Özeti varsa küçük model yazar (yan iş); olmazsa asıl model
-    const ask = (model) => this.#callModel({ tools: [], system: 'You write precise summaries of coding sessions.', messages, emit: false, model });
-    let reply;
-    if (this.config.smallModel && this.config.smallModel !== this.model) {
-      try { reply = await ask(this.config.smallModel); } catch (err) { if (err?.name === 'AbortError') throw err; }
+    const ask = (model) => {
+      const messages = [...history];
+      if (messages[messages.length - 1]?.role === 'user') messages.push({ role: 'assistant', content: [{ type: 'text', text: '…' }] });
+      messages.push({ role: 'user', content: [{ type: 'text', text: request }] });
+      return this.#callModel({ tools: [], system: 'You write precise summaries of coding sessions.', messages, emit: false, model });
+    };
+    let summary = '';
+    let failure = null;
+    try {
+      let reply;
+      if (this.config.smallModel && this.config.smallModel !== this.model) {
+        try { reply = await ask(this.config.smallModel); } catch (err) { if (err?.name === 'AbortError') throw err; }
+      }
+      // Özet isteğinin kendisi bağlama sığmazsa konuşmanın en eski bölümü atılıp yeniden denenir (Codex'teki gibi)
+      for (let i = 0; !textOf(reply?.content).trim() && i < 4; i++) {
+        try { reply = await ask(); break; } catch (err) {
+          if (!contextOverflow(err) || history.length <= 2) throw err;
+          const kept = history.slice(Math.ceil(history.length / 3));
+          while (kept.length > 1 && kept[0].role !== 'assistant') kept.shift();
+          history = [{ role: 'user', content: [{ type: 'text', text: '(Konuşmanın başı bağlama sığmadığı için çıkarıldı.)' }] }, ...kept];
+          healConversation(history);
+        }
+      }
+      summary = textOf(reply?.content).trim();
+    } catch (err) {
+      if (err?.name === 'AbortError' || this.turn?.interrupted) { this.#emit({ type: 'system', subtype: 'status', status: null }); throw err; }
+      failure = err;
     }
-    if (!textOf(reply?.content).trim()) reply = await ask();
-    const summary = textOf(reply.content).trim();
     this.#emit({ type: 'system', subtype: 'status', status: null });
-    if (!summary) throw new Error('Model özet yazmadı; konuşma sıkıştırılamadı.');
-    this.file?.appendCompact(summary);
-    this.messages = [{ role: 'user', content: [{ type: 'text', text: compactText(summary) }] }];
+    if (!summary) {
+      // Elle istenen sıkıştırma olmadıysa kullanıcı bilmeli. Otomatik sıkıştırma olmadıysa tur düşmez: eski mesajlar
+      // atılarak sürer (özet yazılamaması işi durdurmak için yeterli sebep değil).
+      if (trigger === 'manual') throw failure || new Error('Model özet yazmadı; konuşma sıkıştırılamadı.');
+      this.#hardTrim(this.messages);
+      return;
+    }
+    // Özetle birlikte kullanıcının son isteği ve açık yapılacaklar aynen taşınır: tur ortasında sıkıştırılan konuşmada
+    // model ne üzerinde çalıştığını özetin yorumuna bırakmadan bilir
+    const carry = [];
+    const lastAsk = trigger === 'auto' ? this.#lastUserText() : '';
+    if (lastAsk) carry.push(`Kullanıcının son isteği (aynen):\n${lastAsk.length > 4000 ? `${lastAsk.slice(0, 4000)}…` : lastAsk}`);
+    const open = (this.toolCtx.todos || []).filter((t) => t && t.status !== 'completed');
+    if (open.length) carry.push(`Açık yapılacaklar:\n${open.map((t) => `- [${t.status === 'in_progress' ? 'sürüyor' : 'bekliyor'}] ${t.content}`).join('\n')}`);
+    const full = carry.length ? `${summary}\n\n${carry.join('\n\n')}` : summary;
+    try { this.file?.appendCompact(full); } catch { /* kayıt yazılamadı: bellekteki konuşma yine sıkıştırılır */ }
+    this.messages = [{ role: 'user', content: [{ type: 'text', text: compactText(full) }] }];
     this.ids = [[]];
     this.lastInput = 0;
     this.#emit({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger, pre_tokens: pre } });
+  }
+
+  /** Konuşmadaki son gerçek kullanıcı isteğinin metni (araç sonuçları, gizli notlar ve özet başlangıcı hariç) */
+  #lastUserText() {
+    for (let k = this.messages.length - 1; k >= 0; k--) {
+      const m = this.messages[k];
+      if (m.role !== 'user' || !this.ids[k]?.length) continue;
+      const text = asBlocks(m.content).filter((b) => b?.type === 'text' && b.text && !b.text.startsWith('<system-reminder>')).map((b) => b.text).join('\n').trim();
+      if (text) return text;
+    }
+    return '';
   }
 
   #result({ started, turns = 0, text = '', error, interrupted = false, subtype }) {
@@ -848,6 +1238,7 @@ class Query {
   async supportedCommands() {
     return [
       { name: 'compact', description: 'Konuşmayı özetleyip bağlamı boşaltır', argumentHint: '[odak]' },
+      { name: 'devam', description: 'Yarıda kalan işlemi (hata, kesinti, durdurma, tur sınırı) kaldığı yerden sürdürür', argumentHint: '' },
       { name: 'geri-al', description: 'Son turdaki dosya değişikliklerini geri alır (komutların yaptıkları hariç)', argumentHint: '' },
       { name: 'geri-sar', description: 'Son turu konuşmadan çıkarır ve o turun dosya değişikliklerini geri alır', argumentHint: '' },
       ...[...this.commands.values()].map((c) => ({ name: c.name, description: c.description, argumentHint: c.argumentHint })),

@@ -215,6 +215,32 @@ function notice(text, kind = 'error') {
   append(el('div', { class: `notice ${kind === 'info' ? 'info' : ''}`, text }));
 }
 
+// Hatayla ya da bir sınırda biten tur: sebep ve "Devam et" düğmesi. Atölye'nin kendi motorunda /devam turu yeni bir istek
+// eklemeden kaldığı yerden sürdürür; eklenen motorlarda (Copilot vb.) aynı iş düz bir mesajla istenir.
+function failNotice(text) {
+  dropContinueButtons();
+  const own = !['copilot', 'acp'].includes(currentEngine());
+  const box = el('div', { class: 'notice open-retry' },
+    el('span', { text }),
+    el('button', { class: 'btn continue-btn', type: 'button', text: T('Devam et'), onclick: () => {
+      dropContinueButtons();
+      sendToAi(own ? '/devam' : T('Kaldığın yerden devam et.'));
+    } }));
+  append(box);
+}
+// Yeni bir tur başlayınca eski "Devam et" düğmeleri kalkar (yalnızca son yarım kalan tur sürdürülebilir)
+function dropContinueButtons() {
+  for (const b of dom.messages.querySelectorAll('.continue-btn')) b.remove();
+}
+
+// Yarıda kopan yanıt: istek baştan gönderildiği için ekrandaki yarım metin kaldırılır (yanıt yeniden akacak)
+function dropLiveStream() {
+  const id = state.streamMsgId;
+  for (const rec of state.live.get(id) || []) rec.el.remove();
+  state.live.delete(id);
+  for (const key of [...state.liveByIndex.keys()]) if (key.startsWith(`${id}:`)) state.liveByIndex.delete(key);
+}
+
 // ---------- Copilot CLI'ı arayüzden kurma ----------
 // İlk kurulumda Copilot atlandıysa (ya da kurulamadıysa) buradan kurulur. Kart, Copilot kurulu değilken sayfa
 // açılışında bir kez ve motor seçicide Copilot seçildiğinde gösterilir.
@@ -745,6 +771,7 @@ function handleSdk(msg) {
       notice(T('Konuşma özetlendi (compact). Eski mesajlar bağlamdan çıkarıldı.'), 'info');
       requestContext();
     } else if (msg.subtype === 'api_retry') {
+      if (msg.partial_discarded) dropLiveStream();
       setWorking(T('Gateway yanıt vermedi, yeniden deneniyor ({n}. deneme)…', { n: msg.attempt }));
     } else if (msg.subtype === 'status' && msg.status === 'compacting') {
       setWorking(T('Konuşma özetleniyor…'));
@@ -903,6 +930,7 @@ function cleanUserText(text) {
 
 function renderUserBubble(text, images = [], files = []) {
   if (!text && !images.length && !files.length) return;
+  dropContinueButtons();
   append(el('div', { class: 'msg-user' },
     images.length ? el('div', { class: 'imgs' }, images.map((src) => el('img', { src, alt: T('Ek görsel') }))) : null,
     files.length ? el('div', { class: 'files' }, files.map((f) => fileChip(f.name, f.size))) : null,
@@ -931,7 +959,7 @@ function renderResult(msg) {
       msg.subtype === 'error_max_turns' ? T('Tur sınırına ulaşıldı')
       : msg.subtype === 'error_max_budget_usd' ? T('Bütçe sınırına ulaşıldı')
       : msg.result || (msg.errors || []).join('\n') || T('Bir hata oluştu');
-    if (!/interrupt/i.test(String(msg.terminal_reason || '')) && !/abort/i.test(reason)) notice(reason);
+    if (!/interrupt/i.test(String(msg.terminal_reason || '')) && !/abort/i.test(reason)) failNotice(reason);
     else append(el('div', { class: 'result-line', text: T('Durduruldu') }));
   } else {
     append(el('div', { class: 'result-line', text: parts.join(' · ') }));

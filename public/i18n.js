@@ -23,6 +23,8 @@ export const EN = {
   "Kimlik doğrulama başarısız. Ayarlar > Yerel LLM bölümündeki anahtarı kontrol edin.": "Authentication failed. Check the key in Settings > Local LLM.",
   'Ek görsel': 'Attached image',
   'Tur sınırına ulaşıldı': 'Turn limit reached',
+  'Devam et': 'Continue',
+  'Kaldığın yerden devam et.': 'Continue from where you left off.',
   'Bütçe sınırına ulaşıldı': 'Budget limit reached',
   'Bir hata oluştu': 'An error occurred',
   'Durduruldu': 'Stopped',

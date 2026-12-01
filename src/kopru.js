@@ -149,7 +149,10 @@ export function loopDetector({ minSpan = 3000, maxPeriod = 2000, every = 1024 } 
     get looping() { return hit; },
   };
 }
-export const LOOP_NOTE = '[Atölye: model aynı metni tekrar tekrar üretmeye başladı, yanıt burada kesildi. / The model started repeating itself, so the reply was cut off here.]';
+/** Akışta biriken araç girdisi metni; boş ya da "null" girdi boş nesnedir */
+const rawArgs = (args) => { const s = String(args ?? '').trim(); return !s || s === 'null' ? '{}' : s; };
+const PING_MS = 10_000;
+export const LOOP_NOTE ='[Atölye: model aynı metni tekrar tekrar üretmeye başladı, yanıt burada kesildi. / The model started repeating itself, so the reply was cut off here.]';
 
 /** OpenAI yanıtı (akışsız) → Anthropic mesajı */
 export function fromOpenAI(data = {}, model, inputEstimate = 0) {
@@ -173,10 +176,14 @@ export function fromOpenAI(data = {}, model, inputEstimate = 0) {
  * OpenAI akış parçalarını Anthropic akış olaylarına çevirir. Metin geldikçe iletilir; araç çağrıları parça parça
  * ve karışık sırayla gelebildiği için biriktirilip akışın sonunda tek seferde verilir.
  */
-export function streamTranslator({ model, send, inputEstimate = 0 }) {
+export function streamTranslator({ model, send: emit, inputEstimate = 0, pingMs = PING_MS }) {
   const filter = thinkFilter();
   const loop = loopDetector();
   const calls = new Map(); // sıra → { id, name, args }
+  // Model düşünürken ya da uzun bir araç çağrısı yazarken karşıya hiçbir olay gitmez (araç çağrıları sonda verilir);
+  // motorun bekleme bekçisi bunu "sunucu yanıt vermiyor" sanmasın diye, veri geldiği sürece arada ping gönderilir.
+  let lastSent = Date.now();
+  const send = (event, data) => { lastSent = Date.now(); emit(event, data); };
   let started = false;
   let index = -1;
   let textOpen = false;
@@ -202,6 +209,7 @@ export function streamTranslator({ model, send, inputEstimate = 0 }) {
   return {
     feed(chunk) {
       if (done || !chunk) return;
+      if (Date.now() - lastSent > pingMs) send('ping', { type: 'ping' });
       if (chunk.usage) usage = chunk.usage;
       const choice = chunk.choices?.[0];
       if (!choice) return;
@@ -228,22 +236,30 @@ export function streamTranslator({ model, send, inputEstimate = 0 }) {
     get looping() { return loop.looping; },
     get finish() { return finish; },
     get outputTokens() { return usage?.completion_tokens ?? Math.ceil(chars / 4); },
-    end() {
+    /**
+     * unfinished: sunucunun akışı bitiş işareti ([DONE] ya da finish_reason) gelmeden kapandı. Gelen metin ve girdisi
+     * tamamlanmış araç çağrıları verilir ama bitiş olayları gönderilmez; motor yanıtı "yarıda kesildi" sayıp yeniden ister.
+     */
+    end({ unfinished = false } = {}) {
       if (done) return;
       text(filter.flush());
       // Döngüde kesilen yanıt: tur, kullanıcının yön verebileceği şekilde normal biter (yarım araç çağrıları atılır)
-      if (loop.looping) { text(`${anyText ? '\n\n' : ''}${LOOP_NOTE}`); calls.clear(); finish = 'stop'; }
+      if (loop.looping) { text(`${anyText ? '\n\n' : ''}${LOOP_NOTE}`); calls.clear(); finish = 'stop'; unfinished = false; }
       done = true;
       start();
       if (textOpen) send('content_block_stop', { type: 'content_block_stop', index });
-      const tools = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c).filter((c) => c.name);
+      const complete = (c) => { try { JSON.parse(rawArgs(c.args)); return true; } catch { return false; } };
+      const tools = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c).filter((c) => c.name && (!unfinished || complete(c)));
       for (const c of tools) {
         index += 1;
         send('content_block_start', { type: 'content_block_start', index, content_block: { type: 'tool_use', id: c.id || callId(), name: c.name, input: {} } });
-        send('content_block_delta', { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(argsObject(c.args)) } });
+        // Girdi olduğu gibi iletilir: bozuk ya da çıktı sınırında kesilmiş JSON'u boş girdiye çevirmek yerine motor
+        // onarır ya da modele "girdi geçersiz / kesildi" diye bildirir
+        send('content_block_delta', { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: rawArgs(c.args) } });
         send('content_block_stop', { type: 'content_block_stop', index });
         chars += c.args.length;
       }
+      if (unfinished) return;
       send('message_delta', {
         type: 'message_delta', delta: { stop_reason: stopReason(finish, tools.length > 0), stop_sequence: null },
         usage: { input_tokens: usage?.prompt_tokens ?? inputEstimate, output_tokens: usage?.completion_tokens ?? Math.ceil(chars / 4) },
@@ -390,13 +406,15 @@ export function bridgeHandlers({ configOf, fetchImpl = fetch, log = () => {} }) 
       }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
       const tr = streamTranslator({ model: cfg.model, inputEstimate, send: (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) });
+      let sawDone = false;
       try {
         if (!/event-stream/i.test(up.headers.get('content-type') || '')) {
           // Akış istendiği hâlde tek parça yanıt veren sunucu
           tr.feed(await up.json());
+          sawDone = true;
         } else {
           for await (const data of sseData(up)) {
-            if (data === '[DONE]') break;
+            if (data === '[DONE]') { sawDone = true; break; }
             if (!data) continue;
             let chunk;
             try { chunk = JSON.parse(data); } catch { continue; }
@@ -410,7 +428,10 @@ export function bridgeHandlers({ configOf, fetchImpl = fetch, log = () => {} }) 
           }
         }
         if (tr.finish === 'length') log(`${cfg.model} çıktı sınırına ulaştı (≈${tr.outputTokens} token; sınır ${payload.max_tokens && !plain.has(cfg.id) ? payload.max_tokens : 'sunucunun kendi varsayılanı'})`);
-        tr.end();
+        // Bitiş işareti ([DONE] ya da finish_reason) gelmeden kapanan akış: aradaki proxy bağlantıyı sessizce kesmiş olabilir
+        const unfinished = !sawDone && !tr.finish && !tr.looping;
+        if (unfinished) log(`akış bitiş işareti gelmeden kapandı (≈${tr.outputTokens} token); yanıt yarıda kesilmiş sayılıyor`);
+        tr.end({ unfinished });
       } catch (err) {
         if (!abort.signal.aborted) { log(`akış kesildi: ${err?.message || err}`); tr.fail(`Model sunucusunun yanıtı yarıda kesildi: ${err?.message || err}`); }
       }

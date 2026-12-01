@@ -292,6 +292,23 @@ alınan değişiklikler listeden düşer. Yalnızca Atölye'nin kendi motoruyla 
 `git checkout`) yaptığı değişiklikler ve 5 MB'tan büyük dosyalar izlenmez, 1 MB'tan büyük ya da ikili dosyaların farkı
 gösterilmez.
 
+**Bir şey aksi gidince (Atölye'nin kendi motoru):** amaç turun durmak yerine toparlanması, toparlanamıyorsa
+sürdürülebilir bitmesidir.
+
+- Ağ kesintisi, hız sınırı ve sunucu hataları 1 dakikaya yayılan 6 denemeyle karşılanır (`ATOLYE_MOTOR_DENEME` sayıyı
+  değiştirir); sunucunun istediği bekleme süresine uyulur, 2 dakikadan uzunsa beklenmeden bildirilir. Yanıt gelirken
+  kopan bağlantıda yarım metin ekrandan kalkar ve yanıt baştan istenir.
+- Model sunucusu "bağlama sığmıyor" derse sınır öğrenilir, eski araç çıktıları kısaltılır, konuşma özetlenir (özet de
+  sığmazsa eski mesajlar bağlamdan çıkarılır) ve aynı adım yeniden denenir. Tek bir araç çıktısı bağlam penceresinin
+  beşte birini geçemez; fazlası kısaltılır, tamamı oturumun çıktı klasörüne yazılır ve yapay zekâ gerekirse oradan okur.
+- Boş yanıt veren model önce yeniden sorulur, sonra uyarılır. Aynı çağrıyı ya da aynı çağrı dizisini yineleyen, üst üste
+  hata alan ya da adım sınırına ulaşan tur kuru bir hatayla değil, modelin yazdığı durum özetiyle biter.
+- Hatayla, kesintiyle ya da sınırda biten turun altında **Devam et** düğmesi çıkar (`/devam`): tur, yeni bir istek
+  yazmadan kaldığı yerden sürer. Atölye bir araç çalışırken kapanmışsa oturum yeniden açıldığında yarım kalan çağrı
+  kapatılır ve konuşma kullanılabilir kalır.
+- Kapanan bağlantı (MCP) sunucusu bir sonraki çağrıda yeniden başlatılır; uzun süren bağlantı çağrısı **Durdur** ile
+  kesilir. Çıktı sınırında yarıda kesilen araç girdisi (ör. yarısı gelen dosya içeriği) çalıştırılmaz.
+
 **Güncelleme denetimi:** Atölye açılır açılmaz ve her sabah 9'da depoya bakar; bilgisayar o saatte kapalı ya da
 uykudaysa açıldığında bakar (`ATOLYE_UPDATE_HOUR` saati değiştirir).
 

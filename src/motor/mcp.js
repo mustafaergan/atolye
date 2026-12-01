@@ -7,6 +7,9 @@ import { sseEvents } from './model.js';
 const PROTOCOL = '2025-06-18';
 const CLIENT = { name: 'atolye-yerel-motor', version: '1.0.0' };
 const TIMEOUT_MS = 60_000;
+const RECONNECT_TIMEOUT_MS = 20_000; // yeniden başlatılan sunucunun açılışı için beklenen süre
+const MAX_RECONNECTS = 5; // bir oturumda aynı sunucu en çok bu kadar kez yeniden başlatılır
+const abortError = () => Object.assign(new Error('durduruldu'), { name: 'AbortError' });
 
 export const mcpToolName = (server, tool) => `mcp__${server}__${tool}`;
 export function parseMcpToolName(name) {
@@ -30,12 +33,21 @@ class StdioTransport {
         try { this.onMessage(JSON.parse(line)); } catch { /* JSON olmayan satır (günlük) yok sayılır */ }
       }
     });
-    this.child.stderr.on('data', () => {});
+    // Son hata satırları: sunucu kapanırsa sebebi modele ve kullanıcıya söylenebilsin
+    this.stderrTail = '';
+    this.child.stderr.on('data', (d) => { this.stderrTail = `${this.stderrTail}${d}`.slice(-600); });
+    this.child.stdin.on('error', () => {}); // kapanmış sunucuya yazma denemesi süreci düşürmesin
     this.child.on('error', (err) => this.onClose(err));
-    this.child.on('close', () => this.onClose(new Error('MCP sunucusu kapandı')));
+    this.child.on('close', () => {
+      const last = this.stderrTail.trim().split(/\r?\n/).pop() || '';
+      this.onClose(new Error(`MCP sunucusu kapandı${last ? `: ${last.slice(0, 300)}` : ''}`));
+    });
   }
 
-  send(msg) { this.child.stdin.write(`${JSON.stringify(msg)}\n`); }
+  send(msg) {
+    if (this.child.exitCode !== null || this.child.stdin.destroyed) throw new Error('MCP sunucusu kapandı');
+    this.child.stdin.write(`${JSON.stringify(msg)}\n`);
+  }
   close() { try { this.child.stdin.end(); this.child.kill(); } catch { /* yoksay */ } }
 }
 
@@ -85,7 +97,13 @@ export class McpClient {
     this.tools = [];
     this.status = 'pending';
     this.error = '';
+    this.wasConnected = false; // en az bir kez bağlandı: kapanırsa yeniden başlatılabilir
+    this.reconnects = 0;
+    this.reconnecting = null;
   }
+
+  /** Araçları modele sunulur mu: bağlı ya da kapanmış ama yeniden başlatılabilir (çağrı anında başlatılır) */
+  get usable() { return this.status === 'connected' || (this.wasConnected && this.reconnects < MAX_RECONNECTS); }
 
   #transport() {
     const type = this.config.type || (this.config.url ? 'http' : 'stdio');
@@ -94,17 +112,26 @@ export class McpClient {
     throw new Error(`desteklenmeyen MCP bağlantı türü: ${type}`);
   }
 
-  async connect() {
+  async connect(timeoutMs = TIMEOUT_MS) {
     try {
-      this.t = this.#transport();
-      this.t.onMessage = (m) => this.#handle(m);
-      this.t.onClose = (err) => { for (const p of this.pending.values()) p.reject(err); this.pending.clear(); if (this.status === 'connected') this.status = 'failed'; };
-      const init = await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: CLIENT });
+      const t = this.#transport();
+      this.t = t;
+      // Eski bağlantının geç gelen olayları yenisini etkilemesin (yeniden başlatmada eski süreç sonradan kapanır)
+      t.onMessage = (m) => { if (this.t === t) this.#handle(m); };
+      t.onClose = (err) => {
+        if (this.t !== t) return;
+        for (const p of this.pending.values()) p.reject(err);
+        this.pending.clear();
+        if (this.status === 'connected') { this.status = 'failed'; this.error = String(err?.message || err); }
+      };
+      const init = await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: CLIENT }, timeoutMs);
       this.capabilities = init?.capabilities || {};
       await this.notify('notifications/initialized');
-      const list = await this.request('tools/list', {});
+      const list = await this.request('tools/list', {}, timeoutMs);
       this.tools = Array.isArray(list?.tools) ? list.tools : [];
       this.status = 'connected';
+      this.wasConnected = true;
+      this.error = '';
     } catch (err) {
       this.status = 'failed';
       this.error = String(err?.message || err);
@@ -126,28 +153,59 @@ export class McpClient {
       const reply = m.method === 'ping' ? { jsonrpc: '2.0', id: m.id, result: {} }
         : m.method === 'roots/list' ? { jsonrpc: '2.0', id: m.id, result: { roots: this.cwd ? [{ uri: `file:///${this.cwd.replace(/\\/g, '/').replace(/^\//, '')}` }] : [] } }
           : { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'desteklenmiyor' } };
-      Promise.resolve(this.t.send(reply)).catch(() => {});
+      try { Promise.resolve(this.t.send(reply)).catch(() => {}); } catch { /* sunucu bu arada kapandı */ }
     }
   }
 
-  request(method, params, timeoutMs = TIMEOUT_MS) {
+  /**
+   * Kapanmış sunucuyu yeniden başlatır (araç çağrısı anında). Aynı anda gelen çağrılar tek denemeyi bekler; bir oturumda
+   * en çok MAX_RECONNECTS kez denenir. Döner: bağlandı mı.
+   */
+  reconnect() {
+    if (this.status === 'connected') return Promise.resolve(true);
+    if (this.reconnecting) return this.reconnecting;
+    if (this.reconnects >= MAX_RECONNECTS) return Promise.resolve(false);
+    this.reconnects++;
+    this.reconnecting = (async () => {
+      this.close();
+      await this.connect(RECONNECT_TIMEOUT_MS);
+      return this.status === 'connected';
+    })().finally(() => { this.reconnecting = null; });
+    return this.reconnecting;
+  }
+
+  /** signal: kullanıcı durdurursa istek beklenmez ve sunucuya iptal bildirimi gider */
+  request(method, params, timeoutMs = TIMEOUT_MS, signal = null) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`MCP isteği zaman aşımına uğradı: ${method}`)); }, timeoutMs);
-      this.pending.set(id, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
-      Promise.resolve(this.t.send({ jsonrpc: '2.0', id, method, params })).catch((err) => { this.pending.get(id)?.reject(err); this.pending.delete(id); });
+      if (signal?.aborted) { reject(abortError()); return; }
+      let timer = null;
+      const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+      const onAbort = () => {
+        this.pending.delete(id);
+        done();
+        try { Promise.resolve(this.t.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'kullanıcı durdurdu' } })).catch(() => {}); } catch { /* sunucu kapalı */ }
+        reject(abortError());
+      };
+      timer = setTimeout(() => { this.pending.delete(id); done(); reject(new Error(`MCP isteği zaman aşımına uğradı: ${method}`)); }, timeoutMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.pending.set(id, { resolve: (v) => { done(); resolve(v); }, reject: (e) => { done(); reject(e); } });
+      // send eşzamanlı da hata verebilir (kapanmış süreç): iki durumda da istek reddedilir
+      new Promise((r) => { r(this.t.send({ jsonrpc: '2.0', id, method, params })); }).catch((err) => { this.pending.get(id)?.reject(err); this.pending.delete(id); });
     });
   }
 
   notify(method, params) { return Promise.resolve(this.t.send({ jsonrpc: '2.0', method, ...(params ? { params } : {}) })); }
 
   /** Araç çağrısı: { content, is_error } (içerik MCP blokları: text/image) */
-  async call(tool, args, timeoutMs = 10 * 60_000) {
+  async call(tool, args, opts = {}) {
+    const { signal = null, timeoutMs = 10 * 60_000 } = typeof opts === 'number' ? { timeoutMs: opts } : opts;
     try {
-      const r = await this.request('tools/call', { name: tool, arguments: args || {} }, timeoutMs);
+      const r = await this.request('tools/call', { name: tool, arguments: args || {} }, timeoutMs, signal);
       const content = (Array.isArray(r?.content) ? r.content : []).map((c) => (c.type === 'image' ? { type: 'image', source: { type: 'base64', media_type: c.mimeType, data: c.data } } : { type: 'text', text: c.type === 'text' ? c.text : JSON.stringify(c) }));
       return { content: content.length ? content : [{ type: 'text', text: '(boş yanıt)' }], is_error: Boolean(r?.isError) };
     } catch (err) {
+      if (err?.name === 'AbortError') return { content: 'Kullanıcı durdurdu.', is_error: true, interrupt: true };
       return { content: String(err?.message || err), is_error: true };
     }
   }
@@ -191,7 +249,8 @@ export async function connectAll(servers = {}, opts = {}) {
 
 /** Modele verilecek MCP araç tanımları */
 export function mcpToolDefinitions(clients) {
-  return clients.filter((c) => c.status === 'connected').flatMap((c) => c.tools.map((t) => ({
+  // Kapanmış ama yeniden başlatılabilir sunucunun araçları listede kalır: model çağırınca sunucu yeniden başlatılır
+  return clients.filter((c) => c.usable).flatMap((c) => c.tools.map((t) => ({
     name: mcpToolName(c.name, t.name),
     description: String(t.description || '').slice(0, 2000),
     input_schema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} },
