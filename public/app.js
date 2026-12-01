@@ -2605,7 +2605,7 @@ loadCommands();
 // ayarları, yerel LLM, skill klasörleri ve eski oturumların temizliği (bkz. src/settings.js).
 const settingsDlg = $('#settingsDialog');
 const settingsUi = { tab: 'app', data: null, busy: false, note: null };
-const SETTINGS_TABS = [['app', () => T('Uygulama')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['benefit', () => T('Fayda Analizi')]];
+const SETTINGS_TABS = [['app', () => T('Uygulama')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
 const sField = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint && el('small', { text: hint }));
 const sInput = (value, attrs = {}) => { const i = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', ...attrs }); i.value = value || ''; return i; };
 const sNote = (text, kind = '') => el('div', { class: `links-result ${kind}`, text });
@@ -2618,7 +2618,7 @@ function renderSettings() {
   $('#settingsTabs').replaceChildren(...SETTINGS_TABS.map(([id, name]) => el('button', { type: 'button', class: 'links-tab', role: 'tab', 'aria-selected': String(id === settingsUi.tab), text: name(), onclick: () => { settingsUi.tab = id; settingsUi.note = null; renderSettings(); } })));
   const body = $('#settingsBody');
   if (!settingsUi.data) { body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err')); return; }
-  const parts = { app: settingsApp, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, skills: settingsSkills, sessions: settingsSessions, benefit: settingsBenefit }[settingsUi.tab]();
+  const parts = { app: settingsApp, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, skills: settingsSkills, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
   body.replaceChildren(...[...parts.flat(), settingsUi.note && sNote(settingsUi.note.text, settingsUi.note.kind)].filter(Boolean));
 }
 const setNote = (text, kind = '') => { settingsUi.note = text ? { text, kind } : null; renderSettings(); };
@@ -3105,6 +3105,350 @@ function settingsSessions() {
   ];
 }
 
+// ---------- Yedekleme ve geri yükleme ----------
+// Ayarlar > Yedekleme (sunucu: src/yedek/yedek.js). Bütün oturumlar ve ayarlar anahtarla şifreli tek dosyaya yazılır
+// (dışa aktar), sıfırdan kurulmuş bir Atölye'de o dosyadan geri getirilir (içe aktar). Otomatik yedekleme varsayılan
+// olarak kapalıdır. Uzun işler sunucuda sürer; ilerleme burada birkaç yüz milisaniyede bir okunur.
+const yedekUi = { durum: null, okunuyor: false, boyut: null, klasor: null, parola: '', parola2: '', acik: null, aralik: null, icYol: '', icParola: '', yuklenen: null, yukleniyor: false, zamanlayici: null, izlenen: false, gosterilen: null, bekleme: null, not: null };
+// Sekme uzun olduğu için sonuç ve hata notları pencerenin altında değil, ilgili bölümün (al / otomatik / geri) içinde çıkar
+const yedekNot = (bolum, text, kind = '') => { yedekUi.not = text ? { bolum, text, kind } : null; if (yedekAcik()) renderSettings(); };
+const YEDEK_HATA = {
+  'anahtar-gerekli': () => T('Şifreleme anahtarını yazın.'),
+  'anahtar-kisa': () => T('Anahtar en az {n} karakter olmalı.', { n: yedekUi.durum?.enKisaAnahtar || 8 }),
+  'anahtar-yanlis': () => T('Şifreleme anahtarı yanlış; yedek açılamadı. Hiçbir şey değişmedi.'),
+  klasor: (a) => T('Yedek klasörüne ulaşılamadı ya da klasör oluşturulamadı: {detail}', { detail: a || '?' }),
+  yazilamadi: (a) => T('Yedek dosyası yazılamadı ({detail}). Önceki yedek varsa duruyor.', { detail: a || '?' }),
+  'yer-yok': (a) => T('Diskte yeterli yer yok {detail}. Yer açıp yeniden deneyin.', { detail: a ? `(${a})` : '' }),
+  dogrulanamadi: (a) => T('Yeni yedek doğrulanamadı ({detail}) ve kullanılmadı; önceki yedek duruyor. Yeniden deneyin.', { detail: a || '?' }),
+  bicim: () => T('Bu dosya bir Atölye yedeği değil.'),
+  surum: () => T('Bu yedek daha yeni bir Atölye sürümüyle alınmış. Önce Atölye\'yi güncelleyin.'),
+  bozuk: (a) => T('Yedek dosyası bozuk ({detail}); açılamadı. Hiçbir şey değişmedi.', { detail: a || '?' }),
+  eksik: () => T('Yedek dosyası eksik (yarım kopyalanmış olabilir); açılamadı. Hiçbir şey değişmedi.'),
+  okunamadi: (a) => T('Yedek dosyası okunamadı: {detail}', { detail: a || '?' }),
+  mesgul: () => T('Başka bir yedekleme işi sürüyor; bitince yeniden deneyin.'),
+  'calisan-var': () => T('Şu an çalışan bir oturum ya da iş var. Bitince (ya da durdurduktan sonra) yeniden deneyin.'),
+  'bekleyen-var': () => T('Onaylanmış bir geri yükleme Atölye\'nin yeniden başlamasını bekliyor.'),
+  'acik-yedek-yok': () => T('Açılmış bir yedek yok; önce yedeği açın.'),
+};
+const yedekHataMetni = (r) => (YEDEK_HATA[r?.kod] ? YEDEK_HATA[r.kod](r.ayrinti) : (r?.ayrinti || r?.error || T('İşlem tamamlanamadı.')));
+const yedekAcik = () => settingsUi.tab === 'backup' && settingsDlg.open;
+
+async function yedekYenile({ sessiz = false } = {}) {
+  yedekUi.okunuyor = true;
+  const d = await fetch('/api/yedek').then((r) => r.json()).catch(() => null);
+  yedekUi.okunuyor = false;
+  if (d?.ok) yedekDurumAl(d);
+  else if (!yedekUi.durum) yedekUi.durum = { ok: false };
+  if (!sessiz && yedekAcik()) renderSettings();
+  return d;
+}
+/** Sunucudan gelen durumu işler: süren iş varsa izlemeyi sürdürür, biten işin sonucunu bir kez bildirir */
+function yedekDurumAl(d) {
+  yedekUi.durum = d;
+  clearTimeout(yedekUi.zamanlayici);
+  const is = d.is;
+  if (is?.suruyor) { yedekUi.zamanlayici = setTimeout(() => yedekYenile(), 700); return; }
+  const iz = is ? `${is.tur}:${is.sonuc?.zaman || is.sonuc?.kimlik || is.hata?.kod || ''}:${is.sonuc?.dosya || ''}` : null;
+  if (!is || !yedekUi.izlenen || yedekUi.gosterilen === iz) return;
+  yedekUi.gosterilen = iz;
+  yedekUi.izlenen = false;
+  const bolum = is.tur === 'ac' ? 'geri' : 'al';
+  if (is.hata) { yedekUi.not = { bolum, text: yedekHataMetni(is.hata), kind: 'err' }; return; }
+  if (is.tur === 'ac') { yedekUi.icParola = ''; yedekUi.not = null; return; }
+  const s = is.sonuc;
+  yedekUi.parola = '';
+  yedekUi.parola2 = '';
+  yedekUi.boyut = null;
+  yedekUi.not = { bolum, kind: 'ok', text: T('Yedek alındı ve doğrulandı: {n} dosya, {size}. Dosya: {file}', { n: s.dosyaSayisi, size: diskSize(s.boyut), file: s.dosya })
+    + (s.atlananSayisi ? ` ${T('{n} dosya okunamadığı için yedeğe girmedi.', { n: s.atlananSayisi })}` : '') };
+}
+/**
+ * İsteği gönderir ve dönen durumu işler; hata, verilen bölümde gösterilir. isBaslatir: istek uzun bir iş başlatıyorsa
+ * (bitince sonucu bildirilir).
+ */
+async function yedekIstek(bolum, yol, govde, method = 'POST', isBaslatir = false) {
+  yedekUi.not = null;
+  const r = await sCall(yol, govde, method);
+  if (r?.ok && r.dosyaAdi) { if (isBaslatir) yedekUi.izlenen = true; yedekDurumAl(r); }
+  else if (r && !r.ok) yedekUi.not = { bolum, text: yedekHataMetni(r), kind: 'err' };
+  if (yedekAcik()) renderSettings();
+  return r;
+}
+const yedekIlerleme = (is) => {
+  const p = is.ilerleme;
+  const oran = p?.toplamBayt ? ` %${Math.min(100, Math.floor((p.bayt / p.toplamBayt) * 100))}` : '';
+  return ({
+    toplaniyor: T('Dosyalar toplanıyor…'),
+    yaziliyor: T('Yedek yazılıyor…{pct} ({n} / {total} dosya)', { pct: oran, n: p?.dosya || 0, total: p?.toplamDosya || '?' }),
+    dogrulaniyor: T('Yedek doğrulanıyor…{pct}', { pct: oran }),
+    aciliyor: T('Yedek açılıyor ve doğrulanıyor…{pct}', { pct: oran }),
+    hazirlaniyor: T('Bu bilgisayara göre hazırlanıyor…'),
+  })[is.asama] || T('Hazırlanıyor…');
+};
+
+/** Tarayıcıdaki tercihler (tema, dil, seçili model, çalışma kipi…): yedeğe girsin diye bir kopyası sunucuya bırakılır */
+function yedekTercihleriGonder({ keepalive = false } = {}) {
+  const tercihler = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (/^atolye[:.]/.test(k) && k !== 'atolye:geriYukleme') tercihler[k] = localStorage.getItem(k);
+    }
+  } catch { return Promise.resolve(); }
+  return fetch('/api/yedek/tercihler', { method: 'POST', keepalive, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tercihler }) }).catch(() => {});
+}
+/** Sayfa açılışında: yeni bir geri yükleme yapıldıysa tercihleri bu tarayıcıya geri yazar ve sonucu gösterir */
+async function yedekAcilis() {
+  const d = await fetch('/api/yedek').then((r) => r.json()).catch(() => null);
+  const g = d?.sonGeriYukleme;
+  let goster = false;
+  try { goster = sessionStorage.getItem('atolye:geriYuklemeGoster') === g?.kimlik && Boolean(g); sessionStorage.removeItem('atolye:geriYuklemeGoster'); } catch { /* yoksay */ }
+  if (g?.kimlik && store.get('atolye:geriYukleme', '') !== g.kimlik) {
+    store.set('atolye:geriYukleme', g.kimlik);
+    const yeni = Date.now() - Date.parse(g.zaman) < 24 * 60 * 60 * 1000;
+    if (g.tercihVar) {
+      const t = await fetch('/api/yedek/tercihler').then((r) => r.json()).catch(() => null);
+      const liste = Object.entries(t?.tercihler || {}).filter(([k, v]) => /^atolye[:.]/.test(k) && typeof v === 'string');
+      if (liste.some(([k, v]) => store.get(k, null) !== v)) {
+        for (const [k, v] of liste) store.set(k, v);
+        try { if (yeni) sessionStorage.setItem('atolye:geriYuklemeGoster', g.kimlik); } catch { /* yoksay */ }
+        location.reload(); // tema, dil ve seçimler geri yüklenen değerlerle açılsın
+        return;
+      }
+    }
+    goster = yeni;
+  }
+  if (goster) { yedekUi.durum = d; openSettingsTab('backup'); }
+  yedekTercihleriGonder();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') yedekTercihleriGonder({ keepalive: true }); });
+
+/** Onaylanan geri yüklemeden sonra Atölye yeniden başlar: yeni süreç cevap verene kadar beklenir, sonra sayfa yenilenir */
+async function yedekYenidenBekle(eskiAcilis) {
+  yedekUi.bekleme = { basladi: Date.now(), olmadi: false };
+  renderSettings();
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const d = await fetch('/api/yedek').then((r) => r.json()).catch(() => null);
+    if (d?.ok && d.acilis && d.acilis !== eskiAcilis) {
+      try { sessionStorage.setItem('atolye:geriYuklemeGoster', d.sonGeriYukleme?.kimlik || ''); } catch { /* yoksay */ }
+      location.reload();
+      return;
+    }
+    // Dosyalar Atölye açılırken yerine konur; var olan büyük bir kurulumun üzerine geri yükleme birkaç dakika sürebilir
+    if (Date.now() - yedekUi.bekleme.basladi > 5 * 60_000) { yedekUi.bekleme.olmadi = true; if (yedekAcik()) renderSettings(); return; }
+  }
+}
+
+function yedekOzetKutusu(b) {
+  const row = (name, value, hint) => el('tr', {}, el('th', { text: name }), el('td', {}, el('span', { text: value }), hint && el('small', { text: hint })));
+  const eksik = (b.klasorler || []).filter((k) => !k.var).map((k) => k.yol);
+  const kaynak = [b.yedek.bilgisayar, b.yedek.kullanici].filter(Boolean).join(' · ');
+  return el('div', { class: 'usage-box' },
+    el('div', { class: 'usage-title', text: T('Açılan yedek') }),
+    el('table', { class: 'usage-table' },
+      row(T('Alındığı zaman'), fmtDateTime(b.yedek.olusturma), [kaynak, b.yedek.surum && T('Atölye {v}', { v: b.yedek.surum })].filter(Boolean).join(' · ')),
+      row(T('İçindekiler'), `${T('{n} dosya', { n: b.dosya })} · ${diskSize(b.bayt)}`,
+        T('{s} yerel oturum, {c} Copilot / motor oturumu, {k} Copilot oturum kaydı', { s: b.yerelOturum, c: b.copilotOturum, k: b.copilotKayit })),
+      row(T('Proje klasörleri'), T('{n} klasör', { n: (b.klasorler || []).length }),
+        eksik.length ? T('Bu bilgisayarda bulunmayanlar: {list}. Oturumları yine listelenir; sürdürmek için klasörü aynı yere koyun ya da depoyu yeniden indirin.', { list: eksik.join(', ') }) : ''),
+      (b.baglantilar || []).length ? row(T('Bağlantılar'), b.baglantilar.join(', ')) : null),
+    b.dahaYeni ? sNote(T('Bu yedek daha yeni bir Atölye sürümüyle ({v}) alınmış. Geri yüklemeden önce Atölye\'yi güncellemeniz önerilir.', { v: b.yedek.surum }), 'err') : null,
+    b.evDegisti ? sNote(T('Yedek başka bir kullanıcı klasöründen alınmış; ayarlardaki ve oturumlardaki klasör yolları bu bilgisayara göre çevrildi.')) : null,
+    b.claudeEklenecek ? sNote(T('Bu bilgisayarda Claude (gateway) bağlantısı yok; yedekteki adres ve token Atölye\'nin ayarlarına eklenecek.')) : null,
+    b.tarayiciKaldirildi ? sNote(T('Tarayıcı bağlantısının dosyaları bu bilgisayarda yok; geri yüklemeden sonra Bağlantılar > Tarayıcı bölümünden yeniden etkinleştirin.')) : null,
+    b.yazilamayanSayisi ? sNote(T('{n} dosya bu bilgisayara yazılamadı ve geri yüklenmeyecek (ör. {sample}).', { n: b.yazilamayanSayisi, sample: b.yazilamayan?.[0]?.yol || '' }), 'err') : null);
+}
+
+function yedekSonucKutusu(g) {
+  const row = (name, value, hint) => el('tr', {}, el('th', { text: name }), el('td', {}, el('span', { text: value }), hint && el('small', { text: hint })));
+  return el('div', { class: 'usage-box' },
+    el('div', { class: 'usage-title', text: T('Son geri yükleme') }),
+    el('table', { class: 'usage-table' },
+      row(T('Zaman'), fmtDateTime(g.zaman), g.yedek?.olusturma ? T('{at} tarihli yedekten', { at: fmtDateTime(g.yedek.olusturma) }) : ''),
+      row(T('Dosyalar'), T('{a} yeni, {b} değiştirilen, {c} zaten aynı', { a: g.yeni, b: g.degisen, c: g.ayni }),
+        g.korunan ? T('{n} dosya bu bilgisayarda daha yeni olduğu için olduğu gibi bırakıldı.', { n: g.korunan }) : ''),
+      (g.copilot?.eklenen || g.copilot?.atlanan) ? row(T('Copilot oturum kayıtları'), T('{a} eklendi, {b} zaten vardı', { a: g.copilot.eklenen, b: g.copilot.atlanan })) : null,
+      g.onceki ? row(T('Önceki dosyalar'), g.onceki, T('Yerine yenisi konan dosyaların önceki hâlleri burada duruyor; bir sorun yoksa silebilirsiniz.')) : null),
+    (g.eksikKlasorler || []).length ? sNote(T('Şu proje klasörleri bu bilgisayarda yok: {list}. Oturumları listede durur; sürdürmek için klasörü aynı yere koyun ya da depoyu yeniden indirin.', { list: g.eksikKlasorler.join(', ') })) : null,
+    g.hataSayisi ? sNote(T('{n} dosya yerine konamadı (ör. {sample}). Bu dosyalar şurada duruyor: {dir}', { n: g.hataSayisi, sample: g.hatalar?.[0]?.yol || '', dir: g.kalan || '?' }), 'err')
+      : sNote(T('Geri yükleme tamamlandı.'), 'ok'));
+}
+
+function settingsBackup() {
+  const d = yedekUi.durum;
+  if (!d) { if (!yedekUi.okunuyor) yedekYenile(); return [sNote(T('Yükleniyor…'))]; }
+  if (!d.ok) return [sNote(T('Yedekleme durumu okunamadı. Atölye çalışıyor mu?'), 'err'), el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn', text: T('Yeniden dene'), onclick: () => { yedekUi.durum = null; renderSettings(); } }))];
+  if (yedekUi.bekleme) {
+    return [sNote(yedekUi.bekleme.olmadi
+      ? T('Atölye yeniden başlamadı. Masaüstü kısayolundan (ya da kurulum klasöründe "atolye.ps1 baslat" ile) yeniden açın; geri yükleme açılışta kendiliğinden uygulanır.')
+      : T('Geri yükleniyor: Atölye yeniden başlatılıyor, lütfen bekleyin. Bu sayfa kendiliğinden yenilenecek.'), yedekUi.bekleme.olmadi ? 'err' : '')];
+  }
+  if (!yedekUi.boyut) {
+    yedekUi.boyut = { okunuyor: true };
+    fetch('/api/yedek/boyut').then((r) => r.json()).catch(() => null).then((b) => { yedekUi.boyut = b?.ok ? b : { okunamadi: true }; if (yedekAcik() && !yedekUi.durum?.is?.suruyor) renderSettings(); });
+  }
+  const is = d.is?.suruyor ? d.is : null;
+  const klasorDegeri = yedekUi.klasor ?? d.klasor;
+  const acik = yedekUi.acik ?? d.otomatik.acik;
+  const aralik = yedekUi.aralik ?? d.otomatik.aralik;
+  const bagla = (input, alan) => { input.addEventListener('input', () => { yedekUi[alan] = input.value; }); input.disabled = Boolean(is); return input; };
+
+  // ----- Durum -----
+  const b = yedekUi.boyut;
+  const giris = [
+    el('p', { class: 'links-intro', text: T('Bütün oturumlarınız ve ayarlarınız, belirlediğiniz anahtarla şifrelenmiş tek bir dosyaya yazılır. Bilgisayar değişirse ya da Atölye sıfırdan kurulursa her şey bu dosyadan geri yüklenir. Proje klasörlerinizin kendisi (kodunuz) yedeğe girmez.') }),
+    el('div', { class: 'usage-box' },
+      el('div', { class: 'usage-title', text: T('Yedek durumu') }),
+      el('table', { class: 'usage-table' },
+        el('tr', {}, el('th', { text: T('Son yedek') }), el('td', {},
+          el('span', { text: d.son ? `${fmtDateTime(d.son.zaman)} · ${diskSize(d.son.boyut)} · ${T('{n} dosya', { n: d.son.dosyaSayisi })}${d.son.tur === 'otomatik' ? ` · ${T('otomatik')}` : ''}` : T('Henüz yedek alınmadı') }),
+          d.son && el('small', { text: d.son.dosya }))),
+        el('tr', {}, el('th', { text: T('Yedeğe girecekler') }), el('td', {},
+          el('span', { text: !b || b.okunuyor ? T('Hesaplanıyor…') : b.okunamadi ? '?' : `${T('{n} dosya', { n: b.dosya })} · ${diskSize(b.bayt)}` }),
+          b?.ok && el('small', { text: T('{s} yerel oturum, {c} Copilot / motor oturumu; ayarlar, bağlantılar, komutlar, işler, akışlar, skill\'ler ve eklenen dosyalar. Yedek dosyası sıkıştırıldığı için genellikle daha küçük olur.', { s: b.yerelOturum, c: b.copilotOturum }) })))),
+      d.sonHata ? sNote(T('Son yedek denemesi ({at}) başarısız oldu: {reason}', { at: fmtDateTime(d.sonHata.zaman), reason: yedekHataMetni(d.sonHata) }), 'err') : null),
+  ];
+
+  // ----- Yedek al -----
+  const klasor = bagla(sInput(klasorDegeri, { placeholder: 'C:\\Yedekler\\Atolye' }), 'klasor');
+  const parola = bagla(sInput(yedekUi.parola, { type: 'password', maxlength: '200', autocomplete: 'new-password' }), 'parola');
+  const parola2 = bagla(sInput(yedekUi.parola2, { type: 'password', maxlength: '200', autocomplete: 'new-password' }), 'parola2');
+  /** Anahtar alanlarını denetler: geçerli anahtar (boş: kayıtlı anahtar kullanılacak) ya da null (hata gösterildi) */
+  const anahtarAl = (bolum) => {
+    const p = parola.value;
+    if (!p.trim() && d.anahtarVar) return '';
+    if (!p.trim()) { yedekNot(bolum, YEDEK_HATA['anahtar-gerekli'](), 'err'); return null; }
+    if ([...p.trim()].length < (d.enKisaAnahtar || 8)) { yedekNot(bolum, YEDEK_HATA['anahtar-kisa'](), 'err'); return null; }
+    if (p !== parola2.value) { yedekNot(bolum, T('İki anahtar aynı değil; ikisini de yeniden yazın.'), 'err'); return null; }
+    return p;
+  };
+  const notu = (bolum) => (yedekUi.not?.bolum === bolum ? sNote(yedekUi.not.text, yedekUi.not.kind) : null);
+  const al = [
+    el('div', { class: 'command-head', text: T('Yedek al (dışa aktar)') }),
+    sField(T('Yedek klasörü'), klasor, T('Yedek bu klasöre "{name}" adıyla yazılır; her yeni yedek aynı dosyanın üzerine yazılır. Bilgisayar bozulduğunda işe yaraması için dosyayı bu bilgisayarın dışında da tutun (ağ klasörü, OneDrive, USB bellek).', { name: d.dosyaAdi })),
+    el('div', { class: 'links-actions' },
+      el('button', { type: 'button', class: 'btn', text: T('Klasör seç…'), disabled: Boolean(is), onclick: async () => {
+        const secilen = await pickFolder({ start: klasor.value.trim() || '~', title: T('Yedek klasörünü seç'), ok: T('Bu klasörü seç') });
+        if (!secilen) return;
+        yedekUi.klasor = secilen;
+        renderSettings();
+      } }),
+      d.son && el('button', { type: 'button', class: 'btn ghost', text: T('Klasörü aç'), onclick: () => sCall('/api/yedek/klasor-ac', { klasor: klasor.value.trim() }) })),
+    sField(T('Şifreleme anahtarı'), parola, T('En az {n} karakter. Geri yüklerken bu anahtar sorulur. Unutulursa yedek açılamaz; anahtarı geri getirmenin bir yolu yoktur.', { n: d.enKisaAnahtar || 8 })
+      + (d.anahtarVar ? ` ${T('Boş bırakırsanız otomatik yedekleme için kayıtlı anahtar kullanılır.')}` : '')),
+    sField(T('Şifreleme anahtarı (yeniden)'), parola2),
+    is && is.tur !== 'ac' ? sNote(yedekIlerleme(is)) : notu('al'),
+    el('div', { class: 'links-actions' },
+      el('button', { type: 'button', class: 'btn primary', text: T('Şimdi yedekle'), disabled: Boolean(is), onclick: async () => {
+        const p = anahtarAl('al');
+        if (p === null) return;
+        await yedekTercihleriGonder(); // tarayıcıdaki tercihlerin en güncel hâli yedeğe girsin
+        await yedekIstek('al', '/api/yedek/disa-aktar', { parola: p, klasor: klasor.value.trim() }, 'POST', true);
+      } })),
+  ];
+
+  // ----- Otomatik yedekleme -----
+  const kutu = el('input', { type: 'checkbox' });
+  kutu.checked = acik;
+  kutu.disabled = Boolean(is);
+  kutu.onchange = () => { yedekUi.acik = kutu.checked; };
+  const secim = el('select', {}, el('option', { value: 'haftalik', text: T('Haftada bir') }), el('option', { value: 'aylik', text: T('Ayda bir') }));
+  secim.value = aralik;
+  secim.disabled = Boolean(is);
+  secim.onchange = () => { yedekUi.aralik = secim.value; };
+  const otomatik = [
+    el('div', { class: 'command-head', text: T('Otomatik yedekleme') }),
+    el('label', { class: 'settings-toggle' }, kutu, el('span', {},
+      el('strong', { text: T('Yedeği Atölye kendisi alsın') }),
+      el('small', { text: T('Açıkken Atölye, seçtiğiniz aralıkla yedeği yukarıdaki klasöre kendisi alır ve aynı dosyanın üzerine yazar; eski yedekler birikmez, boşuna yer kaplamaz. Yeni yedek doğrulanmadan eskisi silinmez. Bilgisayar o sırada kapalıysa yedek, Atölye yeniden açıldığında alınır.') }))),
+    el('label', { class: 'settings-toggle' }, el('span', { class: 'settings-inline' }, T('Aralık:'), secim)),
+    sNote(d.anahtarVar
+      ? T('Otomatik yedekleme anahtarı kayıtlı ({at}). Yazdığınız anahtarın kendisi saklanmaz; ondan türetilen şifreleme anahtarı bu bilgisayarda saklanır. Geri yüklerken yine kendi anahtarınızı yazarsınız.', { at: fmtDateTime(d.anahtarZamani) })
+      : T('Otomatik yedekleme için yukarıdaki anahtar alanlarını doldurun. Yazdığınız anahtarın kendisi saklanmaz; ondan türetilen şifreleme anahtarı bu bilgisayarda saklanır (başınızda kimse yokken yedek alınabilsin diye).')),
+    d.otomatik.acik && d.sonraki ? sNote(T('Otomatik yedekleme açık. Sıradaki yedek: {at}', { at: Date.parse(d.sonraki) <= Date.now() + 60_000 ? T('birkaç dakika içinde') : fmtDateTime(d.sonraki) }), 'ok') : null,
+    notu('otomatik'),
+    el('div', { class: 'links-actions' },
+      el('button', { type: 'button', class: 'btn primary', text: T('Otomatik yedeklemeyi kaydet'), disabled: Boolean(is), onclick: async () => {
+        let p = '';
+        if (parola.value.trim() || (kutu.checked && !d.anahtarVar)) { p = anahtarAl('otomatik'); if (p === null) return; }
+        const ac = kutu.checked;
+        const r = await yedekIstek('otomatik', '/api/yedek/otomatik', { acik: ac, aralik: secim.value, klasor: klasor.value.trim(), parola: p });
+        if (!r?.ok) return;
+        Object.assign(yedekUi, { acik: null, aralik: null, klasor: null, parola: '', parola2: '' });
+        yedekNot('otomatik', ac ? T('Otomatik yedekleme kaydedildi.') : T('Otomatik yedekleme kapalı.'), 'ok');
+      } }),
+      d.anahtarVar && el('button', { type: 'button', class: 'btn ghost', text: T('Kayıtlı anahtarı sil'), disabled: Boolean(is), onclick: async () => {
+        if (!confirm(T('Kayıtlı anahtar silinecek ve otomatik yedekleme kapanacak. Alınmış yedekler etkilenmez. Devam edilsin mi?'))) return;
+        const r = await yedekIstek('otomatik', '/api/yedek/anahtar', null, 'DELETE');
+        if (r?.ok) { yedekUi.acik = null; yedekNot('otomatik', T('Kayıtlı anahtar silindi; otomatik yedekleme kapandı.'), 'ok'); }
+      } })),
+  ];
+
+  // ----- Geri yükle -----
+  let geri;
+  if (d.bekleyen) {
+    geri = [
+      el('div', { class: 'command-head', text: T('Geri yükle (içe aktar)') }),
+      yedekOzetKutusu(d.bekleyen),
+      d.bekleyen.onaylandi
+        ? sNote(T('Geri yükleme onaylandı; Atölye yeniden başladığında uygulanacak.'), 'ok')
+        : el('p', { class: 'links-intro', text: T('Henüz hiçbir şey değişmedi. Onaylarsanız Atölye yeniden başlar ve yedekteki oturumlar ile ayarlar yerine konur: yedekte olan ayarlar şimdikilerin yerini alır (şimdiki hâlleri ayrı bir klasörde saklanır), bu bilgisayarda olup yedekte olmayan oturumlar ve daha yeni oturum kayıtları olduğu gibi kalır.') }),
+      !d.bosta && !d.bekleyen.onaylandi ? sNote(YEDEK_HATA['calisan-var']()) : null,
+      notu('geri'),
+      el('div', { class: 'links-actions' },
+        !d.bekleyen.onaylandi && el('button', { type: 'button', class: 'btn primary', text: T('Geri yükle ve Atölye\'yi yeniden başlat'), disabled: Boolean(is), onclick: async () => {
+          if (!confirm(T('Yedekteki oturumlar ve ayarlar geri yüklenecek, Atölye yeniden başlayacak. Devam edilsin mi?'))) return;
+          const r = await sCall('/api/yedek/geri-yukle', {});
+          if (!r?.ok) { yedekNot('geri', yedekHataMetni(r), 'err'); return; }
+          if (!r.yenidenBasliyor) { await yedekYenile({ sessiz: true }); yedekNot('geri', T('Geri yükleme hazır. Atölye\'yi kapatıp yeniden açtığınızda uygulanacak.'), 'ok'); return; }
+          yedekYenidenBekle(r.acilis);
+        } }),
+        el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), disabled: Boolean(is), onclick: async () => {
+          const r = await yedekIstek('geri', '/api/yedek/vazgec', {});
+          if (r?.ok) { yedekUi.yuklenen = null; yedekNot('geri', T('Vazgeçildi; hiçbir şey değişmedi.')); }
+        } })),
+    ];
+  } else {
+    const icYol = bagla(sInput(yedekUi.icYol, { placeholder: `C:\\Yedekler\\Atolye\\${d.dosyaAdi}` }), 'icYol');
+    const icParola = bagla(sInput(yedekUi.icParola, { type: 'password', maxlength: '200', autocomplete: 'off' }), 'icParola');
+    const dosya = el('input', { type: 'file', accept: '.atyedek', hidden: true });
+    dosya.onchange = async () => {
+      const f = dosya.files?.[0];
+      if (!f) return;
+      yedekUi.yukleniyor = true;
+      yedekUi.yuklenen = null;
+      yedekUi.not = null;
+      renderSettings();
+      const r = await fetch('/api/yedek/yukle', { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: f }).then((x) => x.json()).catch((e) => ({ ok: false, kod: 'okunamadi', ayrinti: e.message }));
+      yedekUi.yukleniyor = false;
+      if (r.ok) { yedekUi.yuklenen = { ad: f.name, boyut: r.boyut, olusturma: r.olusturma, surum: r.surum }; yedekUi.icYol = ''; await yedekYenile({ sessiz: true }); yedekNot('geri', ''); } else yedekNot('geri', yedekHataMetni(r), 'err');
+    };
+    const y = yedekUi.yuklenen && d.yuklenen !== false ? yedekUi.yuklenen : null;
+    const ac = async () => {
+      if (!icParola.value.trim()) { yedekNot('geri', YEDEK_HATA['anahtar-gerekli'](), 'err'); return; }
+      if (!y && !icYol.value.trim()) { yedekNot('geri', T('Yedek dosyasını seçin ya da yolunu yazın.'), 'err'); return; }
+      await yedekIstek('geri', '/api/yedek/ac', { parola: icParola.value, yol: y ? '' : icYol.value.trim() }, 'POST', true);
+    };
+    icParola.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ac(); } });
+    geri = [
+      el('div', { class: 'command-head', text: T('Geri yükle (içe aktar)') }),
+      el('p', { class: 'links-intro', text: T('Önce yedek açılır, doğrulanır ve içinde ne olduğu gösterilir; siz onaylamadan hiçbir şey değişmez. Sıfırdan kurulmuş bir Atölye\'de bütün oturumlar ve ayarlar geri gelir.') }),
+      dosya,
+      el('div', { class: 'links-actions' },
+        el('button', { type: 'button', class: 'btn', text: yedekUi.yukleniyor ? T('Dosya alınıyor…') : T('Yedek dosyası seç…'), disabled: Boolean(is) || yedekUi.yukleniyor, onclick: () => dosya.click() }),
+        y && el('span', { class: 'settings-version', text: `${y.ad} · ${diskSize(y.boyut)}${y.olusturma ? ` · ${fmtDateTime(y.olusturma)}` : ''}` })),
+      !y && sField(T('ya da yedek dosyasının yolu'), icYol, T('Dosya bu bilgisayarda ya da bağlı bir sürücüdeyse tam yolunu yazabilirsiniz (klasör yazarsanız içindeki "{name}" açılır).', { name: d.dosyaAdi })),
+      sField(T('Şifreleme anahtarı'), icParola, T('Yedek alınırken yazılan anahtar.')),
+      is && is.tur === 'ac' ? sNote(yedekIlerleme(is)) : notu('geri'),
+      el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('Yedeği aç'), disabled: Boolean(is) || yedekUi.yukleniyor, onclick: ac })),
+    ];
+  }
+  // Her bölüm kendi kutusunda: düğme satırları pencerenin altına yapışmaz, bölümler birbirinden ayrı görünür
+  const bolum = (...parcalar) => el('div', { class: 'settings-section' }, parcalar.flat(Infinity));
+  return [bolum(giris), bolum(al), bolum(otomatik), bolum(geri, d.sonGeriYukleme ? yedekSonucKutusu(d.sonGeriYukleme) : null)];
+}
+
 // ---------- Fayda analizi ----------
 // Oturumlar sunucuda taranır ve sayılar hesaplanır; üst yönetim için raporu seçilen yerel model yazar (bkz. src/benefit.js).
 // Analiz arka planda sürer: sekme açıkken ilerleme birkaç saniyede bir okunur. Son rapor sunucuda saklanır.
@@ -3216,6 +3560,7 @@ function settingsBenefit() {
 $('#settingsBtn').onclick = async () => {
   settingsUi.note = null;
   settingsUi.usage = null;
+  if (!yedekUi.bekleme) Object.assign(yedekUi, { durum: null, boyut: null }); // yedek durumu her açılışta sunucudan okunur
   settingsUi.motorlar = null; // motor listesi her açılışta sunucudan okunur
   benefitUi.status = null;
   settingsUi.gecis = null;
@@ -6812,4 +7157,5 @@ if (new URLSearchParams(location.search).has('debug')) window.atolyeDebug = { ha
   updateSendBtn();
   connect();
   dom.input.focus();
+  yedekAcilis(); // geri yükleme yapıldıysa tercihleri bu tarayıcıya yazar; tarayıcıdaki tercihlerin kopyasını yedek için bırakır
 })();

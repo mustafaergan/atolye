@@ -3,11 +3,15 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { createServer } from './server.js';
 import fs from 'node:fs';
 import { installLogCapture, recordUpdateLog } from './log.js';
-import { startDailyCheck } from './update.js';
 import { useSystemCA } from './ag.js';
+import { ilkOrtamiSakla, oncekiniBekle, portuBekle } from './yeniden-baslat.js';
+import { uygula as geriYuklemeyiUygula } from './yedek/uygula.js';
+// Sunucu (./server.js) aşağıda, bekleyen geri yükleme uygulandıktan ve .env okunduktan SONRA yüklenir.
+
+// Atölye kendini yeniden başlatırsa yeni süreç bu ortamla açılır (.env'den okunacak değerler hariç)
+ilkOrtamiSakla();
 
 // Şirket ağı: sistemin sertifika deposu (TLS denetimi yapan ağlarda şirketin kök sertifikası) bütün dış isteklere
 useSystemCA();
@@ -30,6 +34,22 @@ process.on('uncaughtException', (err) => {
 });
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Atölye kendini yeniden başlattıysa (geri yükleme) eski sürecin kapanması beklenir
+const yenidenBasladi = await oncekiniBekle();
+// Bekleyen geri yükleme (Ayarlar > Yedekleme > İçe aktar): dosyalar, sunucu ve ayarlar yüklenmeden önce yerine konur
+// (bkz. yedek/uygula.js). Bir hata Atölye'nin açılmasını engellemez; nedeni kayda yazılır.
+try {
+  const g = geriYuklemeyiUygula();
+  if (g) {
+    console.log(`[yedek] geri yükleme uygulandı: ${g.yeni} yeni, ${g.degisen} değişen, ${g.ayni} aynı, ${g.korunan} bu bilgisayarda daha yeni olduğu için korunan dosya`
+      + `${g.hataSayisi ? `; ${g.hataSayisi} dosya yerine konamadı${g.kalan ? ` (${g.kalan})` : ''}` : ''}`);
+    for (const h of g.hatalar.slice(0, 10)) console.warn(`[yedek] yerine konamadı: ${h.yol} (${h.hata})`);
+  }
+} catch (err) {
+  console.error(`[yedek] geri yükleme uygulanamadı (bir sonraki açılışta yeniden denenecek): ${err?.stack || err}`);
+}
+
 // Önce uygulama klasöründeki .env, sonra çalıştırılan klasördeki .env (varsa) okunur.
 dotenv.config({ path: path.join(ROOT, '.env'), quiet: true });
 dotenv.config({ quiet: true });
@@ -50,6 +70,11 @@ const flag = (name) => {
 const port = Number(flag('--port') || process.env.ATOLYE_PORT || 3210);
 const defaultCwd = path.resolve(flag('--cwd') || process.env.ATOLYE_CWD || process.cwd());
 const noOpen = args.includes('--no-open') || process.env.ATOLYE_NO_OPEN === '1';
+
+// Yeniden başlatmada eski sürecin portu bırakması beklenir ("port kullanımda" diye çıkılmasın)
+if (yenidenBasladi) await portuBekle(port);
+const { createServer } = await import('./server.js');
+const { startDailyCheck } = await import('./update.js');
 
 try {
   await createServer({ port, defaultCwd });

@@ -54,6 +54,8 @@ import { copilotQuota } from './copilot-quota.js';
 import { checkBrowser, installedMcp, installPlaywrightMcp, playwrightLibrary } from './browser-check.js';
 import { msg, normalizeLang } from './messages.js';
 import * as motorlar from './motorlar.js';
+import { hata as yedekKodu, yedekYonetici } from './yedek/yedek.js';
+import { yeniSurec } from './yeniden-baslat.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODES = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
@@ -138,6 +140,14 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT
     ? null
     : createAutoUpdater({ journey, check: () => checkUpdate(), apply: () => applyUpdate(), isIdle });
+
+  // Tam yedek, geri yükleme ve otomatik yedekleme (bkz. yedek/yedek.js). Otomatik yedekleme varsayılan olarak kapalıdır;
+  // açıksa zamanı çeyrek saatte bir denetlenir. Belgeler klasörü (varsayılan yedek yeri) ilk istekte bulunur.
+  let belgelerYolu = null;
+  let belgelerSozu = null;
+  const belgeleriBul = () => (belgelerSozu ||= userPlaces().then((p) => { belgelerYolu = p.find((x) => x.id === 'documents')?.path || null; }).catch(() => {}));
+  const yedek = yedekYonetici({ surum: journey.state.sonSurum, bosta: isIdle, belgeler: () => belgelerYolu });
+  if (!process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_YEDEK !== '0') yedek.zamanla();
 
   // 1.0 geçişine hazırlık raporu (kuru çalıştırma; bkz. gecis/onrapor.js): diske rapor dışında hiçbir şey yazmaz
   const gecisRaporu = () => buildReport({
@@ -484,6 +494,73 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     console.log(`[arama] ${results.length} sonuç, ${Date.now() - started} ms`);
     res.json({ ok: true, results });
   }));
+
+  // ---------- Yedekleme ve geri yükleme (Ayarlar > Yedekleme; bkz. yedek/yedek.js) ----------
+  // Hatalar kodla döner ({ ok: false, kod, ayrinti }); metni arayüz yazar. Uzun işler (yedek alma, yedek açma) hemen
+  // döner, ilerlemesi GET /api/yedek ile izlenir. "acilis": bu sürecin kimliği (arayüz yeniden başlamayı bununla anlar).
+  const acilisKimligi = `${process.pid}-${Date.now().toString(36)}`;
+  const yedekUc = (fn) => (req, res) => Promise.resolve().then(() => fn(req)).then((r) => res.json(r), (err) => {
+    if (!err?.kod) console.error(`[yedek] ${req.method} ${req.path}: ${err?.message || err}`);
+    if (!res.headersSent) res.json({ ok: false, kod: err?.kod || 'hata', ayrinti: err?.kod ? err.ayrinti || '' : String(err?.message || err) });
+  });
+  const yedekDurumu = async () => { await belgeleriBul(); return { ...yedek.durum(), acilis: acilisKimligi, bosta: isIdle() }; };
+  // Geri yükleme için Atölye'nin kendini yeniden başlatması: oturumlar kapatılır, port bırakılır, yeni süreç başlatılır
+  const yenidenBaslatilabilir = () => !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_YENIDEN_BASLAT !== '0';
+  const yenidenBaslat = () => {
+    console.log('[yedek] geri yükleme için Atölye yeniden başlatılıyor');
+    try { scheduler.stop(); } catch { /* kapanırken önemsiz */ }
+    for (const e of [...manager.entries.values()]) { try { manager.close(e); } catch { /* kapanırken önemsiz */ } }
+    for (const c of wss.clients) { try { c.terminate(); } catch { /* kapanırken önemsiz */ } }
+    let bitti = false;
+    const bitir = () => {
+      if (bitti) return;
+      bitti = true;
+      try { yeniSurec(); } catch (err) { console.error(`[yedek] yeni süreç başlatılamadı; Atölye'yi kısayolundan açın: ${err?.message || err}`); }
+      setTimeout(() => process.exit(0), 300); // kayıt satırları yazılabilsin
+    };
+    server.close(bitir);
+    server.closeAllConnections?.();
+    setTimeout(bitir, 3000).unref?.();
+  };
+  app.get('/api/yedek', yedekUc(() => yedekDurumu()));
+  app.get('/api/yedek/boyut', yedekUc(() => yedek.boyut()));
+  app.post('/api/yedek/disa-aktar', yedekUc(async (req) => {
+    await belgeleriBul();
+    yedek.disaAktar({ parola: req.body?.parola, klasor: req.body?.klasor });
+    return yedekDurumu();
+  }));
+  app.post('/api/yedek/otomatik', yedekUc(async (req) => {
+    await belgeleriBul();
+    await yedek.otomatikAyarla({ acik: Boolean(req.body?.acik), aralik: req.body?.aralik, klasor: req.body?.klasor, parola: req.body?.parola });
+    return yedekDurumu();
+  }));
+  app.delete('/api/yedek/anahtar', yedekUc(async () => { yedek.anahtarSil(); console.log('[yedek] kayıtlı anahtar silindi; otomatik yedekleme kapandı'); return yedekDurumu(); }));
+  // Yedek dosyası tarayıcıdan akış olarak gelir (JSON gövdesi değil; büyük dosya belleğe alınmaz)
+  app.put('/api/yedek/yukle', yedekUc(async (req) => ({ ok: true, ...(await yedek.yuklemeAl(req)) })));
+  app.post('/api/yedek/ac', yedekUc(async (req) => {
+    yedek.ac({ yol: req.body?.yol, parola: req.body?.parola });
+    return yedekDurumu();
+  }));
+  app.post('/api/yedek/vazgec', yedekUc(async () => { await yedek.vazgec(); return yedekDurumu(); }));
+  app.post('/api/yedek/geri-yukle', yedekUc(async () => {
+    // Süren sohbet turu, onay bekleyen soru ya da çalışan iş varken yeniden başlatılmaz (yarıda kesilmesin)
+    if (!isIdle()) throw yedekKodu('calisan-var');
+    yedek.onayla();
+    const otomatik = yenidenBaslatilabilir();
+    if (otomatik) setTimeout(yenidenBaslat, 500); // önce bu cevap gitsin
+    return { ok: true, yenidenBasliyor: otomatik, acilis: acilisKimligi };
+  }));
+  app.post('/api/yedek/klasor-ac', yedekUc(async (req) => {
+    await belgeleriBul();
+    const dir = path.resolve(String(req.body?.klasor || yedek.durum().klasor));
+    if (!(await fs.stat(dir).catch(() => null))?.isDirectory()) throw yedekKodu('klasor', dir);
+    const opener = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : null;
+    if (opener) spawn(opener, [dir], { detached: true, stdio: 'ignore' }).unref();
+    return { ok: Boolean(opener), klasor: dir };
+  }));
+  // Tarayıcıdaki tercihlerin (tema, dil, seçili model…) kopyası: yedeğe girsin ve geri yüklenince sayfaya dönsün diye
+  app.get('/api/yedek/tercihler', yedekUc(async () => ({ ok: true, tercihler: yedek.tercihOku() })));
+  app.post('/api/yedek/tercihler', yedekUc(async (req) => { yedek.tercihKaydet(req.body?.tercihler); return { ok: true }; }));
 
   // Oturumların elle sıralanması
   app.post('/api/state/order', wrap(async (req, res) => {

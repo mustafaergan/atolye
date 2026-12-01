@@ -1111,6 +1111,12 @@ body.resizing { cursor: col-resize; user-select: none; }
 .settings-toggle .settings-inline { flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; }
 .settings-inline input { font: inherit; font-size: 13.5px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
 .settings-inline input.settings-num { width: 84px; }
+.settings-inline select { font: inherit; font-size: 13.5px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.usage-box .links-result { margin-top: 4px; }
+/* Uzun ayar sekmelerinde (Yedekleme) bölümler: kendi içinde olağan aralık, aralarında ince çizgi */
+.settings-section { display: flex; flex-direction: column; gap: 12px; flex-shrink: 0; }
+.settings-section + .settings-section { margin-top: 6px; padding-top: 16px; border-top: 1px solid var(--border); }
+.settings-section .command-head { margin-top: 0; }
 .usage-box { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; }
 .usage-title { font-size: 12px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
 .usage-title:not(:first-child) { margin-top: 6px; }

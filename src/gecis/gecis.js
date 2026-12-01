@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { veriKlasoru } from '../veri.js';
+import { klasorKopyala } from '../kopya.js';
 import { CLAUDE_KAYNAK, claudeSettingsAccess, envFile, localModels } from '../settings.js';
 import { SessionFile, getSessionMessages, storeDir } from '../motor/kayit.js';
 import { claudeProjectsDir, convertClaudeSession, parseJsonl, projectFolderName } from './claude-oturum.js';
@@ -245,7 +246,7 @@ export function createMigration({ store, dirs, version, env = process.env, home 
       const name = String(sk?.name || '');
       if (!/^[a-z0-9-]+$/.test(name)) continue;
       if (!fs.existsSync(path.join(from, name, 'SKILL.md')) || fs.existsSync(path.join(to, name))) continue;
-      fs.cpSync(path.join(from, name), path.join(to, name), { recursive: true });
+      klasorKopyala(path.join(from, name), path.join(to, name));
       n++;
     }
     s.skiller = reg.length;

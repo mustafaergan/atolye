@@ -11,6 +11,7 @@ import { bridge, looksOpenAI, openaiEndpoint, openaiModelsUrl, upstreamHeaders }
 import { gate as teamsGate } from './teams.js';
 import { agFetch } from './ag.js';
 import { gorunus } from './gorunus.js';
+import { klasorKopyala } from './kopya.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
@@ -507,7 +508,7 @@ function mirrorToCopilot(entry) {
   if (fs.existsSync(dest) && !entry.copilot) return false;
   try {
     fs.rmSync(dest, { recursive: true, force: true });
-    fs.cpSync(src, dest, { recursive: true });
+    klasorKopyala(src, dest);
     entry.copilot = true;
     return true;
   } catch {
@@ -617,7 +618,7 @@ export function addSkill(dir) {
     if (fs.existsSync(dest) && !ours) { if (sources.length === 1) throw fail('exists', { name: info.name }); continue; }
     if (path.resolve(src) !== path.resolve(dest)) {
       fs.rmSync(dest, { recursive: true, force: true });
-      fs.cpSync(src, dest, { recursive: true, filter: (p) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(p) });
+      klasorKopyala(src, dest, { filter: (p) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(p) });
     }
     if (!ours) tracked.push({ name: info.name, source: src, added: new Date().toISOString() });
     mirrorToCopilot(tracked.find((s) => s.name === info.name));

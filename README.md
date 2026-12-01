@@ -266,6 +266,9 @@ Sol üstteki dişli **Ayarlar** penceresini açar:
   gelmez. Sekmenin başındaki **Disk kullanımı** özeti oturum kayıtlarının toplam boyutunu (motorlara göre), sohbete
   eklenen dosyaların (`~/.atolye/ekler`) ve klasörsüz sohbet dosyalarının (`~/.atolye/genel`) boyutunu ve en çok yer
   tutan oturumları gösterir; Atölye'nin kurulum klasörü bu sayılara dahil değildir.
+- **Yedekleme:** bütün oturumlar ve ayarlar anahtarla şifreli tek dosyaya yazılır, sıfırdan kurulumda o dosyadan geri
+  yüklenir; isteğe bağlı otomatik yedekleme haftada ya da ayda bir aynı dosyanın üzerine yazar (bkz.
+  [Yedekleme ve geri yükleme](#yedekleme-ve-geri-yükleme)).
 - **Fayda Analizi:** Atölye'deki oturumları tarar ve üst yönetim için kısa bir rapor hazırlar (yönetici özeti, ne için
   kullanıldığı, sağlanan fayda ve tahmini zaman kazancı, öne çıkan örnekler, riskler, öneriler). Dönem (son 7/30/90 gün, 1 yıl,
   bütün kayıtlar) ve raporu yazacak yerel model seçilir. Sayıları (oturum, soru, yapay zekânın yaptığı işlem, değiştirilen
@@ -351,6 +354,52 @@ Seçim saklanır. Mod değişince yeni bir oturum açılır (anlatım biçimi ot
 yönergesi değiştirilemediği için orada yalnızca görünen bağlantılar ve öneriler değişir). Yeni bir mod (ör. yönetici,
 testçi) eklemek için `public/app.js` içindeki `ROLES` tanımına bir kayıt, `src/session.js` içindeki `ROLE_PROMPTS`'a
 bir satır eklemek yeterlidir.
+
+### Yedekleme ve geri yükleme
+
+**Ayarlar → Yedekleme**, bütün oturumlarınızı ve ayarlarınızı sizin belirlediğiniz anahtarla şifrelenmiş tek bir dosyaya
+yazar (`Atolye-Yedek.atyedek`). Bilgisayar bozulur, değişir ya da Atölye sıfırdan kurulursa her şey o dosyadan geri gelir.
+
+**Yedeğe girenler:** `~/.atolye` klasörünün tamamı (klasör listesi, favoriler, zamanlanmış işler, akışlar; Atölye motorunun
+sohbetleri, geri alma noktaları ve araç çıktıları; Copilot ve eklenen motor sohbetlerinin kopyaları; klasörsüz sohbetlerde
+üretilen dosyalar; eklenen dosyalar; komutlar; yerel modeller ve motorlar; bağlantılar ve anahtarları; skill'ler; izinler;
+`AGENTS.md`), kurulum klasöründeki `.env` (gateway adresi, token, proxy), Atölye'nin açtığı Copilot oturumlarının Copilot'taki
+kayıtları (`~/.copilot/session-state`) ve tarayıcıdaki tercihler (tema, dil, seçili model). Claude erişimi `.env` dışından
+(ör. `~/.claude/settings.json`) geliyorsa o değerler de alınır.
+
+**Girmeyenler:** proje klasörlerinizin kendisi (kodunuz; depodan yeniden indirilir), kurulum ve güncelleme durumu,
+yeniden indirilebilen araçlar (Oracle istemcisi), geçici dosyalar. Masaüstü uygulaması, kısayol ve otomatik başlatma
+seçenekleri kurulumda yeniden seçilir.
+
+- **Yedek al (dışa aktar):** klasörü seçip anahtarı iki kez yazın (en az 8 karakter). Yedek önce geçici dosyaya yazılır,
+  diskten baştan sona yeniden okunup her dosyanın özeti karşılaştırılır; ancak doğrulanırsa önceki yedeğin yerine geçer.
+  **Anahtar unutulursa yedek açılamaz; geri getirmenin yolu yoktur.** Yedek dosyasını bilgisayarın dışında da tutun
+  (ağ klasörü, OneDrive, USB bellek).
+- **Otomatik yedekleme (varsayılan: kapalı):** açılırsa Atölye yedeği haftada ya da ayda bir kendisi alır ve hep aynı
+  dosyanın üzerine yazar; eski yedekler birikmez. Bilgisayar o sırada kapalıysa yedek, Atölye açıldığında alınır. Bunun
+  için anahtarın kendisi değil, ondan türetilen şifreleme anahtarı bu bilgisayarda (`~/.atolye/yedekleme.json`) saklanır;
+  geri yüklerken yine kendi anahtarınızı yazarsınız.
+- **Geri yükle (içe aktar):** yedek dosyasını seçin (ya da yolunu yazın) ve anahtarı girin. Önce yedek açılır, doğrulanır ve
+  içinde ne olduğu gösterilir; onaylamadan hiçbir şey değişmez. Onaylayınca Atölye kendini yeniden başlatır ve dosyaları
+  açılırken yerine koyar. Kurallar: yedekte olan ayarlar şimdikilerin yerini alır (önceki hâlleri
+  `~/.atolye/geri-yukleme-oncesi` altında saklanır), bu bilgisayarda olup yedekte olmayan oturumlar ve daha yeni oturum
+  kayıtları olduğu gibi kalır, klasör listesi birleştirilir, `.env` anahtar anahtar birleştirilir (port bu kurulumunki
+  kalır). Kullanıcı adı ya da ev klasörü farklıysa ayarlardaki ve oturumlardaki klasör yolları yeni bilgisayara çevrilir.
+  Oturumlarınızı sürdürmek için proje klasörlerini aynı yere koymanız (depoyu yeniden indirmeniz) gerekir.
+
+Dosya biçimi ek paket gerektirmez: içerik sıkıştırılır (gzip), paroladan scrypt ile türetilen anahtarla AES-256-GCM ile
+parça parça şifrelenir; bozulmuş, kesilmiş ya da sonuna ekleme yapılmış dosya açılırken hata verir.
+
+Arayüze ulaşılamıyorsa aynı işler kurulum klasöründe komut satırından yapılır (anahtar sorulur):
+
+```
+node src/yedek-cli.mjs dogrula    C:\Yedekler\Atolye-Yedek.atyedek    yedeği baştan sona doğrular, hiçbir şeyi değiştirmez
+node src/yedek-cli.mjs yedekle    C:\Yedekler                         şimdi yedek alır
+node src/yedek-cli.mjs geri-yukle C:\Yedekler\Atolye-Yedek.atyedek    açar, özetini gösterir; onaylanırsa bir sonraki açılışta geri yükler
+```
+
+Node.js'i Atölye ile gelen kurulumlarda `node` yerine `runtime\node.exe` yazın. Uçtan uca deneme:
+`node test/uctan-uca/yedek.mjs` (yalıtılmış klasörlerde iki ayrı kurulum; gerçek verinize dokunmaz).
 
 ### Jira, Confluence ve Bitbucket bağlantıları
 
