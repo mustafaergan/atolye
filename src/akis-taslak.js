@@ -32,9 +32,10 @@ export function designSteps(input) {
 /**
  * Tariften akış için yapay zekâya giden istek. design: kullanıcının yazdığı adım satırları (boşsa akış konuşmadan
  * çıkarılır); transcript: açık oturumun konuşması (yoksa boş); linkIds: bu yapay zekâda kullanılabilecek kurulu
- * bağlantılar; used: konuşmada araçları kullanılanlar.
+ * bağlantılar; used: konuşmada araçları kullanılanlar; previous: ikinci denemede, ilk isteğe gelen ve akış tanımı
+ * olarak okunamayan yanıt (ör. model JSON yerine aşamaları anlatan bir metin yazdı): içeriği kullanılarak yeniden istenir.
  */
-export function flowDraftRequest(lang, { design = [], transcript = '', used = [], linkIds = [] } = {}) {
+export function flowDraftRequest(lang, { design = [], transcript = '', used = [], linkIds = [], previous = '' } = {}) {
   const tr = lang !== 'en';
   const lines = design.map((s, i) => `${i + 1}. ${s}`);
   return [
@@ -47,8 +48,8 @@ export function flowDraftRequest(lang, { design = [], transcript = '', used = []
         ? `- Kullanıcının yazdığı her adım için bir adım yaz ve sırayı koru (aşağıdaki dallanma kuralı başka sıra gerektirmedikçe); yazmadığı adımı ekleme. Tek satırda art arda birden fazla iş anlatılmışsa ayrı adımlara böl. En fazla ${MAX_STEPS} adım.`
         : `- Write one step for each step the user wrote and keep the order (unless the branching rule below requires another order); do not add steps they did not write. If one line describes several jobs in a row, split it into separate steps. At most ${MAX_STEPS} steps.`)
       : (tr
-        ? `- Kullanıcı adım yazmadı: aşağıdaki konuşmada yapılan işi, sonunda işe yarayan yoluyla adımlara böl; denenip vazgeçilen ya da hata veren adımları alma. En fazla ${MAX_STEPS} adım.`
-        : `- The user wrote no steps: split the work done in the conversation below into steps, following the way that worked in the end; leave out steps that were tried and abandoned or that failed. At most ${MAX_STEPS} steps.`),
+        ? `- Kullanıcı adım yazmadı: aşağıdaki konuşmada yapılan işi, sonunda işe yarayan yoluyla adımlara böl; denenip vazgeçilen ya da hata veren adımları alma. Konuşmada iş aşama aşama özetlendiyse (liste ya da tablo) adımları o özetten al: her aşama bir adım, bekleme aşaması bekleme adımı, "şöyleyse akış durur" ya da "şuna geçilir" diyen aşama koşullu dal olur. Birden fazla aşaması olan işi tek adıma sıkıştırma. En fazla ${MAX_STEPS} adım.`
+        : `- The user wrote no steps: split the work done in the conversation below into steps, following the way that worked in the end; leave out steps that were tried and abandoned or that failed. If the conversation sums the work up stage by stage (a list or a table), take the steps from that summary: each stage is a step, a waiting stage is a wait step, and a stage that says "in this case the flow stops" or "goes on with that" becomes a conditional branch. Do not squeeze work that has several stages into a single step. At most ${MAX_STEPS} steps.`),
     tr
       ? '- Bekleme: kullanıcı beklenmesini istiyorsa ("3 dk bekle") bunu istem olarak değil, bekleme adımı olarak yaz: {"wait": 180, "name": "3 dk bekle"} ("wait" saniyedir). Bekleme adımının istemi, bağlantısı ve çıktısı olmaz.'
       : '- Waiting: when the user wants the flow to wait ("wait 3 min"), do not write a prompt for it; write a wait step: {"wait": 180, "name": "Wait 3 min"} ("wait" is in seconds). A wait step has no prompt, no connections and no output.',
@@ -83,9 +84,21 @@ export function flowDraftRequest(lang, { design = [], transcript = '', used = []
       : '- In the prompts, tell the assistant to continue with the most reasonable assumption where something is unclear and to mention it in its final message. In a step that does something irreversible such as deleting: ask it to report what it found without deleting anything unless the thing to delete is single and certain, and to state in its final message what it deleted.',
     tr ? '- Adları ve istemleri kullanıcının dilinde yaz.' : '- Write the names and prompts in the user\'s language.',
     tr
+      ? '- Yanıt geçerli JSON olmalı: metinlerin içindeki çift tırnağı \\" ve satır sonunu \\n olarak yaz; kod çiti, açıklama ya da başka metin ekleme.'
+      : '- The reply must be valid JSON: write a double quote inside a text as \\" and a line break as \\n; add no code fence, explanation or other text.',
+    tr
       ? 'Yalnızca şu biçimde tek bir JSON nesnesi döndür, başka hiçbir şey yazma: {"name": "en fazla 5 kelimelik akış adı", "inputs": [{"key": "surum", "label": "Sürüm"}], "steps": [{"key": "kayit_ac", "name": "kısa ad", "prompt": "istem", "work": "ask", "links": ["jira"], "gate": "auto"}, {"wait": 180, "name": "3 dk bekle"}]}'
       : 'Reply with a single JSON object in exactly this form and nothing else: {"name": "flow name of at most 5 words", "inputs": [{"key": "version", "label": "Version"}], "steps": [{"key": "open_issue", "name": "short name", "prompt": "prompt", "work": "ask", "links": ["jira"], "gate": "auto"}, {"wait": 180, "name": "Wait 3 min"}]}',
     ...(lines.length ? ['', tr ? 'Kullanıcının tarifi (adımlar, sırayla):' : 'The user\'s description (the steps, in order):', ...lines] : []),
+    ...(previous ? [
+      '',
+      tr
+        ? 'Bu istek için az önce yazdığın yanıt aşağıda. Akış tanımı olarak okunamadı: geçerli bir JSON nesnesi değildi ya da "steps" dizisi yoktu. İçindeki bilgiyi kullan (aşamaları anlattıysan her aşamayı bir adıma çevir) ve yanıtı yukarıdaki kurallara göre baştan, yalnızca tek bir JSON nesnesi olarak yaz.'
+        : 'Below is the reply you just wrote for this request. It could not be read as a flow definition: it was not a valid JSON object or had no "steps" array. Use what it says (if it describes stages, turn each stage into a step) and write the reply again from scratch, following the rules above, as a single JSON object and nothing else.',
+      '<previous_reply>',
+      previous,
+      '</previous_reply>',
+    ] : []),
     ...(transcript ? [
       '',
       lines.length
@@ -97,16 +110,107 @@ export function flowDraftRequest(lang, { design = [], transcript = '', used = []
       '<transcript>',
       transcript,
       '</transcript>',
+      // Uzun bir kayıttan sonra model kuralları unutup konuşmayı sürdürebiliyor (ör. kayıttaki son isteği yanıtlıyor)
+      tr
+        ? 'Konuşma kaydı burada bitti. Kayıttaki son mesaja yanıt verme, konuşmayı sürdürme; yukarıdaki kurallara göre yalnızca akış tanımını, tek bir JSON nesnesi olarak yaz.'
+        : 'The transcript ends here. Do not answer its last message or continue the conversation; following the rules above, write only the flow definition, as a single JSON object.',
     ] : []),
   ].join('\n');
 }
 
+const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', '"': '"', '\\': '\\', '/': '/' };
+
+/**
+ * Bozuk ya da yarım JSON'u okunabildiği kadar okur (at: açılan süslü parantezin yeri): { value, cut }. Hoş görülenler:
+ * sondaki fazla virgül, metnin içindeki ham satır sonu ve kaçırılmamış çift tırnak (ör. istemin içindeki
+ * durum = "Açık" gibi bir sorgu). cut: yanıt yarıda kesilmiş ya da bir yerinden sonrası okunamamış; o noktaya kadar
+ * tamamlanan alanlar ve adımlar alınır, yarım kalan metin atılır.
+ */
+function looseParse(text, at) {
+  let i = at;
+  let cut = false;
+  const CUT = Symbol('cut');
+  const ws = () => { while (i < text.length && /\s/.test(text[i])) i++; };
+  // Bu tırnak metni kapatıyor mu? Kapatan tırnaktan sonra JSON'un sürmesi gerekir: anahtardan sonra ":", değerden sonra
+  // "}" ya da virgül ve yeni bir anahtar, dizi öğesinden sonra "]" ya da virgül ve yeni bir öğe. Değilse metnin parçasıdır.
+  const closes = (pos, role) => {
+    const rest = text.slice(pos + 1, pos + 200);
+    if (!rest.trim()) return true;
+    if (role === 'key') return /^\s*:/.test(rest);
+    if (role === 'value') return /^\s*(?:\}\s*(?:[,\]}]|$)|,\s*(?:\}|"(?:[^"\\\n]|\\.){0,80}"\s*:))/.test(rest);
+    return /^\s*(?:\]\s*(?:[,\]}]|$)|,\s*["{[\]\-\dtfn])/.test(rest);
+  };
+  const string = (role) => {
+    let out = '';
+    for (i++; i < text.length; i++) {
+      const c = text[i];
+      if (c === '\\') {
+        const n = text[++i];
+        if (n === undefined) break;
+        if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 1, i + 5))) { out += String.fromCharCode(parseInt(text.slice(i + 1, i + 5), 16)); i += 4; } else out += ESCAPES[n] ?? `\\${n}`;
+      } else if (c === '"' && closes(i, role)) { i++; return out; } else out += c;
+    }
+    return CUT;
+  };
+  const value = (role) => {
+    ws();
+    if (i >= text.length) return CUT;
+    if (text[i] === '{') return object();
+    if (text[i] === '[') return array();
+    if (text[i] === '"') return string(role);
+    const m = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(text.slice(i, i + 40));
+    if (!m) return CUT;
+    i += m[0].length;
+    return m[0] === 'true' ? true : m[0] === 'false' ? false : m[0] === 'null' ? null : Number(m[0]);
+  };
+  function object() {
+    const out = {};
+    for (i++; ;) {
+      ws();
+      if (text[i] === '}') { i++; return out; }
+      if (text[i] === ',') { i++; continue; }
+      const key = text[i] === '"' ? string('key') : CUT;
+      ws();
+      if (key === CUT || text[i] !== ':') { cut = true; return out; }
+      i++;
+      const v = value('value');
+      if (v === CUT) { cut = true; return out; }
+      out[key] = v;
+      if (cut) return out;
+    }
+  }
+  function array() {
+    const out = [];
+    for (i++; ;) {
+      ws();
+      if (text[i] === ']') { i++; return out; }
+      if (text[i] === ',') { i++; continue; }
+      const v = value('item');
+      if (v === CUT) { cut = true; return out; }
+      out.push(v);
+      if (cut) return out;
+    }
+  }
+  return { value: object(), cut };
+}
+
+/**
+ * Yapay zekânın yanıtındaki akış tanımını bulur: { value, cut }; yoksa null. Düzgün yanıt olduğu gibi okunur. Okunamazsa
+ * (kod çiti, açıklama ya da düşünme metni eklenmiş, JSON bozuk ya da yarıda kesilmiş) "steps" taşıyan nesne hoşgörülü
+ * okuyucuyla aranır (bkz. looseParse); cut: yanıtın tamamı okunamadı.
+ */
 function jsonOf(raw) {
-  const text = String(raw || '');
+  const text = String(raw || '').replace(/<think(?:ing)?>[^]*?<\/think(?:ing)?>/gi, '');
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try { return JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+  if (start < 0) return null;
+  if (end > start) { try { return { value: JSON.parse(text.slice(start, end + 1)), cut: false }; } catch { /* hoşgörülü okuyucu dener */ } }
+  // Açıklama ya da düşünme metnindeki süslü parantezler atlanır: aranan, adımları taşıyan nesnedir
+  for (let at = start, tries = 0; at >= 0 && tries < 12; at = text.indexOf('{', at + 1), tries++) {
+    const r = looseParse(text, at);
+    if (Array.isArray(r.value.steps) && r.value.steps.length) return r;
+  }
+  return null;
 }
 
 /**
@@ -115,9 +219,12 @@ function jsonOf(raw) {
  * adıma başvuru bir önceki adıma döner), yalnızca bekleme isteği olan adım bekleme adımına çevrilir, dalların hedefleri
  * daha sonraki adımlara bağlanır (dallar akışın kurallarından geçmiyorsa atılır: unbranched).
  */
-export function parseFlowDraft(raw, { linkIds = [], lang = 'tr' } = {}) {
-  const obj = jsonOf(raw);
-  if (!obj || !Array.isArray(obj.steps)) return null;
+export function parseFlowDraft(raw, { linkIds = [], lang = 'tr', info = null } = {}) {
+  // info verilmişse taslağın neden kullanılamadığı oraya yazılır: { reason: 'no-json' | 'no-steps' | 'invalid', code }
+  const miss = (reason, code = '') => { if (info) Object.assign(info, { reason }, code ? { code } : {}); return null; };
+  const read = jsonOf(raw);
+  const obj = read?.value;
+  if (!obj || !Array.isArray(obj.steps)) return miss('no-json');
   const taken = new Set();
   const rename = new Map(); // yapay zekânın yazdığı anahtar (küçük harf) -> kullanılan anahtar
   const claim = (given, label) => {
@@ -163,7 +270,7 @@ export function parseFlowDraft(raw, { linkIds = [], lang = 'tr' } = {}) {
     });
     jumps.push(jump);
   }
-  if (!steps.some((s) => !isWait(s))) return null;
+  if (!steps.some((s) => !isWait(s))) return miss('no-steps');
 
   // Hedefler: akışın bitmesi ya da daha sonraki bir adım. Tanınmayan hedefli dal atılır; tanınmayan "next" sıradaki adımdır.
   const target = (i, given) => {
@@ -210,22 +317,25 @@ export function parseFlowDraft(raw, { linkIds = [], lang = 'tr' } = {}) {
   // İstemlerde geçmeyen girdi başlatırken boşuna sorulmasın
   const asked = new Set(steps.flatMap((s) => (isWait(s) ? [] : [...refsOf(s.prompt).inputs])));
   const draft = { name: str(obj.name, 80).replace(/\s+/g, ' '), inputs: inputs.filter((x) => asked.has(x.key)), steps };
-  // Akışın kendi kurallarından geçmeyen taslak kullanılmaz (motor ve klasör arayüzde seçilir). Sorun dallanmadaysa
-  // (ör. hiçbir yoldan gelinmeyen adım) dallar atılır ve adımlar sırayla çalışan hâliyle alınır: kullanıcı dalları
-  // formda kendisi kurar.
-  const valid = () => {
+  // Akışın kendi kurallarından geçmeyen taslak kullanılmaz (motor ve klasör arayüzde seçilir)
+  const problemOf = () => {
     try {
       cleanFlow({ name: draft.name || 'x', cwd: 'x', inputs: draft.inputs, steps: steps.map((s) => (isWait(s) ? s : { ...s, engine: 'copilot' })) });
-      return true;
+      return null;
     } catch (err) {
-      return err.code;
+      return err;
     }
   };
-  const problem = valid();
-  if (problem === true) return draft;
-  if (!['step-unreachable', 'step-target', 'route-when'].includes(problem)) return null;
+  // cut: yanıtın tamamı okunamadı (yarıda kesilmiş ya da bir yerinden sonrası bozuk); okunabilen adımlar alındı
+  const done = (extra = {}) => ({ ...draft, ...extra, ...(read.cut ? { cut: true } : {}) });
+  let problem = problemOf();
+  if (!problem) return done();
+  // Sorun dallanmadaysa (ör. hiçbir yoldan gelinmeyen adım) dallar atılır ve adımlar sırayla çalışan hâliyle alınır:
+  // kullanıcı dalları formda kendisi kurar.
+  if (!['step-unreachable', 'step-target', 'route-when'].includes(problem.code)) return miss('invalid', problem.code);
   for (const s of steps) { delete s.next; delete s.routes; }
-  return valid() === true ? { ...draft, unbranched: true } : null;
+  problem = problemOf();
+  return problem ? miss('invalid', problem.code) : done({ unbranched: true });
 }
 
 /** Yapay zekâ taslak yazamadığında: yazılan satırlar olduğu gibi adım olur (bekleme satırı bekleme adımıdır) */
@@ -241,7 +351,11 @@ function plainSteps(lines, linkIds) {
  * Tariften (ve varsa oturumdaki konuşmadan) akış taslağı çıkarır: { name, inputs, steps, ai, fromSession }.
  * design: kullanıcının yazdığı adımlar (dizi ya da metin); messages: açık oturumun kaydı (konuşma dikkate alınmayacaksa
  * boş); ask: yapay zekâya tek seferlik istek gönderen işlev (metin döner); target: isteğin gideceği yer. Tarif de
- * konuşma da boşsa hata (code 'no-design'). Yapay zekâ yazamazsa satırlar olduğu gibi adım olur (ai: false).
+ * konuşma da boşsa hata (code 'no-design'). Yapay zekâ yazamazsa satırlar olduğu gibi adım olur (ai: false) ve nedeni
+ * bildirilir: reason 'timeout' (süre doldu) | 'error' (modele ulaşılamadı ya da hata verdi; detail: iletisi) | 'empty'
+ * (boş yanıt) | 'no-json' (yanıt akış tanımı değil) | 'no-steps' | 'invalid' (adımlar akış kurallarından geçmedi).
+ * Yanıt gelip de okunamadıysa bir kez daha istenir (retried): model çoğu kez JSON yerine aşamaları anlatan bir metin
+ * yazmıştır; o metin ikinci istekte tarif olarak verilir. cut: yanıtın tamamı okunamadı, baştaki adımlar alındı.
  */
 export async function flowDraft({ design = [], messages = [], lang = 'tr', linkIds = [], title = '', ask, target = {} }) {
   const lines = designSteps(design);
@@ -249,14 +363,34 @@ export async function flowDraft({ design = [], messages = [], lang = 'tr', linkI
   if (!lines.length && !transcript) throw Object.assign(new Error('no-design'), { code: 'no-design' });
   const ids = [...new Set((Array.isArray(linkIds) ? linkIds : []).filter((l) => typeof l === 'string' && LINK_ID.test(l)))].slice(0, 40);
   const used = usedLinks(messages).filter((l) => ids.includes(l));
-  let raw = '';
-  try { raw = await ask({ ...target, text: flowDraftRequest(lang, { design: lines, transcript, used, linkIds: ids }), timeoutMs: 180_000 }); } catch { /* yedek kullanılır */ }
-  const parsed = parseFlowDraft(raw, { linkIds: ids, lang });
+  const attempt = async (text, timeoutMs) => {
+    const sent = {}; // isteğin neden yanıtsız kaldığı (bkz. title.js oneShot)
+    let raw = '';
+    try { raw = await ask({ ...target, text, timeoutMs, info: sent }); } catch (err) { Object.assign(sent, { reason: 'error', detail: String(err?.message || err).replace(/\s+/g, ' ').slice(0, 300) }); }
+    raw = typeof raw === 'string' ? raw.trim() : '';
+    const read = {};
+    const draft = raw ? parseFlowDraft(raw, { linkIds: ids, lang, info: read }) : null;
+    if (draft) return { raw, draft };
+    return { raw, draft, reason: raw ? read.reason || 'no-json' : sent.reason || 'empty', detail: raw ? read.code || '' : sent.detail || '' };
+  };
+  let got = await attempt(flowDraftRequest(lang, { design: lines, transcript, used, linkIds: ids }), 300_000);
+  let retried = false;
+  if (!got.draft && got.raw) {
+    retried = true;
+    // İkinci istek kısadır: okunamayan yanıtın kendisi ve konuşmanın yalnızca başı ile sonu
+    const brief = transcript ? transcriptText(messages, { head: 1500, tail: 8000 }) : '';
+    got = await attempt(flowDraftRequest(lang, { design: lines, transcript: brief, used, linkIds: ids, previous: got.raw.slice(0, 12_000) }), 180_000);
+  }
+  const parsed = got.draft;
   const own = userTexts(messages).map((t) => t.slice(0, 1500));
   const spare = (lines[0] || str(title, 80) || (own[0] || '').split(/\r?\n/)[0]).replace(/\s+/g, ' ').trim().slice(0, 60);
   const steps = parsed?.steps || (lines.length
     ? plainSteps(lines, ids)
     : [{ key: '', name: spare || 'Adım', prompt: (own.join('\n\n') || transcript).slice(0, PROMPT_MAX), work: 'ask', links: used.slice(0, 4), gate: 'auto' }]);
   // unbranched: yapay zekânın yazdığı dallar kullanılamadı ve atıldı (arayüz kullanıcıya söyler)
-  return { name: parsed?.name || spare, inputs: parsed?.inputs || [], steps, ai: Boolean(parsed), fromSession: Boolean(transcript), ...(parsed?.unbranched ? { unbranched: true } : {}) };
+  return {
+    name: parsed?.name || spare, inputs: parsed?.inputs || [], steps, ai: Boolean(parsed), fromSession: Boolean(transcript),
+    ...(parsed?.unbranched ? { unbranched: true } : {}), ...(parsed?.cut ? { cut: true } : {}), ...(retried ? { retried: true } : {}),
+    ...(parsed ? {} : { reason: got.reason, ...(got.detail ? { detail: got.detail } : {}) }),
+  };
 }

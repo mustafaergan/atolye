@@ -4187,7 +4187,7 @@ function updateFetchButton() {
 // Mesaj kutusunun altındaki seçici yalnızca kurulmuş bağlantıları gösterir. Bir bağlantı seçiliyken gönderilen
 // soruya, yapay zekânın o bağlantının araçlarını kullanması için kısa bir not eklenir (mesajda görünür).
 const LINK_TOOLS = {
-  jira: 'jira_search, jira_get_issue, jira_add_comment, jira_create_issue',
+  jira: 'jira_search, jira_get_issue, jira_add_comment, jira_create_issue, jira_transition',
   confluence: 'confluence_search, confluence_get_page',
   bitbucket: 'bitbucket_list_repos, bitbucket_my_review_prs, bitbucket_list_pull_requests, bitbucket_get_pull_request, bitbucket_pr_build_status, bitbucket_get_file, bitbucket_list_branches, bitbucket_create_branch, bitbucket_delete_branch',
   graylog: 'graylog_search, graylog_list_streams',
@@ -5794,7 +5794,7 @@ function renderFlowDesign() {
       el('button', { class: 'btn small', type: 'button', text: T('Ekle'), onclick: () => { add(); renderFlowDesign(); } })),
     can ? el('label', { class: 'job-check flow-design-use' }, use, el('span', { text: T('Bu oturumdaki konuşmayı da dikkate al') })) : null,
     can ? el('small', { class: 'job-hint', text: T('Tarifteki "bu kayıt", "az önceki depo" gibi sözler konuşmaya bakılarak anlaşılır; hiç adım yazmazsanız akış konuşmada yapılan işten çıkarılır. Konuşma kaydını {model} okur.', { model: aiName() }) }) : null,
-    d.busy ? handoffWaitLine(T('{model} akışı çıkarıyor; bir iki dakika sürebilir.', { model: aiName() })) : null,
+    d.busy ? handoffWaitLine(T('{model} akışı çıkarıyor; birkaç dakika sürebilir.', { model: aiName() })) : null,
     d.error ? sNote(d.error, 'err') : null,
     el('div', { class: 'links-actions' },
       !d.busy && el('button', { class: 'btn primary', type: 'button', text: T('Taslağı çıkar'), onclick: () => { add(); draftFlow(); } }),
@@ -5817,6 +5817,15 @@ const flowPlainSteps = (lines) => lines.slice(0, FLOW_MAX_STEPS).map((line) => (
   ? { wait: flowWaitOf(line), name: line.slice(0, 60) }
   : { name: line.slice(0, 60), prompt: line.replace(/\{\{|\}\}/g, ''), work: 'ask', gate: 'auto', links: [] }));
 
+/** Yapay zekânın taslağı neden yazamadığı: sunucunun bildirdiği neden (bkz. src/akis-taslak.js flowDraft), kullanıcının sözleriyle */
+function flowDraftWhy(f) {
+  if (f.reason === 'timeout') return T('Yanıt süresi doldu: model çok yavaş yanıt verdi ya da konuşma çok uzun.');
+  if (f.reason === 'error') return f.detail ? T('Model hata verdi: {detail}.', { detail: f.detail.replace(/[\s.]+$/, '') }) : T('Modele ulaşılamadı.');
+  if (f.reason === 'empty') return T('Model boş yanıt verdi.');
+  if (f.reason === 'no-steps' || f.reason === 'invalid') return T('Modelin yazdığı adımlar kullanılamadı.');
+  return T('Modelin yanıtı akış tanımı olarak okunamadı.');
+}
+
 async function draftFlow() {
   const d = flowsUi.design;
   const withSession = d.useSession && sessionReady();
@@ -5834,10 +5843,17 @@ async function draftFlow() {
   d.busy = false;
   if (!r.ok) { d.error = r.error || T('Taslak çıkarılamadı'); return renderFlowDesign(); }
   const f = r.flow;
+  // Akış konuşmadan çıkarılacaktı ama yapay zekâ yazamadı: sunucunun yedeği (kullanıcının mesajları tek adım) birden
+  // fazla aşamalı bir işi tek adım gibi gösterir; form açılmaz, neden söylenir (yeniden denenir ya da adımlar yazılır)
+  if (!f.ai && !d.steps.length) {
+    d.error = T('{model} konuşmadan akışı çıkaramadı. {why} Yeniden deneyin ya da adımları kendiniz yazın: her satır bir adım olur.', { model: aiName(), why: flowDraftWhy(f) });
+    return renderFlowDesign();
+  }
   openFlowDraft(f, own, [
-    f.ai
-      ? T('Bu taslak tarifinizden çıkarıldı. Adımları açıp istemleri, bağlantıları ve çalışma kiplerini gözden geçirin; akış, Kaydet\'e basana kadar kurulmaz.')
-      : T('Yapay zekâ taslağı çıkaramadı; yazdığınız adımlar olduğu gibi alındı. Adımları açıp istemleri tamamlayın, sonra kaydedin.'),
+    !f.ai ? `${T('Yapay zekâ taslağı çıkaramadı; yazdığınız adımlar olduğu gibi alındı. Adımları açıp istemleri tamamlayın, sonra kaydedin.')} ${flowDraftWhy(f)}`
+      : d.steps.length ? T('Bu taslak tarifinizden çıkarıldı. Adımları açıp istemleri, bağlantıları ve çalışma kiplerini gözden geçirin; akış, Kaydet\'e basana kadar kurulmaz.')
+        : T('Bu taslak oturumdaki konuşmadan çıkarıldı. Adımları açıp istemleri, bağlantıları ve çalışma kiplerini gözden geçirin; akış, Kaydet\'e basana kadar kurulmaz.'),
+    f.cut ? T('Yapay zekânın yanıtının tamamı okunamadı (yarıda kesilmiş olabilir): okunabilen ilk {n} adım alındı. Eksik adımları kendiniz ekleyin.', { n: f.steps.length }) : '',
     f.steps.some((s) => s.work === 'agent') ? T('Dosya değiştirmesi ya da komut çalıştırması gereken adımlar için Agent kipi önerildi.') : '',
     f.steps.some((s) => flowRoutes(s).length) ? T('Akışta koşullu dallar var: kararı veren adımı açıp durumları ve hedefleri denetleyin.') : '',
     f.unbranched ? T('Tarifteki koşullar dala çevrilemedi; adımlar sırayla çalışacak biçimde alındı. Kararı verecek adımı açıp "Koşullu dallar" bölümünden kendiniz ekleyin.') : '',

@@ -35,9 +35,14 @@ const prompt = (lang, question, answer) => [
   `Yanıt: ${String(answer || '').replace(/\s+/g, ' ').slice(0, 500)}`,
 ].join('\n');
 
-const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(''), ms))]);
+// info verilmişse yanıtın neden gelmediği oraya yazılır: { reason: 'timeout' | 'error', detail }
+const withTimeout = (p, ms, info = null) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => { if (info) info.reason = 'timeout'; resolve(''); }, ms);
+  Promise.resolve(p).then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+});
+const failed = (info, detail) => { if (info) { info.reason = 'error'; info.detail = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 300); } };
 
-async function claudeTitle({ cwd, model, text, local = null }) {
+async function claudeTitle({ cwd, model, text, local = null, info = null }) {
   let out = '';
   // Araçsız, tek turluk ve diske yazılmayan bir istek: oturum listesinde ayrı bir oturum olarak görünmez.
   // settingSources 'user': gateway adresi ve token ~/.claude/settings.json'dan gelir.
@@ -56,8 +61,10 @@ async function claudeTitle({ cwd, model, text, local = null }) {
   try {
     for await (const m of q) {
       // API hatası (bağlantı kurulamadı, kimlik vb.) yanıt gibi gelir: metni başlık ya da özet sayılmaz
-      if (m.type === 'assistant' && !m.parent_tool_use_id && !m.error) out += (m.message?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
-      if (m.type === 'result') { if (m.is_error) out = ''; break; }
+      const said = m.type === 'assistant' && !m.parent_tool_use_id ? (m.message?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('') : '';
+      if (said && !m.error) out += said;
+      if (said && m.error) failed(info, said);
+      if (m.type === 'result') { if (m.is_error) { out = ''; failed(info, m.result || m.errors?.[0] || info?.detail); } break; }
     }
   } finally {
     try { q.close?.(); } catch { /* yoksay */ }
@@ -66,7 +73,7 @@ async function claudeTitle({ cwd, model, text, local = null }) {
 }
 
 // acp: kullanıcının eklediği motor (bkz. motorlar.js); verilmezse GitHub Copilot
-function copilotTitle({ cwd, text, acp = null }) {
+function copilotTitle({ cwd, text, acp = null, info = null }) {
   return new Promise((resolve) => {
     let out = '';
     let sent = false;
@@ -75,6 +82,7 @@ function copilotTitle({ cwd, text, acp = null }) {
       acp,
       emit: (ev) => {
         if (ev.type === 'permission') return s.answer(ev.id, { behavior: 'deny' });
+        if (ev.type === 'error') failed(info, ev.message);
         if (ev.type === 'error' || ev.type === 'session_ended') return finish();
         if (ev.type !== 'sdk') return;
         if (ev.msg.type === 'system' && ev.msg.subtype === 'init' && !sent) { sent = true; s.send(text); }
@@ -90,10 +98,12 @@ function copilotTitle({ cwd, text, acp = null }) {
 /**
  * Seçili motora araçsız, tek seferlik bir istek gönderir ve yanıt metnini döndürür (süre dolarsa boş).
  * engine 'copilot': GitHub Copilot; 'acp' + acp: eklenen motor; diğerleri: Atölye'nin motoru (local: model bağlantısı).
+ * info: verilen nesneye yanıtın neden gelmediği yazılır ({ reason: 'timeout' | 'error', detail }); çağıran kullanıcıya
+ * "yapay zekâ yazamadı" demek yerine nedeni söyleyebilsin.
  */
-export function oneShot({ engine, cwd, model, text, timeoutMs = 60_000, local = null, acp = null }) {
+export function oneShot({ engine, cwd, model, text, timeoutMs = 60_000, local = null, acp = null, info = null }) {
   const viaAcp = engine === 'copilot' || (engine === 'acp' && acp);
-  return withTimeout(viaAcp ? copilotTitle({ cwd, text, acp: engine === 'acp' ? acp : null }) : claudeTitle({ cwd, model, text, local }), timeoutMs);
+  return withTimeout(viaAcp ? copilotTitle({ cwd, text, acp: engine === 'acp' ? acp : null, info }) : claudeTitle({ cwd, model, text, local, info }), timeoutMs, info);
 }
 
 /** Konuşmaya yapay zekâdan başlık ister; olmazsa boş döner (başlık isteği asıl oturumu hiç etkilemez) */

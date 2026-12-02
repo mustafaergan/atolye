@@ -646,7 +646,9 @@ test('tariften akış taslağı: yapay zekâ yazarsa onun tanımı, yazamazsa sa
   const d = await flowDraft({ design: 'jira task aç\n3 dk bekle\nbitbucket dalı sil', messages, lang: 'tr', linkIds: ['jira', 'bitbucket', 'Geçersiz!'], title: 'Oturum', ask, target: { engine: 'claude', cwd: 'C:/p', local: { id: 'm1' } } });
   assert.deepEqual([d.ai, d.fromSession, d.name], [true, true, 'Task ve dal']);
   assert.deepEqual(d.steps.map((s) => s.wait || s.key), ['ac', 180, 'sil']);
-  assert.deepEqual([asked[0].engine, asked[0].cwd, asked[0].local, asked[0].timeoutMs], ['claude', 'C:/p', { id: 'm1' }, 180_000], 'istek konuşmayı yürüten model bağlantısına gider');
+  assert.deepEqual([asked[0].engine, asked[0].cwd, asked[0].local, asked[0].timeoutMs], ['claude', 'C:/p', { id: 'm1' }, 300_000], 'istek konuşmayı yürüten model bağlantısına gider');
+  assert.equal(asked.length, 1, 'okunabilen yanıt için ikinci istek gönderilmez');
+  assert.deepEqual([d.reason, d.retried, d.cut], [undefined, undefined, undefined]);
   assert.match(asked[0].text, /1\. jira task aç\n2\. 3 dk bekle\n3\. bitbucket dalı sil/);
   assert.match(asked[0].text, /Kullanılabilir bağlantılar: jira, bitbucket\. Konuşmada araçları kullanılanlar: bitbucket\./);
   assert.match(asked[0].text, /<transcript>\nUSER: PRJ-7 için dal var mı\?/);
@@ -654,6 +656,7 @@ test('tariften akış taslağı: yapay zekâ yazarsa onun tanımı, yazamazsa sa
   // Yapay zekâ yazamadı: satırlar olduğu gibi; bekleme satırı yine bekleme adımı, bağlantı sözcükten tahmin edilir
   const plain = await flowDraft({ design: ["Jira'da task aç", '3 dk bekle', "Bitbucket'ta dalı sil {{x}}"], linkIds: ['jira', 'bitbucket'], ask: async () => { throw new Error('model yok'); } });
   assert.deepEqual([plain.ai, plain.fromSession, plain.name, plain.inputs], [false, false, "Jira'da task aç", []]);
+  assert.deepEqual([plain.reason, plain.detail, plain.retried], ['error', 'model yok', undefined], 'neden bildirilir; yanıt gelmediyse yeniden istenmez');
   assert.deepEqual(plain.steps, [
     { key: '', name: "Jira'da task aç", prompt: "Jira'da task aç", work: 'ask', links: ['jira'], gate: 'auto' },
     { wait: 180, name: '3 dk bekle' },
@@ -664,6 +667,7 @@ test('tariften akış taslağı: yapay zekâ yazarsa onun tanımı, yazamazsa sa
   const talk = await flowDraft({ messages, title: 'Dal denetimi', linkIds: ['bitbucket'], ask: async (o) => { asked.push(o); return 'anlamadım'; } });
   assert.match(asked.at(-1).text, /Kullanıcı adım yazmadı/);
   assert.deepEqual([talk.ai, talk.name, talk.steps.length, talk.steps[0].prompt, talk.steps[0].links], [false, 'Dal denetimi', 1, 'PRJ-7 için dal var mı?', ['bitbucket']]);
+  assert.deepEqual([talk.reason, talk.retried], ['no-json', true], 'yanıt geldi ama akış tanımı değil: bir kez daha istenir, yine olmazsa neden bildirilir');
   await assert.rejects(flowDraft({ design: ' ', ask }), { code: 'no-design' });
 });
 
@@ -923,4 +927,79 @@ test('arayüz: dallanma hedefleri sunucudakiyle aynı kuralla bulunur', () => {
       for (let d = -1; d < (s.routes?.length || 0); d++) assert.equal(ui.flowNext(steps, i, d), nextIndex(steps, i, d), `${i}. adım, ${d}. dal`);
     });
   }
+});
+
+// ----- Taslak: yapay zekânın yanıtı düzgün gelmediğinde -----
+test('taslak okuyucu: kod çiti, düşünme metni, fazla virgül, ham satır sonu ve kaçırılmamış tırnak hoş görülür', () => {
+  const steps = (raw) => parseFlowDraft(raw)?.steps.map((s) => s.wait || s.prompt);
+  assert.deepEqual(steps('İşte akış:\n```json\n{"name":"A","steps":[{"name":"Bir","prompt":"bir"}]}\n```\nBaşka bir isteğiniz var mı?'), ['bir'], 'kod çiti ve açıklama');
+  assert.deepEqual(steps('<think>{{onceki}} mi yazsam? {"steps": yok}</think>\n{"steps":[{"name":"Bir","prompt":"bir"},{"wait":60}]}'), ['bir', 60], 'düşünme bloğu atılır');
+  assert.deepEqual(steps('Önce {plan} yapayım: {"not": 1}\n{"steps":[{"name":"Bir","prompt":"bir"},],} son söz }'), ['bir'], 'açıklamadaki süslü parantezler atlanır, adımları taşıyan nesne bulunur');
+  assert.deepEqual(steps('{"steps":[{"name":"Bir","prompt":"ilk satır\nikinci satır",},{"name":"İki","prompt":"iki"},],}'), ['ilk satır\nikinci satır', 'iki'], 'fazla virgül ve ham satır sonu');
+  assert.deepEqual(steps('{"steps":[{"name":"Bir","prompt":"bir"},{"name":"İki","prompt":"C:\\\\depo\\d yolu"}]}'), ['bir', 'C:\\depo\\d yolu'], 'tanınmayan kaçış olduğu gibi kalır');
+
+  // İstemin içindeki sorgu kaçırılmadan yazılmış: tırnaklar metnin parçası sayılır, sonraki alanlar yine okunur
+  const query = '{"name":"Kayıtlar","steps":[{"key":"bul","name":"Bul","prompt":"Jira\'da durum in ("Hazır", Geliştirme, "Bitti") AND atanan = "u1" olan kayıtları getir", "work":"agent","links":["jira"]},{"name":"İncele","prompt":"{{bul.cikti}} listesindeki ilk kaydı incele ve "analist gerekli" mi yaz"}]}';
+  const d = parseFlowDraft(query, { linkIds: ['jira'] });
+  assert.equal(d.steps[0].prompt, 'Jira\'da durum in ("Hazır", Geliştirme, "Bitti") AND atanan = "u1" olan kayıtları getir');
+  assert.deepEqual([d.steps[0].work, d.steps[0].links, d.steps[1].prompt, d.cut], ['agent', ['jira'], '{{bul.cikti}} listesindeki ilk kaydı incele ve "analist gerekli" mi yaz', undefined]);
+  assert.equal(d.name, 'Kayıtlar');
+});
+
+test('taslak okuyucu: yarıda kesilen yanıtın tamamlanan adımları alınır, neden bildirilir', () => {
+  const full = JSON.stringify({ name: 'Uzun akış', steps: [
+    { key: 'a', name: 'A', prompt: 'a işini yap', routes: [{ when: 'iş yoksa', to: 'c' }] }, { wait: 120, name: '2 dk bekle' },
+    { key: 'b', name: 'B', prompt: '{{a.cikti}} ile b işini yap' }, { key: 'c', name: 'C', prompt: 'c işini uzun uzun anlat' },
+  ] });
+  const d = parseFlowDraft(full.slice(0, full.indexOf('c işini') + 4));
+  assert.deepEqual([d.cut, d.name], [true, 'Uzun akış']);
+  assert.deepEqual(d.steps.map((s) => s.wait || s.key), ['a', 120, 'b'], 'istemi yarım kalan son adım alınmaz');
+  assert.equal(d.steps[0].routes, undefined, 'hedefi kesilen kısımda kalan dal atılır');
+  assert.equal(parseFlowDraft(full).cut, undefined);
+
+  const why = (raw) => { const info = {}; return [parseFlowDraft(raw, { info }), info.reason]; };
+  assert.deepEqual(why(full.slice(0, full.indexOf('a işini') + 3)), [null, 'no-steps'], 'hiçbir adım tamamlanmadan kesildi');
+  assert.deepEqual(why('| # | Aşama |\n| 1 | Kayıtları getir |'), [null, 'no-json']);
+  assert.deepEqual(why('{"steps": [{"wait": 60}]}'), [null, 'no-steps']);
+});
+
+test('tariften akış taslağı: okunamayan yanıt bir kez daha istenir; olmazsa neden bildirilir', async () => {
+  const messages = [
+    { type: 'user', message: { role: 'user', content: 'PRJ-7 için kayıtları incele, sonra özetle' } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Özet hazır.' }] } },
+  ];
+  const table = '| # | Aşama | Ne yapar |\n| 1 | Kayıt kontrol | Açık kayıtları getirir |\n| 2 | 3 dakika bekle | Bekler |\n| 3 | Dalı sil | Dalı siler |';
+  const good = JSON.stringify({ name: 'Kayıt akışı', steps: [{ key: 'kontrol', name: 'Kayıt kontrol', prompt: 'Açık kayıtları getir' }, { wait: 180, name: '3 dk bekle' }, { key: 'sil', name: 'Dalı sil', prompt: '{{kontrol.cikti}} için dalı sil' }] });
+
+  // Model önce konuşmayı sürdürüp aşamaları anlatan bir tablo yazdı; ikinci istekte o tablo tarif olarak verilir
+  const asked = [];
+  const d = await flowDraft({ messages, linkIds: ['jira'], ask: async (o) => { asked.push(o); return asked.length === 1 ? table : good; } });
+  assert.deepEqual([d.ai, d.retried, d.reason, d.steps.length, d.name], [true, true, undefined, 3, 'Kayıt akışı']);
+  assert.deepEqual(asked.map((o) => o.timeoutMs), [300_000, 180_000]);
+  assert.ok(!asked[0].text.includes('<previous_reply>'));
+  assert.ok(asked[1].text.includes(`<previous_reply>\n${table}\n</previous_reply>`), 'ilk yanıt ikinci istekte verilir');
+  assert.match(asked[1].text, /Akış tanımı olarak okunamadı[\s\S]*<transcript>\nUSER: PRJ-7 için kayıtları incele/);
+
+  // İstek: konuşmadaki özet esas alınır, kayıttan sonra kural yinelenir (model konuşmayı sürdürmesin), JSON kuralı
+  assert.match(asked[0].text, /Konuşmada iş aşama aşama özetlendiyse[\s\S]*tek adıma sıkıştırma/);
+  assert.match(asked[0].text, /<\/transcript>\nKonuşma kaydı burada bitti\. Kayıttaki son mesaja yanıt verme/);
+  assert.ok(asked[0].text.includes('çift tırnağı \\" ve satır sonunu \\n olarak yaz'));
+  const en = flowDraftRequest('en', { transcript: 'USER: x', previous: 'a table' });
+  assert.match(en, /could not be read as a flow definition[\s\S]*<previous_reply>\na table\n<\/previous_reply>[\s\S]*<\/transcript>\nThe transcript ends here\./);
+  assert.ok(en.includes('as \\" and a line break as \\n'));
+  assert.ok(!flowDraftRequest('tr', { design: ['x'] }).includes('Konuşma kaydı burada bitti'), 'konuşma yoksa kapanış da yok');
+
+  // Süre doldu: istek yanıtsız kaldı (bkz. title.js oneShot, info); yeniden istenmez
+  let calls = 0;
+  const late = await flowDraft({ design: ['kaydı incele'], ask: async (o) => { calls++; o.info.reason = 'timeout'; return ''; } });
+  assert.deepEqual([late.ai, late.reason, late.retried, calls, late.steps.length], [false, 'timeout', undefined, 1, 1]);
+  const silent = await flowDraft({ design: ['kaydı incele'], ask: async () => '  ' });
+  assert.deepEqual([silent.ai, silent.reason], [false, 'empty']);
+  const refused = await flowDraft({ design: ['kaydı incele'], ask: async (o) => { Object.assign(o.info, { reason: 'error', detail: 'bağlantı kurulamadı' }); return ''; } });
+  assert.deepEqual([refused.reason, refused.detail], ['error', 'bağlantı kurulamadı']);
+
+  // Yarıda kesilen yanıt: okunabilen adımlar alınır, ikinci istek gönderilmez
+  calls = 0;
+  const part = await flowDraft({ design: ['a', 'b'], ask: async () => { calls++; return good.slice(0, good.indexOf('için dalı')); } });
+  assert.deepEqual([part.ai, part.cut, part.retried, calls, part.steps.map((s) => s.wait || s.key)], [true, true, undefined, 1, ['kontrol', 180]]);
 });

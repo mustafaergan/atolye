@@ -713,7 +713,12 @@ kurulamıyorsa adımlar sırayla çalışacak biçimde alınır ve formda bu sö
 konuşma da dikkate alınır (kutu işaretliyse; yalnızca yazdıklarınızı anlamak için, adım eklemek için değil). Taslak akış
 formunda açılır; **hiçbir şey kendiliğinden kurulmaz**, akış siz **Kaydet**'e basınca oluşur. Yapay zekâ taslak
 çıkaramazsa ya da **Kendim kuracağım** derseniz yazdığınız satırlar olduğu gibi adım olur ve istemleri formda siz
-tamamlarsınız. Aynı pencere **Akışlar → Tarif ederek kur** ile de açılır. Bir adımın yapabileceği iş, seçilen
+tamamlarsınız; taslağın neden çıkarılamadığı (süre doldu, model hata verdi, yanıt okunamadı) formun üstünde yazar.
+Hiç adım yazmadan **Taslağı çıkar** derseniz akış konuşmada yapılan işten çıkarılır (konuşmada iş aşama aşama
+özetlendiyse adımlar o özetten alınır); bu durumda yapay zekâ yazamazsa form açılmaz, neden tarif penceresinde yazar ve
+yeniden deneyebilir ya da adımları kendiniz yazabilirsiniz. Model JSON yerine düz metin yazdıysa Atölye bir kez daha
+ister; yanıt yarıda kesildiyse okunabilen adımlar alınır ve formda bu söylenir. Aynı pencere **Akışlar → Tarif ederek
+kur** ile de açılır. Bir adımın yapabileceği iş, seçilen
 bağlantının araçlarıyla sınırlıdır (ör. Bitbucket bağlantısı dalları listeler, oluşturur ve siler; yazan araçlar her
 seferinde izin ister).
 

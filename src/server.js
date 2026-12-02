@@ -963,7 +963,11 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
         messages: sessionId && useSession !== false ? await sessionRecord(req.body) : [],
         lang, linkIds: links, title: typeof title === 'string' ? title : '', ask: oneShot, target: askTarget(req.body),
       });
-      console.log(`[akış] taslak çıkarıldı (${draft.ai ? 'yapay zekâ' : 'yedek: yazılan adımlar'}${draft.fromSession ? ', konuşmayla' : ''}): "${draft.name}" (${draft.steps.length} adım, ${draft.steps.filter(isWait).length} bekleme, ${draft.steps.reduce((n, s) => n + (s.routes?.length || 0), 0)} dal${draft.unbranched ? ' (dallar kullanılamadı, atıldı)' : ''})`);
+      // Yapay zekâ yazamadıysa nedeni kayda geçer (süre doldu, modele ulaşılamadı, yanıt akış tanımı değil…)
+      const how = draft.ai
+        ? `yapay zekâ${draft.retried ? ', ikinci istekte' : ''}${draft.cut ? ', yanıtın tamamı okunamadı' : ''}`
+        : `yedek: yazılan adımlar; neden: ${draft.reason || 'bilinmiyor'}${draft.detail ? ` (${draft.detail})` : ''}${draft.retried ? ', iki kez denendi' : ''}`;
+      console.log(`[akış] taslak çıkarıldı (${how}${draft.fromSession ? ', konuşmayla' : ''}): "${draft.name}" (${draft.steps.length} adım, ${draft.steps.filter(isWait).length} bekleme, ${draft.steps.reduce((n, s) => n + (s.routes?.length || 0), 0)} dal${draft.unbranched ? ' (dallar kullanılamadı, atıldı)' : ''})`);
       res.json({ ok: true, flow: draft });
     } catch (err) {
       res.json({ ok: false, error: err.code === 'no-design' ? msg(lang, 'Akışın adımlarını yazın.') : String(err?.message || err) });
