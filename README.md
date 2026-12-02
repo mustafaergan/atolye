@@ -21,7 +21,7 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 🗂️ Oturum geçmişi: listeleme, devam etme, yeniden adlandırma, silme (Claude CLI oturumlarıyla ortak)
 - 🔄 **Arka planda çalışma**: başka oturuma geçmek ya da sayfayı yenilemek işi durdurmaz; geri dönünce kaldığı yerden (bekleyen izinler dahil) görünür. Çalışan oturumlar kenar çubuğunda işaretlenir, işi biten ve bakılmayan oturumlar 30 sn sonra bellekten silinir. Claude Code'un arka plana attığı komutlar ve alt ajanlar, tur bitse de yazma kutusunun üstünde listelenir ve tek tek durdurulabilir; arka planda işi süren oturum açık kalır. Çalışan bir oturum açılmadan da kenar çubuğundaki ⏹ ile durdurulabilir
 - 🔁 **İki motor**: sağ üstteki seçiciyle oturumlar Claude Code ya da GitHub Copilot CLI ile çalışır (aşağıya bakın) Copilot CLI kurulu değilse Atölye onu arayüzden kurmayı önerir (onayla `npm install -g @github/copilot`), GitHub girişi de arayüzden yapılır Copilot'ta yeni oturumlar listedeki en güncel GPT modeliyle açılır (`.env` içinde `ATOLYE_COPILOT_MODEL=copilot` ile Copilot'un kendi varsayılanına, ya da bir model kimliğiyle o modele dönülür).
-- 🧭 **Akışlar**: adımları sırayla çalışan işler; her adım kendi oturumunda, kendi yapay zekâsı ve bağlantılarıyla çalışır, çıktısı sıradaki adıma gider; istenirse adımlar arasında onay beklenir; akış bitince çıktılar tek bir sonuç oturumunda derlenir (aşağıya bakın)
+- 🧭 **Akışlar**: adımları sırayla çalışan işler; her adım kendi oturumunda, kendi yapay zekâsı ve bağlantılarıyla çalışır, çıktısı sıradaki adıma gider; istenirse adımlar arasında onay beklenir; akış bitince çıktılar tek bir sonuç oturumunda derlenir; akış tarif ederek kurulur ve yine tarif ederek güncellenir (aşağıya bakın)
 - 🌐 **Türkçe / İngilizce arayüz**: kenar çubuğundaki TR / EN seçici; ilk açılışta tarayıcının diline göre seçilir
 - 💬 **Klasörsüz sohbet**: projeye bağlı olmadan soru sorma (ör. ağ/sistem sorunları); oturumlar boş bir klasörde (`~/.atolye/genel`) çalışır, gerekirse izinle komut çalıştırılır
 - 🗃️ **Birden fazla proje**: kenar çubuğunda klasörler alt alta, her birinin altında kendi oturumları; farklı projelerde aynı anda çalışma, her projede tek tıkla yeni oturum, daraltma/kaldırma; liste diskte (`~/.atolye/durum.json`) tutulur, tarayıcı verileri silinse, port değişse ya da bilgisayar yeniden başlasa da korunur
@@ -721,6 +721,23 @@ ister; yanıt yarıda kesildiyse okunabilen adımlar alınır ve formda bu söyl
 kur** ile de açılır. Bir adımın yapabileceği iş, seçilen
 bağlantının araçlarıyla sınırlıdır (ör. Bitbucket bağlantısı dalları listeler, oluşturur ve siler; yazan araçlar her
 seferinde izin ister).
+
+**Yapay zekâyla düzenleme:** kurulu bir akışı değiştirmek için de adımları tek tek elle düzeltmeniz gerekmez. Akış
+formunun (**Akışlar → Düzenle** ya da yeni akış) başındaki **Yapay zekâyla düzenle** kutusuna değişikliği kendi
+sözlerinizle yazıp **Uygula**'ya basın (Ctrl+Enter): `Jira adımından sonra 5 dk bekle`, `son adım onayımı beklesin`,
+`özet adımını kaldır`, `koddan çözülemiyorsa analiste yaz ve bitir`, `sona kayda yorum yazan bir adım ekle`. Yapay zekâ
+akışın şimdiki hâlini (formdaki, kaydedilmemiş değişiklikler dahil) ve isteğinizi alır; adım ekler, çıkarır, sırasını
+değiştirir, istemleri, bağlantıları, çalışma kipini, onayı, beklemeleri, koşullu dalları ve girdileri günceller, çıkan
+bir adımın çıktısına başvuran istemleri düzeltir. İstenmeyen adımlara dokunmaz: yanıtında yalnızca değişeni yazar,
+gerisi olduğu gibi kalır. Kutunun altında yapay zekânın kısa açıklaması ve neyin değiştiği yazar (eklenen, değişen,
+kaldırılan adımlar; değişen alanlar), değişen adımlar listede **yeni** / **değişti** diye işaretlenir. **Geri al** formu
+o değişiklikten önceki hâline döndürür (art arda yapılan değişiklikler sırayla geri alınır). İstekleri art arda
+yazabilirsiniz; **hiçbir şey kendiliğinden kaydedilmez**, akış siz **Kaydet**'e basınca değişir. İsteği, akışın ilk
+yapay zekâ adımının yapay zekâsı işler (akışın istemleri zaten ona gider); kutudaki seçiciyle başkasını seçebilirsiniz.
+Adımların hangi yapay zekâyla çalışacağı, oturum seçimi, klasör ve sonuç oturumu bu yolla değişmez: onlar formdan elle
+değiştirilir; yeni eklenen adım kendinden önceki adımın yapay zekâsıyla başlar. Yapay zekâ isteği yapamazsa (ör. akışta
+karşılığı olmayan bir şey istendiyse) akışı değiştirmez ve nedenini yazar; yanıt vermezse, yanıtı okunamazsa, yarıda
+kesilirse ya da yazdığı adımlar akışın kurallarına uymazsa da form olduğu gibi kalır ve neden söylenir.
 
 Açık oturum bir akışın adımıysa üst çubuğun altında **adım şeridi** görünür (biten, çalışan, bekleyen adımlar; tıklayınca o
 adımın oturumu açılır). Kenar çubuğunda adımlar akışın adı altında toplanır; akış adının solundaki okla grup kapatılıp

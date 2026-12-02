@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanFlow, loadFlow, loadRun, keyOf, refsOf, sourcesOf, buildMessage, clip, createFlowRunner, OUTPUT_MAX, MAX_RUNS, WAIT_MAX, waitOf, waitName, waitSeconds, prevWork, END, MAX_ROUTES, MAX_STEPS, nextIndex, successors, prevCandidates, decisionOf, SUMMARY_MAX, taintedSteps, summaryDue, summarySources, summaryEngine, summaryTitle, buildSummaryMessage } from '../src/akis.js';
-import { designSteps, flowDraft, flowDraftRequest, parseFlowDraft } from '../src/akis-taslak.js';
+import { designSteps, flowDraft, flowDraftRequest, flowRevise, flowReviseRequest, parseFlowDraft, parseFlowRevision } from '../src/akis-taslak.js';
 import { StateStore } from '../src/store.js';
 
 const step = (over = {}) => ({ name: 'Kayıtları topla', engine: 'copilot', prompt: 'Açık kayıtları listele', ...over });
@@ -1243,4 +1243,148 @@ test('sonuç oturumu yazılamazsa akış orada durur; yeni oturumda yeniden dene
   } finally {
     t.clean();
   }
+});
+
+// ---------- Akışı tarifle güncelleme (src/akis-taslak.js flowRevise) ----------
+// Örnek akış: kayıt açılır, 3 dk beklenir, dal silinir (onay bekler), özet yazılır.
+const kurulu = () => ({
+  name: 'Kayıt ve dal',
+  inputs: [{ key: 'surum', label: 'Sürüm' }],
+  steps: [
+    { key: 'kayit_ac', name: 'Kayıt aç', prompt: '{{surum}} için PRJ projesinde kayıt aç; numarasını yaz.', work: 'ask', links: ['jira'], gate: 'auto' },
+    { key: 'bekle', wait: 180, name: '3 dk bekle' },
+    { key: 'dal_sil', name: 'Dalı sil', prompt: '{{kayit_ac.cikti}} kaydının dalını sil.', work: 'agent', links: ['bitbucket'], gate: 'approve' },
+    { key: 'ozet', name: 'Özet yaz', prompt: 'Yapılanları özetle: {{onceki}}', work: 'ask', links: [], gate: 'auto' },
+  ],
+});
+const revize = (reply, base = kurulu(), opts = {}) => {
+  const info = {};
+  return [parseFlowRevision(typeof reply === 'string' ? reply : JSON.stringify(reply), base, { linkIds: ['jira', 'bitbucket'], info, ...opts }), info];
+};
+
+test('düzenleme isteği: akışın şimdiki tanımı, kullanıcının isteği ve yalnızca değişeni yazma kuralı gider', () => {
+  const req = flowReviseRequest('tr', { flow: kurulu(), instruction: 'son adım onayımı beklesin', linkIds: ['jira', 'bitbucket'] });
+  assert.match(req, /Yalnızca kullanıcının istediğini değiştir/);
+  assert.match(req, /Olduğu gibi kalan adım için yalnızca anahtarını yaz: \{"key": "kayit_ac"\}/);
+  assert.match(req, /Listeye yazmadığın adım akıştan çıkar/);
+  assert.match(req, /- Bekleme: [\s\S]*- Dallanma: [\s\S]*Kullanılabilir bağlantılar: jira, bitbucket\./, 'adım kuralları taslaktakilerle ortaktır');
+  assert.match(req, /<flow>\n\{\n "name": "Kayıt ve dal",[\s\S]*"key": "dal_sil"[\s\S]*\n<\/flow>/);
+  assert.match(req, /<request>\nson adım onayımı beklesin\n<\/request>/);
+  assert.ok(!req.includes('<previous_reply>'));
+  assert.ok(!req.includes('Kullanıcının yazdığı her adım için bir adım yaz'), 'tariften kurma kuralı güncellemede yok');
+  const again = flowReviseRequest('en', { flow: kurulu(), instruction: 'x', previous: 'a table', problem: 'step-unreachable' });
+  assert.match(again, /Change only what the user asks for/);
+  assert.match(again, /It could not be used: [^\n]*\(problem: a step cannot be reached by any path\)[^\n]*\n<previous_reply>\na table\n<\/previous_reply>/);
+  assert.match(again, /No connections are available/);
+  // Taslak isteği kuralların taşınmasından etkilenmedi
+  assert.match(flowDraftRequest('tr', { design: ['x'] }), /Kurallar:\n- Kullanıcının yazdığı her adım[^\n]*\n- Bekleme: [^\n]*\n- Dallanma: /);
+});
+
+test('düzenleme: yalnızca anahtarı yazılan adım harfi harfine kalır, yazılan alanlar değişir', () => {
+  const base = kurulu();
+  const [d, info] = revize({ note: 'Son adım artık onayınızı bekliyor.', steps: [{ key: 'kayit_ac' }, { key: 'bekle' }, { key: 'dal_sil' }, { key: 'ozet', gate: 'approve' }] }, base);
+  assert.deepEqual(info, {});
+  assert.deepEqual(d.steps.slice(0, 3), base.steps.slice(0, 3), 'dokunulmayan adımlar aynı');
+  assert.deepEqual(d.steps[3], { ...base.steps[3], gate: 'approve' });
+  assert.deepEqual([d.name, d.inputs, d.note], ['Kayıt ve dal', [{ key: 'surum', label: 'Sürüm' }], 'Son adım artık onayınızı bekliyor.']);
+  // Anahtar yalnızca metin olarak da yazılabilir; büyük harf ve boşluk hoş görülür
+  const [loose] = revize('{"steps": ["kayit_ac", {"key": " Bekle "}, "dal_sil", "ozet"]}', base);
+  assert.deepEqual(loose.steps, base.steps);
+  assert.equal(loose.note, undefined);
+  // Hiçbir şey değişmedi: tanım aynen döner (arayüz "değişmedi" der), notta nedeni
+  const [none] = revize({ note: 'Akışlar zamanlanamaz.', steps: base.steps.map((s) => ({ key: s.key })) }, base);
+  assert.deepEqual([none.steps, none.inputs, none.name, none.note], [base.steps, base.inputs, base.name, 'Akışlar zamanlanamaz.']);
+});
+
+test('düzenleme: adım eklenir, çıkarılır, yeri değişir; başvurular ve girdiler düzeltilir', () => {
+  const base = kurulu();
+  // Araya yeni adım ve yeni bekleme: yeni adımın anahtarı yapay zekânın verdiğidir, kullanılabilir bağlantıyla sınırlıdır
+  const [add] = revize({ steps: [{ key: 'kayit_ac' }, { key: 'bekle', wait: 300, name: '5 dk bekle' }, { key: 'yorum', name: 'Yorum yaz', prompt: '{{kayit_ac.cikti}} kaydına {{kisi}} adına yorum yaz.', work: 'ask', links: ['jira', 'teams'], gate: 'auto' }, { wait: 60 }, { key: 'dal_sil' }, { key: 'ozet' }], inputs: [{ key: 'kisi', label: 'Kişi' }] }, base);
+  assert.deepEqual(add.steps.map((s) => [s.key, s.wait || s.name]), [['kayit_ac', 'Kayıt aç'], ['bekle', 300], ['yorum', 'Yorum yaz'], [undefined, 60], ['dal_sil', 'Dalı sil'], ['ozet', 'Özet yaz']]);
+  assert.deepEqual(add.steps[1], { key: 'bekle', wait: 300, name: '5 dk bekle' });
+  assert.deepEqual(add.steps[2].links, ['jira']);
+  assert.deepEqual(add.inputs, [{ key: 'surum', label: 'Sürüm' }, { key: 'kisi', label: 'Kişi' }], 'şimdiki girdi kalır, yenisi eklenir');
+  assert.deepEqual(add.steps[4], base.steps[2]);
+
+  // Adım çıkar: çıktısına başvuran adım bir öncekine bağlanır; hiçbir istemde geçmeyen girdi kalkar
+  const [cut] = revize({ steps: [{ key: 'bekle' }, { key: 'dal_sil' }, { key: 'ozet' }] }, base);
+  assert.deepEqual(cut.steps.map((s) => s.key), ['bekle', 'dal_sil', 'ozet']);
+  assert.equal(cut.steps[1].prompt, 'kaydının dalını sil.', 'önce çalışan adım kalmadı: başvuru düşer');
+  assert.deepEqual(cut.inputs, []);
+  const [cut2] = revize({ steps: [{ key: 'kayit_ac' }, { key: 'ozet', prompt: 'Özetle: {{dal_sil.cikti}}' }] }, base);
+  assert.equal(cut2.steps[1].prompt, 'Özetle: {{onceki}}', 'çıkan adıma başvuru önceki adıma döner');
+
+  // Yer değiştirme ve ad, etiket değişikliği
+  const [move] = revize({ name: 'Yeni ad', inputs: [{ key: 'surum', label: 'Sürüm numarası' }], steps: [{ key: 'kayit_ac' }, { key: 'dal_sil' }, { key: 'bekle' }, { key: 'ozet' }] }, base);
+  assert.deepEqual([move.name, move.inputs, move.steps.map((s) => s.key)], ['Yeni ad', [{ key: 'surum', label: 'Sürüm numarası' }], ['kayit_ac', 'dal_sil', 'bekle', 'ozet']]);
+
+  // Bekleme adımı yapay zekâ adımına, yapay zekâ adımı beklemeye döner
+  const [turn] = revize({ steps: [{ key: 'kayit_ac' }, { key: 'bekle', prompt: 'Kaydın durumunu denetle.' }, { key: 'dal_sil', wait: 120 }, { key: 'ozet' }] }, base);
+  assert.deepEqual(turn.steps[1], { key: 'bekle', name: 'Kaydın durumunu denetle.', prompt: 'Kaydın durumunu denetle.', work: 'ask', links: [], gate: 'auto' });
+  assert.deepEqual(turn.steps[2], { key: 'dal_sil', wait: 120, name: 'Dalı sil' });
+
+  // Aynı anahtar iki kez: ilki şimdiki adımdır; ikincisi yalnızca anahtarsa atılır, alanları varsa yeni adım olur
+  const [twice] = revize({ steps: [{ key: 'kayit_ac' }, { key: 'kayit_ac' }, { key: 'ozet', name: 'İkinci özet', prompt: 'Bir daha özetle.' }, { key: 'ozet', name: 'Üçüncü', prompt: 'Yine.' }, { key: 'yok' }] }, base);
+  assert.deepEqual(twice.steps.map((s) => [s.key, s.name]), [['kayit_ac', 'Kayıt aç'], ['ozet', 'İkinci özet'], ['ozet_2', 'Üçüncü']]);
+
+  // Boş akış (formda henüz adım yok): yazılan adımlar yeni adımdır
+  const [fresh] = revize({ steps: [{ key: 'a', name: 'A', prompt: 'a işini yap' }] }, { name: '', inputs: [], steps: [] });
+  assert.deepEqual(fresh.steps.map((s) => s.key), ['a']);
+});
+
+test('düzenleme: dallar korunur; kurallardan geçmeyen ya da yarıda kesilen yanıt kullanılmaz', () => {
+  const base = {
+    name: 'Kayıt çöz', inputs: [],
+    steps: [
+      { key: 'incele', name: 'İncele', prompt: 'Kaydı incele.', work: 'ask', links: [], gate: 'auto', next: '#bitir', routes: [{ when: 'analist gerekli', to: 'devret' }] },
+      { key: 'devret', name: 'Devret', prompt: 'Analiste yaz.', work: 'ask', links: [], gate: 'auto' },
+    ],
+  };
+  const [same] = revize({ steps: [{ key: 'incele' }, { key: 'devret', gate: 'approve' }] }, base);
+  assert.deepEqual(same.steps[0], base.steps[0]);
+  assert.equal(same.unbranched, undefined);
+  // Dalı ve "sonra"yı kaldırma: boş değer yazılır
+  const [flat] = revize({ steps: [{ key: 'incele', next: '', routes: [] }, { key: 'devret' }] }, base);
+  assert.deepEqual([flat.steps[0].next, flat.steps[0].routes], [undefined, undefined]);
+  // Araya giren adıma hiçbir yoldan gelinmiyor: taslakta dallar atılırdı; burada tanım kullanılmaz (dallar sessizce silinmesin)
+  const [bad, why] = revize({ steps: [{ key: 'incele' }, { key: 'ara', name: 'Ara', prompt: 'ara işi' }, { key: 'devret' }] }, { ...base, steps: [{ ...base.steps[0], routes: [{ when: 'analist gerekli', to: 'devret' }, { when: 'başka', to: '#bitir' }] }, base.steps[1]] });
+  assert.equal(bad, null);
+  assert.deepEqual(why, { reason: 'invalid', code: 'step-unreachable' });
+  // Yarıda kesilen yanıt: okunamayan adımlar akıştan çıkmış olurdu
+  const full = JSON.stringify({ steps: [{ key: 'incele', prompt: 'Kaydı dikkatle incele.' }, { key: 'devret' }] });
+  assert.deepEqual(revize(full.slice(0, full.indexOf('"devret"') - 8), base), [null, { reason: 'cut' }]);
+  assert.deepEqual(revize('anlamadım', base), [null, { reason: 'no-json' }]);
+  assert.deepEqual(revize({ steps: [] }, base), [null, { reason: 'no-steps' }]);
+  assert.deepEqual(revize({ steps: [{ key: 'incele', wait: 60 }] }, base), [null, { reason: 'no-steps' }], 'yapay zekâ adımı kalmadı');
+});
+
+test('düzenleme: istek seçilen yapay zekâya gider; kullanılamayan yanıt bir kez daha istenir, olmazsa akış değişmez', async () => {
+  const good = JSON.stringify({ note: 'Bekleme 5 dakika oldu.', steps: [{ key: 'kayit_ac' }, { key: 'bekle', wait: 300, name: '5 dk bekle' }, { key: 'dal_sil' }, { key: 'ozet' }] });
+  const asked = [];
+  const ok = await flowRevise({ flow: kurulu(), instruction: '  beklemeyi 5 dakika yap  ', linkIds: ['jira', 'Geçersiz!'], ask: async (o) => { asked.push(o); return good; }, target: { engine: 'copilot', cwd: 'C:/p' } });
+  assert.deepEqual([ok.flow.steps[1].wait, ok.flow.note, ok.retried, ok.reason], [300, 'Bekleme 5 dakika oldu.', undefined, undefined]);
+  assert.deepEqual([asked.length, asked[0].engine, asked[0].cwd, asked[0].timeoutMs], [1, 'copilot', 'C:/p', 300_000]);
+  assert.match(asked[0].text, /<request>\nbeklemeyi 5 dakika yap\n<\/request>/);
+  assert.match(asked[0].text, /Kullanılabilir bağlantılar: jira\./, 'yalnızca sunulan bağlantılar söylenir');
+  assert.deepEqual(ok.flow.steps[2].links, ['bitbucket'], 'adımda seçili bağlantı şu an sunulmasa da kalır');
+
+  // İlk yanıt akış kurallarından geçmedi: sorun söylenerek bir kez daha istenir
+  const again = [];
+  const second = await flowRevise({ flow: kurulu(), instruction: 'x', ask: async (o) => { again.push(o); return again.length === 1 ? '{"steps": [{"key": "bekle"}]}' : good; } });
+  assert.deepEqual([second.flow.steps.length, second.retried, again.length, again[1].timeoutMs], [4, true, 2, 180_000]);
+  assert.match(again[1].text, /\(sorun: akışta yapay zekâ adımı kalmadı\)[^\n]*\n<previous_reply>\n\{"steps": \[\{"key": "bekle"\}\]\}\n<\/previous_reply>/);
+
+  // Olmadı: yedek yol yok, neden bildirilir
+  const lost = await flowRevise({ flow: kurulu(), instruction: 'x', ask: async () => 'bunu yapamam' });
+  assert.deepEqual(lost, { flow: null, retried: true, reason: 'no-json' });
+  let calls = 0;
+  const late = await flowRevise({ flow: kurulu(), instruction: 'x', ask: async (o) => { calls++; o.info.reason = 'timeout'; return ''; } });
+  assert.deepEqual([late, calls], [{ flow: null, reason: 'timeout' }, 1], 'yanıt gelmediyse yeniden istenmez');
+  const down = await flowRevise({ flow: kurulu(), instruction: 'x', ask: async () => { throw new Error('model yok'); } });
+  assert.deepEqual(down, { flow: null, reason: 'error', detail: 'model yok' });
+
+  await assert.rejects(flowRevise({ flow: kurulu(), instruction: '  ', ask: async () => good }), { code: 'no-instruction' });
+  // Yanıttaki adımlar anahtarla eşleştirilir: anahtarsız ya da aynı anahtarlı adım taşıyan akış güncellenemez
+  await assert.rejects(flowRevise({ flow: { steps: [{ name: 'A', prompt: 'a' }] }, instruction: 'x', ask: async () => good }), { code: 'bad-flow' });
+  await assert.rejects(flowRevise({ flow: { inputs: [{ key: 'a', label: 'A' }], steps: [{ key: 'a', name: 'A', prompt: 'a' }] }, instruction: 'x', ask: async () => good }), { code: 'bad-flow' });
 });

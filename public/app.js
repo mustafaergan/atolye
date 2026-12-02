@@ -5261,7 +5261,7 @@ state.flowRuns = [];
 const flowsDlg = $('#flowsDialog');
 // follow: bakılan adım bitince sıradaki adımın oturumuna geçmek için beklenen { runId, index }
 // design: "akışlara ekle" ile açılan tarif ekranı (bkz. flowFromSession); note: taslaktan açılan formun üstündeki açıklama
-const flowsUi = { view: 'list', form: null, open: -1, error: '', start: null, out: null, follow: null, addInput: '', design: null, note: '' };
+const flowsUi = { view: 'list', form: null, open: -1, error: '', start: null, out: null, follow: null, addInput: '', design: null, note: '', ai: null };
 
 const flowEngineOptions = () => engineOptions().filter((o) => o.engine === 'copilot' || o.engine === 'yerel');
 const flowEngineKey = (s) => (s.engine === 'yerel' ? `yerel:${s.local}` : s.engine);
@@ -5883,6 +5883,7 @@ function flowDraftWhy(f) {
   if (f.reason === 'timeout') return T('Yanıt süresi doldu: model çok yavaş yanıt verdi ya da konuşma çok uzun.');
   if (f.reason === 'error') return f.detail ? T('Model hata verdi: {detail}.', { detail: f.detail.replace(/[\s.]+$/, '') }) : T('Modele ulaşılamadı.');
   if (f.reason === 'empty') return T('Model boş yanıt verdi.');
+  if (f.reason === 'cut') return T('Modelin yanıtı yarıda kesildi.');
   if (f.reason === 'no-steps' || f.reason === 'invalid') return T('Modelin yazdığı adımlar kullanılamadı.');
   return T('Modelin yanıtı akış tanımı olarak okunamadı.');
 }
@@ -5986,6 +5987,159 @@ function flowReach(steps) {
   return seen;
 }
 
+// ----- Yapay zekâyla düzenleme -----
+// Akış formundaki kutu: kullanıcı değişikliği kendi sözleriyle yazar ("Jira adımından sonra 5 dk bekle", "son adım
+// onayımı beklesin"); formdaki akış ve istek yapay zekâya gider (bkz. src/akis-taslak.js flowRevise), dönen tanım forma
+// işlenir. Hiçbir şey kaydedilmez: kullanıcı neyin değiştiğini görür, isterse geri alır, sonra kendisi kaydeder.
+// Yapay zekânın yönetmedikleri (adımın yapay zekâsı, oturum seçimi, klasör, sonuç oturumu) formdaki hâliyle kalır.
+/** text: yazılan istek; ekey: isteği işleyecek yapay zekâ (boşsa akışınki); result: son değişikliğin özeti; undos: geri alınabilecek form hâlleri; marks: adım -> 'new' | 'changed' */
+const newFlowAi = () => ({ text: '', busy: false, error: '', ekey: '', result: null, undos: [], marks: new Map() });
+
+/** İsteği işleyecek yapay zekâ: kullanıcının seçtiği; seçmediyse akışın ilk yapay zekâ adımınınki (akışın istemleri zaten ona gidiyor) */
+function flowReviseEngine(f) {
+  const opts = flowEngineOptions();
+  const first = f.steps.find((s) => !flowIsWait(s));
+  return opts.find((o) => o.key === flowsUi.ai.ekey) || opts.find((o) => o.key === first?.ekey) || flowDraftEngine();
+}
+
+/** Formdaki akış, yapay zekâya gidecek biçimde: her adımın kısa adı olur; istemi yazılmamış boş adımlar gitmez */
+function flowReviseBody(f) {
+  ensureFlowKeys(f);
+  const taken = new Set([...f.inputs.map((x) => x.key), ...f.steps.map((s) => s.key)].filter(Boolean));
+  const live = f.steps.filter((s) => flowIsWait(s) || s.prompt.trim());
+  for (const s of live) if (!s.key) { s.key = flowKey(s.name || s.prompt.trim().split(/\r?\n/)[0], taken); taken.add(s.key); }
+  return {
+    name: f.name, inputs: f.inputs.map((x) => ({ key: x.key, label: x.label })),
+    steps: live.map((s) => (flowIsWait(s)
+      ? { key: s.key, wait: s.wait, name: s.name, next: s.next || undefined }
+      : { key: s.key, name: s.name, prompt: s.prompt, work: s.work, links: s.links, gate: s.gate, next: s.next || undefined, routes: s.routes.filter((r) => r.when.trim()).map((r) => ({ when: r.when, to: r.to })) })),
+  };
+}
+
+async function reviseFlow() {
+  const f = flowsUi.form;
+  const a = flowsUi.ai;
+  if (a.busy) return;
+  const text = a.text.trim();
+  if (!text) { a.error = T('Neyin değişmesini istediğinizi yazın.'); return renderFlowForm(); }
+  const own = flowReviseEngine(f);
+  if (!own) return;
+  const run = ++fromSessionRun;
+  a.busy = true;
+  a.error = '';
+  a.result = null; // önceki değişikliğin özeti yeni isteğin sonucuyla karışmasın
+  renderFlowForm();
+  if (!links.status) await loadLinks();
+  // Bağlantılar: isteği işleyen ve adımları yürüten yapay zekâlarda kullanılabilenler (adımlara aşağıda ayrıca süzülür)
+  const opts = flowEngineOptions();
+  const engines = new Set([own.engine, ...f.steps.filter((s) => !flowIsWait(s)).map((s) => opts.find((o) => o.key === s.ekey)?.engine).filter(Boolean)]);
+  const r = await sCall('/api/flows/revise', {
+    engine: own.engine, local: own.local || null, cwd: f.cwd, model: own.key === activeEngineKey() ? state.model || '' : '',
+    flow: flowReviseBody(f), instruction: text, links: [...new Set([...engines].flatMap((e) => jobLinkChoices(e)))],
+  });
+  if (run !== fromSessionRun || !flowsDlg.open || flowsUi.view !== 'form' || flowsUi.form !== f) return; // kullanıcı beklemedi
+  a.busy = false;
+  if (!r.ok) {
+    a.error = r.error || T('{model} akışı güncelleyemedi. {why} Akış değişmedi.', { model: own.name, why: flowDraftWhy(r) });
+    return renderFlowForm();
+  }
+  applyFlowRevision(f, r.flow, own);
+}
+
+/**
+ * Yapay zekânın döndürdüğü tanımı forma işler. Adımlar kısa adlarıyla eşleştirilir: kalan adım yapay zekâsını ve oturum
+ * seçimini korur; yeni adım kendinden önceki yapay zekâ adımının yapay zekâsıyla başlar. Bağlantılar adımın yapay
+ * zekâsında kullanılabilenlerle sınırlıdır. Formun önceki hâli geri alınabilsin diye saklanır.
+ */
+function applyFlowRevision(f, next, own) {
+  const a = flowsUi.ai;
+  const opts = flowEngineOptions();
+  const engineOf = (ekey) => opts.find((o) => o.key === ekey)?.engine || 'copilot';
+  const live = { name: f.name, inputs: f.inputs, steps: f.steps };
+  const before = { name: f.name, inputs: f.inputs.map((x) => ({ ...x })), steps: f.steps.map((s) => ({ ...s, links: [...s.links], routes: s.routes.map((r) => ({ ...r })) })) };
+  const old = new Map(f.steps.filter((s) => s.key).map((s) => [s.key, s]));
+  let ekey = f.steps.find((s) => !flowIsWait(s))?.ekey || f.blank().ekey;
+  const steps = (next.steps || []).map((s) => {
+    const was = (s.key && old.get(s.key)) || null;
+    if (flowIsWait(s)) return { ...f.blank(), ekey, key: s.key || '', name: s.name || flowWaitName(s.wait), wait: s.wait, next: s.next || '' };
+    const kept = was && !flowIsWait(was) ? was : null;
+    ekey = kept?.ekey || ekey;
+    const choices = jobLinkChoices(engineOf(ekey));
+    return {
+      ...f.blank(), key: s.key || '', name: s.name || '', ekey, work: s.work === 'agent' ? 'agent' : 'ask', session: kept?.session || 'new',
+      gate: s.gate === 'approve' ? 'approve' : 'auto', links: (s.links || []).filter((id) => choices.includes(id) || kept?.links.includes(id)), prompt: s.prompt || '',
+      next: s.next || '', routes: (s.routes || []).map((r) => ({ when: r.when || '', to: r.to || '' })),
+    };
+  });
+  if (!steps.length) return renderFlowForm();
+  const renamed = Boolean(next.name) && next.name !== f.name;
+  if (next.name) f.name = next.name;
+  f.inputs = (next.inputs || []).map((x) => ({ key: x.key, label: x.label }));
+  f.steps = steps;
+  ensureFlowKeys(f);
+  fixFlowSteps(f);
+
+  // Ne değişti: eklenen, değişen (hangi alanları), kaldırılan adımlar; sıra, ad ve girdiler
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const routesOf = (s) => s.routes.filter((r) => r.when.trim()).map((r) => [r.when.trim(), r.to || '']);
+  const fields = (was, now) => {
+    if (flowIsWait(was) !== flowIsWait(now)) return [T('tür')];
+    if (flowIsWait(now)) return [was.name.trim() !== now.name && T('ad'), was.wait !== now.wait && T('süre'), (was.next || '') !== now.next && T('dallar')].filter(Boolean);
+    return [
+      was.name.trim() !== now.name && T('ad'), was.prompt.trim() !== now.prompt && T('istem'), was.work !== now.work && T('çalışma kipi'), was.gate !== now.gate && T('onay ayarı'),
+      !same([...was.links].sort(), [...now.links].sort()) && T('bağlantılar'), ((was.next || '') !== now.next || !same(routesOf(was), routesOf(now))) && T('dallar'),
+    ].filter(Boolean);
+  };
+  const marks = new Map();
+  const added = [];
+  const changed = [];
+  steps.forEach((s, i) => {
+    const was = old.get(s.key);
+    const label = `${i + 1}. ${s.name || T('Adsız adım')}`;
+    if (!was) { marks.set(s, 'new'); added.push(label); return; }
+    const what = fields(was, s);
+    if (what.length) { marks.set(s, 'changed'); changed.push(`${label} (${what.join(', ')})`); }
+  });
+  const now = new Set(steps.map((s) => s.key));
+  const removed = before.steps.filter((s) => (flowIsWait(s) || s.prompt.trim()) && !now.has(s.key)).map((s) => s.name || T('Adsız adım'));
+  const order = (list) => list.map((s) => s.key).filter((k) => old.has(k) && now.has(k)).join(' ');
+  const labels = (list, other) => list.filter((x) => !other.some((y) => y.key === x.key)).map((x) => x.label);
+  const lines = [
+    renamed ? T('Akışın adı: {name}', { name: f.name }) : '',
+    added.length ? T('Eklenen: {list}', { list: added.join('; ') }) : '',
+    changed.length ? T('Değişen: {list}', { list: changed.join('; ') }) : '',
+    removed.length ? T('Kaldırılan: {list}', { list: removed.join('; ') }) : '',
+    order(before.steps) !== order(steps) ? T('Adımların sırası değişti.') : '',
+    labels(f.inputs, before.inputs).length ? T('Eklenen girdi: {list}', { list: labels(f.inputs, before.inputs).join(', ') }) : '',
+    labels(before.inputs, f.inputs).length ? T('Kaldırılan girdi: {list}', { list: labels(before.inputs, f.inputs).join(', ') }) : '',
+  ].filter(Boolean);
+  if (lines.length) {
+    a.undos.push(before);
+    a.text = '';
+    a.marks = marks;
+    // Tek adım değiştiyse açılır: kullanıcı ne yazıldığını hemen görür
+    flowsUi.open = marks.size === 1 ? steps.indexOf([...marks.keys()][0]) : -1;
+  } else {
+    // Yapay zekâ bir şey değiştirmedi (isteği yapamadı ya da anlamadı): form olduğu gibi kalır, istek kutuda durur
+    Object.assign(f, live);
+  }
+  a.result = { by: own.name, note: next.note || '', lines: lines.length ? lines : [T('Akışta bir şey değişmedi.')] };
+  renderFlowForm();
+}
+
+function undoFlowRevision() {
+  const f = flowsUi.form;
+  const a = flowsUi.ai;
+  const before = a.undos.pop();
+  if (!before) return;
+  Object.assign(f, before);
+  a.marks = new Map();
+  a.error = '';
+  a.result = { by: '', note: '', lines: [T('Son değişiklik geri alındı.')] };
+  flowsUi.open = -1;
+  renderFlowForm();
+}
+
 function editFlow(flow) {
   const opts = flowEngineOptions();
   const first = opts.find((o) => o.key === activeEngineKey()) || opts[0];
@@ -6004,6 +6158,8 @@ function editFlow(flow) {
     }
     : { id: null, name: '', cwd: state.selectedProject || state.cwd || state.config.generalDir, inputs: [], summary: true, steps: [blank()] };
   flowsUi.form.blank = blank;
+  fromSessionRun++; // önceki formdan bekleyen düzenleme isteği artık uygulanmaz
+  flowsUi.ai = newFlowAi();
   flowsUi.open = flow ? -1 : 0;
   flowsUi.error = '';
   flowsUi.note = ''; // tariften çıkarılan taslağın açıklaması (bkz. openFlowDraft)
@@ -6074,11 +6230,14 @@ function renderFlowForm() {
     ].filter(Boolean).join(' · ');
     const move = (to) => { f.steps.splice(to, 0, f.steps.splice(i, 1)[0]); fixFlowSteps(f); flowsUi.open = open ? to : -1; renderFlowForm(); };
     const title = el('b', { class: 'flow-ed-name', text: s.name || T('Adsız adım') });
+    // Yapay zekâyla düzenlemenin son değişikliğinde eklenen ya da değişen adım (bkz. applyFlowRevision)
+    const mark = flowsUi.ai.marks.get(s);
     const head = el('div', { class: 'flow-ed-head', role: 'button', tabindex: '0', 'aria-expanded': String(open), 'aria-label': `${i + 1}. ${s.name || T('Adsız adım')}`,
       onclick: () => { flowsUi.open = open ? -1 : i; renderFlowForm(); },
       onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flowsUi.open = open ? -1 : i; renderFlowForm(); } } },
       el('span', { class: 'job-step-n', text: String(i + 1) }),
       title,
+      mark && el('span', { class: 'flow-chip mark', text: mark === 'new' ? T('yeni') : T('değişti') }),
       !open && el('span', { class: 'flow-ed-chips' }, ...(flowIsWait(s)
         ? [chip(T('bekleme adımı'), 'wait')]
         : [chip(engineOf(s).name || ''), chip(s.work === 'agent' ? 'Agent' : 'Ask', s.work), routeCount ? chip(T('{n} dal', { n: routeCount }), 'route') : null, ...s.links.map((id) => chip(LINKS[id]?.name || id))])),
@@ -6203,8 +6362,38 @@ function renderFlowForm() {
   sumBox.checked = f.summary !== false;
   sumBox.onchange = () => { f.summary = sumBox.checked; };
 
-  $('#flowsBody').replaceChildren(...[
+  // Yapay zekâyla düzenleme: değişiklik kendi sözlerinizle yazılır, sonuç bu forma işlenir (bkz. reviseFlow)
+  const a = flowsUi.ai;
+  const aiOwn = flowReviseEngine(f);
+  const aiText = el('textarea', { rows: '2', disabled: a.busy, 'aria-label': T('Yapay zekâyla düzenle'), placeholder: T('Neyi değiştirelim? ör. "Jira adımından sonra 5 dk bekle", "son adım onayımı beklesin", "özet adımını kaldır"') });
+  aiText.value = a.text;
+  aiText.oninput = () => { a.text = aiText.value; };
+  aiText.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); reviseFlow(); } };
+  const aiSel = select(aiOwn?.key || '', opts.map((o) => [o.key, o.label || o.name]), (v) => { a.ekey = v; renderFlowForm(); });
+  aiSel.title = T('İsteği işleyecek yapay zekâ');
+  aiSel.setAttribute('aria-label', T('İsteği işleyecek yapay zekâ'));
+  const aiBox = el('div', { class: 'flow-ai' },
+    el('div', { class: 'flow-ai-head' },
+      el('b', { text: T('Yapay zekâyla düzenle') }),
+      el('small', { class: 'job-hint', text: T('Değişikliği kendi sözlerinizle yazın; {model} adımları, istemleri, beklemeleri ve dalları buna göre günceller.', { model: aiOwn?.name || T('Yapay zekâ') }) })),
+    aiText,
+    a.busy ? handoffWaitLine(T('{model} akışı güncelliyor; birkaç dakika sürebilir.', { model: aiOwn?.name || T('Yapay zekâ') })) : null,
+    a.error ? sNote(a.error, 'err') : null,
+    a.result ? el('div', { class: 'links-result flow-ai-result' },
+      a.result.note ? el('div', { class: 'flow-ai-note', text: a.result.by ? `${a.result.by}: ${a.result.note}` : a.result.note }) : null,
+      ...a.result.lines.map((line) => el('div', { text: line }))) : null,
+    el('div', { class: 'links-actions' },
+      a.busy
+        // İstek sunucuda sürer ama yanıtı kullanılmaz; form olduğu gibi kalır
+        ? el('button', { class: 'btn small', type: 'button', text: T('Vazgeç'), onclick: () => { fromSessionRun++; a.busy = false; renderFlowForm(); } })
+        : el('button', { class: 'btn small primary', type: 'button', text: T('Uygula'), title: 'Ctrl+Enter', onclick: () => reviseFlow() }),
+      !a.busy && opts.length > 1 ? aiSel : null,
+      !a.busy && a.undos.length ? el('button', { class: 'btn small', type: 'button', text: T('Geri al'), title: T('Formu bu değişiklikten önceki hâline döndürür; sonradan elle yaptığınız değişiklikler de geri alınır.'), onclick: () => undoFlowRevision() }) : null),
+    el('small', { class: 'job-hint', text: T('Değişiklik yalnızca bu forma işlenir; akış, Kaydet\'e basana kadar değişmez. Adımların yapay zekâsı, oturum seçimi ve klasör elle değiştirilir.') }));
+
+  const nodes = [
     flowsUi.note ? sNote(flowsUi.note) : null,
+    aiBox,
     sField(T('Akışın adı'), name),
     el('div', { class: 'links-field' }, el('span', { text: T('Klasör') }), folder),
     el('div', { class: 'links-field' }, el('span', { text: T('Başlatırken sorulacak girdiler') }), inputs),
@@ -6229,8 +6418,11 @@ function renderFlowForm() {
       el('button', { class: 'btn primary', type: 'button', text: T('Kaydet'), onclick: () => saveFlow(false) }),
       el('button', { class: 'btn', type: 'button', text: T('Kaydet ve çalıştır'), onclick: () => saveFlow(true) }),
       el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { flowsUi.view = 'list'; flowsUi.error = ''; renderFlows(); } })),
-  ].filter(Boolean));
-  if (!f.id && !f.name) name.focus();
+  ].filter(Boolean);
+  // Yapay zekâ çalışırken form kilitlenir: yanıt, isteğin gönderildiği hâle göre yazılır (araya giren elle değişiklik kaybolurdu)
+  if (a.busy) for (const n of nodes) if (n !== aiBox) { n.inert = true; n.classList.add('flow-busy'); }
+  $('#flowsBody').replaceChildren(...nodes);
+  if (!f.id && !f.name && !a.busy && !a.result) name.focus();
 }
 
 async function saveFlow(run) {

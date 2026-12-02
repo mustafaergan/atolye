@@ -378,6 +378,20 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .flow-route .icon-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .flow-chip.route { background: var(--accent-soft); color: var(--accent); }
 .flow-ed-gate.err { color: var(--err); }
+/* Yapay zekâyla düzenleme kutusu (akış formunun başında) */
+.flow-ai { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.flow-ai-head { display: flex; flex-direction: column; gap: 2px; }
+.flow-ai-head b { font-size: 13.5px; }
+.flow-ai textarea { font: inherit; font-size: 13.5px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); resize: vertical; }
+.flow-ai textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.flow-ai select { font: inherit; font-size: 12.5px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); min-width: 0; max-width: 100%; }
+.flow-ai .handoff-wait { margin: 0; background: var(--surface); }
+.flow-ai .links-result { background: var(--surface); }
+.flow-ai .links-result.err { background: var(--err-soft); }
+.flow-ai-result { display: flex; flex-direction: column; gap: 3px; }
+.flow-ai-note { color: var(--text); }
+.flow-chip.mark { flex: none; background: var(--accent-soft); color: var(--accent); }
+.flow-busy { opacity: .55; }
 .flow-decision { font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); min-width: 0; max-width: min(100%, 420px); }
 .flow-dot.skipped { background: transparent; border-style: dashed; color: var(--text-3); }
 .flow-step.skipped, .session-item.flow-item.skipped { opacity: .55; }

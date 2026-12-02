@@ -23,7 +23,7 @@ import { getSpend } from './spend.js';
 import { detectCopilot, startLogin, loginStatus, cancelLogin, startInstall, installStatus } from './copilot.js';
 import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js';
 import { cleanFlow, createFlowRunner, isWait, MAX_FLOWS } from './akis.js';
-import { flowDraft } from './akis-taslak.js';
+import { flowDraft, flowRevise } from './akis-taslak.js';
 import { LOCAL_ONLY_SERVICES } from './atlassian.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
@@ -971,6 +971,22 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       res.json({ ok: true, flow: draft });
     } catch (err) {
       res.json({ ok: false, error: err.code === 'no-design' ? msg(lang, 'Akışın adımlarını yazın.') : String(err?.message || err) });
+    }
+  }));
+  // Akışı tarifle güncelleme (akış formundaki "Yapay zekâyla düzenle"): formdaki akış (flow) ve kullanıcının isteği
+  // (instruction) seçilen yapay zekâya gider; dönen tanım forma işlenir. Hiçbir şey kaydedilmez. Yapay zekâ
+  // yazamadıysa form değişmez: neden (reason) arayüze bildirilir.
+  app.post('/api/flows/revise', wrap(async (req, res) => {
+    const lang = req.query.lang;
+    const { flow, instruction, links } = req.body || {};
+    try {
+      const r = await flowRevise({ flow, instruction: typeof instruction === 'string' ? instruction : '', lang, linkIds: links, ask: oneShot, target: askTarget(req.body) });
+      console.log(r.flow
+        ? `[akış] yapay zekâyla düzenlendi${r.retried ? ' (ikinci istekte)' : ''}: "${r.flow.name}" (${r.flow.steps.length} adım, ${r.flow.steps.filter(isWait).length} bekleme, ${r.flow.steps.reduce((n, s) => n + (s.routes?.length || 0), 0)} dal)`
+        : `[akış] yapay zekâyla düzenlenemedi; neden: ${r.reason || 'bilinmiyor'}${r.detail ? ` (${r.detail})` : ''}${r.retried ? ', iki kez denendi' : ''}`);
+      res.json({ ok: Boolean(r.flow), ...r });
+    } catch (err) {
+      res.json({ ok: false, error: err.code === 'no-instruction' ? msg(lang, 'Neyin değişmesini istediğinizi yazın.') : err.code === 'bad-flow' ? msg(lang, 'Akışın şimdiki hâli okunamadı.') : String(err?.message || err) });
     }
   }));
   app.delete('/api/flows/:id', wrap(async (req, res) => { store.deleteFlow(req.params.id); res.json({ ok: true }); }));
