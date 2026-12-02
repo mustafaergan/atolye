@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { compareVersions } from './update.js';
 
 export const MAX_DENEME = 3;
 export const BEKLEME_MS = [30 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000]; // 1., 2., 3. denemeden sonra
@@ -72,13 +73,18 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
 
   // Açılış: önceki açılıştan bu yana ne oldu?
   const prev = typeof s.sonSurum === 'string' ? s.sonSurum : null;
-  const b = s.bekleyen;
   if (prev && prev !== current) {
     // Sürüm değişti: güncelleme (ya da geri dönüş) tamamlandı
     s.sonBasari = { from: prev, to: current, at: new Date(now()).toISOString(), kapatildi: false };
-    if (b && b.hedef === current) s.bekleyen = null;
     console.log(`[güncelleme] ${prev} → ${current} tamamlandı`);
   }
+  // Bekleyen kayıt bitmiş mi? Güncelleyici her zaman daldaki SON sürümü kurar; kayıttaki hedef ise daha önce yapılmış
+  // bir denetimden gelir. Arada yeni sürüm yayınlandıysa Atölye hedefi atlayıp daha yenisiyle açılır (hedef 1.0.7,
+  // kurulan 1.0.8): bu başarısız bir deneme değildir, kayıt silinmezse şeritte "1.0.7 sürümüne geçmeye hazır" asılı kalır.
+  // Önceki sürüme dönüşte (hedef, başlanan sürümden eski) yalnızca tam o sürüm açıldıysa bitmiştir.
+  const reached = (x) => x.hedef === current
+    || (compareVersions(current, x.hedef) > 0 && !(x.kaynak && compareVersions(x.hedef, x.kaynak) < 0));
+  if (s.bekleyen && reached(s.bekleyen)) s.bekleyen = null;
   if (s.bekleyen && s.bekleyen.durum === 'suruyor' && s.bekleyen.hedef !== current) {
     // Güncelleyici çalıştı ama Atölye hâlâ eski sürümde açıldı: deneme başarısız (güncelleyici geri döndü ya da yarıda kaldı)
     s.bekleyen = { ...s.bekleyen, durum: 'basarisiz', sonHata: failureReason() || s.bekleyen.sonHata || '', bitis: now() };
@@ -95,10 +101,10 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
       s.bekleyen = { hedef, durum: 'bosta-bekliyor', deneme: s.bekleyen?.hedef === hedef ? s.bekleyen.deneme || 0 : 0, sonHata: s.bekleyen?.hedef === hedef ? s.bekleyen.sonHata || '' : '' };
       save();
     },
-    /** Güncelleyici başlatıldı */
+    /** Güncelleyici başlatıldı. kaynak: başlanan sürüm (hedef ondan eskiyse bu bir önceki sürüme dönüştür) */
     started(hedef, { elle = false } = {}) {
       const deneme = (s.bekleyen?.hedef === hedef ? s.bekleyen.deneme || 0 : 0) + 1;
-      s.bekleyen = { hedef, durum: 'suruyor', deneme, baslangic: now(), sonHata: s.bekleyen?.sonHata || '', elle };
+      s.bekleyen = { hedef, kaynak: current, durum: 'suruyor', deneme, baslangic: now(), sonHata: s.bekleyen?.sonHata || '', elle };
       live = { adim: '', since: 0, warned: 0 };
       save();
     },
@@ -152,6 +158,14 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
       if (s.sonBasari) { s.sonBasari.kapatildi = true; save(); }
     },
     clear() { s.bekleyen = null; save(); },
+    /**
+     * Depoda kurulu sürümden yenisi kalmadı (ör. yayınlanan sürüm geri çekildi): beklenecek ya da yeniden denenecek bir
+     * şey yoktur, ileri doğru bekleyen kayıt silinir. Süren güncellemeye ve önceki sürüme dönüş kaydına dokunulmaz.
+     */
+    settle() {
+      const x = s.bekleyen;
+      if (x && x.durum !== 'suruyor' && compareVersions(x.hedef, current) > 0) { s.bekleyen = null; save(); }
+    },
     /** Arayüze giden özet: şeritte ne gösterileceği */
     view() {
       // Güncelleyici eski sürümü başlattıktan SONRA asıl nedeni kayda yazar: deneme yeni bittiyse neden yeniden okunur
@@ -191,6 +205,8 @@ export function createAutoUpdater({ journey, check, apply, isIdle, tickMs = 60_0
       journey.poll?.();
       journey.expireStale();
       const u = await check();
+      // Denetim okundu ve daha yeni sürüm yok: eskiden kalmış "bekliyor / yeniden denenecek" kaydı şeritte durmasın
+      if (u?.latest && !u.available) journey.settle?.();
       if (!u?.available || !u.auto || !u.canApply || u.skipped || !u.latest) return;
       if (journey.state.bekleyen?.durum === 'suruyor') return;
       if (!journey.canRetry(u.latest)) return;

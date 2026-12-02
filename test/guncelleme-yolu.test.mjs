@@ -134,6 +134,77 @@ test('yolculuk: süresi aşılmış "sürüyor" kaydı yarıda kalmış sayılı
   assert.match(j.view().bekleyen.sonHata, /yarıda/);
 });
 
+test('yolculuk: hedef kaydedildikten sonra daha yeni sürüm yayınlandıysa (hedef 1.0.7, kurulan 1.0.8) güncelleme tamamlanmıştır', () => {
+  // Güncelleyici her zaman daldaki SON sürümü kurar; hedef ise daha önce yapılmış denetimden gelir. Arada yeni sürüm
+  // yayınlanırsa Atölye hedefi atlayıp onunla açılır: bu başarısız bir deneme değildir, şeritte eski hedef kalmamalı.
+  const t = { now: Date.parse('2026-12-02T08:00:00Z') };
+  let j = journeyAt('y6.json', '1.0.3', t);
+  j.started('1.0.7');
+  t.now += 60_000;
+  j = journeyAt('y6.json', '1.0.8', t);
+  assert.equal(j.view().bekleyen, null, '"1.0.7 denemesi olmadı" / "1.0.7 sürümüne geçmeye hazır" kalmaz');
+  assert.deepEqual(j.view().sonBasari, { from: '1.0.3', to: '1.0.8' });
+  assert.equal(j.canRetry('1.0.9'), true);
+
+  // Meşgulken "boşta bekliyor" yazılmış, sonra elle (ya da başka yoldan) daha yeni sürüme geçilmiş
+  j = journeyAt('y7.json', '1.0.3', t);
+  j.waiting('1.0.7');
+  j = journeyAt('y7.json', '1.0.8', t);
+  assert.equal(j.view().bekleyen, null);
+});
+
+test('yolculuk: önceki sürümün bıraktığı asılı kayıt (hedef kurulu sürümden eski) açılışta temizlenir', () => {
+  const t = { now: Date.parse('2026-12-02T10:00:00Z') };
+  const stuck = [
+    { hedef: '1.0.7', durum: 'bosta-bekliyor', deneme: 0, sonHata: '' }, // kullanıcı "Şimdi yeniden dene"ye bastıktan sonra
+    { hedef: '1.0.7', durum: 'basarisiz', deneme: 1, sonHata: '', bitis: t.now - 60_000, baslangic: t.now - 120_000, elle: false },
+    { hedef: '1.0.8', durum: 'basarisiz', deneme: 3, sonHata: 'x', bitis: t.now }, // hedefin kendisi kuruluyken
+  ];
+  for (const [i, bekleyen] of stuck.entries()) {
+    for (const current of ['1.0.8', '1.0.9']) { // aynı sürümle yeniden açılış ve bir sonraki sürüme güncelleme
+      const file = path.join(DIR, `y8-${i}-${current}.json`);
+      fs.writeFileSync(file, JSON.stringify({ sonSurum: '1.0.8', bekleyen }));
+      const j = createJourney({ file, current, now: () => t.now });
+      assert.equal(j.view().bekleyen, null, `${JSON.stringify(bekleyen)} → ${current}`);
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).bekleyen, null, 'dosyaya da yazılır');
+    }
+  }
+});
+
+test('yolculuk: önceki sürüme dönüş ileri güncellemeyle karıştırılmaz (dönüş olmadıysa kayıt silinmez)', () => {
+  const t = { now: Date.parse('2026-12-02T10:00:00Z') };
+  let j = journeyAt('y9.json', '1.0.8', t);
+  j.started('1.0.7', { elle: true }); // kullanıcı "önceki sürüme dön" dedi
+  t.now += 60_000;
+  j = journeyAt('y9.json', '1.0.7', t); // dönüldü
+  assert.equal(j.view().bekleyen, null);
+  assert.deepEqual(j.view().sonBasari, { from: '1.0.8', to: '1.0.7' });
+
+  j = journeyAt('y10.json', '1.0.8', t);
+  j.started('1.0.7', { elle: true });
+  t.now += 60_000;
+  j = journeyAt('y10.json', '1.0.8', t); // dönülemedi: hâlâ 1.0.8
+  assert.equal(j.view().bekleyen.durum, 'basarisiz');
+  assert.equal(j.view().bekleyen.hedef, '1.0.7');
+});
+
+test('otomatik güncelleme: depoda daha yeni sürüm kalmadıysa bekleyen kayıt silinir; denetim okunamadıysa dokunulmaz', async () => {
+  const t = { now: Date.parse('2026-12-02T10:00:00Z') };
+  const j = journeyAt('y11.json', '1.0.8', t);
+  let u = { current: '1.0.8', latest: '1.0.9', available: true, auto: true, canApply: true, skipped: false };
+  const au = createAutoUpdater({ journey: j, check: async () => u, apply: () => ({ started: true }), isIdle: () => false, tickMs: 3_600_000, log: { log() {}, warn() {} } });
+  try {
+    await au.tick();
+    assert.equal(j.view().bekleyen.hedef, '1.0.9');
+    u = { current: '1.0.8', latest: null, available: false, canApply: true, reason: 'ağ yok' }; // denetim okunamadı
+    await au.tick();
+    assert.equal(j.view().bekleyen.hedef, '1.0.9', 'ağ kesintisinde bekleyen güncelleme unutulmaz');
+    u = { current: '1.0.8', latest: '1.0.8', available: false, auto: true, canApply: true, skipped: false }; // sürüm geri çekildi
+    await au.tick();
+    assert.equal(j.view().bekleyen, null);
+  } finally { au.stop(); }
+});
+
 test('otomatik güncelleme: yalnızca "otomatik" sürüm, boştayken; meşgulken bekler, geri dönülmüş sürümü kurmaz', async () => {
   const t = { now: Date.parse('2026-11-29T10:00:00Z') };
   const j = journeyAt('y4.json', '0.52.0', t);
