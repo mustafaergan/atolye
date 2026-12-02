@@ -18,6 +18,7 @@ const { errorSummary, htmlToText } = await import('../src/atlassian.js');
 
 // Sahte şirket içi (Data Center) sunucu: Bearer anahtarını denetler
 const seen = [];
+const posted = []; // Jira'ya açılması istenen kayıtların gövdeleri
 let whoamiName = 'deneme';
 let reposVisible = true;
 const server = http.createServer((req, res) => {
@@ -40,6 +41,20 @@ ikinci satır`]],
   if (u.pathname === '/rest/api/2/myself') return json({ displayName: 'Deneme Kullanıcı' });
   if (u.pathname === '/rest/api/2/search') return json({ issues: [{ key: 'ABC-1', fields: { summary: `jql=${u.searchParams.get('jql')}`, status: { name: 'Açık' }, issuetype: { name: 'Hata' } } }] });
   if (u.pathname === '/rest/api/2/issue/ABC-1') return json({ key: 'ABC-1', fields: { summary: 'Port hatası', status: { name: 'Açık' }, parent: { key: 'ABC-0', fields: { summary: 'Ana iş', status: { name: 'Sürüyor' }, issuetype: { name: 'Hikâye' } } }, subtasks: [{ key: 'ABC-2', fields: { summary: 'Test yaz', status: { name: 'Yapılacak' } } }], issuelinks: [{ type: { outward: 'engeller', inward: 'engellenir' }, outwardIssue: { key: 'XYZ-5', fields: { summary: 'Sürüm', status: { name: 'Açık' } } } }], fixVersions: [{ name: '2.5.0' }], description: 'Port dolu', comment: { comments: [{ author: { displayName: 'Ali' }, created: '2026-01-02T10:00', body: 'bakıyorum' }] } } });
+  // Jira'da kayıt açma: proje anahtarla ya da adla bulunur, türler projeden okunur
+  if (u.pathname === '/rest/api/2/project') return json([{ key: 'DP', name: 'Depo' }, { key: 'SIP', name: 'Sipariş Sistemi' }, { key: 'SIA', name: 'Sipariş Arşivi' }]);
+  if (u.pathname === '/rest/api/2/project/DP') return json({ key: 'DP', name: 'Depo', issueTypes: [{ id: '1', name: 'Bug' }, { id: '3', name: 'Task' }, { id: '5', name: 'Sub-task', subtask: true }] });
+  if (req.method === 'POST' && u.pathname === '/rest/api/2/issue') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    return req.on('end', () => {
+      const b = JSON.parse(raw);
+      posted.push(b);
+      if (b.fields.summary === 'zorunlu alan') { res.statusCode = 400; return json({ errorMessages: [], errors: { components: 'Component/s is required.' } }); }
+      res.statusCode = 201;
+      json({ id: '10', key: 'DP-7' });
+    });
+  }
   if (u.pathname === '/rest/api/content/search') return json({ results: [{ id: '42', title: 'Kurulum', space: { key: 'DOC' }, _links: { webui: '/x/42' } }] });
   if (u.pathname === '/rest/api/content/42') return json({ title: 'Kurulum', version: { number: 3 }, body: { storage: { value: '<h1>Adımlar</h1><p>Önce <b>Node</b> kurun &amp; açın</p>' } } });
   if (u.pathname === '/plugins/servlet/applinks/whoami') return res.end(whoamiName);
@@ -131,8 +146,8 @@ test('bağlantı sınama: doğru anahtarla kullanıcı adı, yanlış anahtarla 
 
 test('araçlar yalnızca bağlı servisler için sunulur ve doğru adreslere gider', async () => {
   const env = read(process.env.ATOLYE_CLAUDE_JSON).mcpServers.atolye.env;
-  assert.deepEqual(availableTools({ JIRA_URL: base, JIRA_TOKEN: 'x' }).map((t) => t.name), ['jira_search', 'jira_get_issue', 'jira_add_comment']);
-  assert.equal(availableTools(env).length, 11);
+  assert.deepEqual(availableTools({ JIRA_URL: base, JIRA_TOKEN: 'x' }).map((t) => t.name), ['jira_search', 'jira_get_issue', 'jira_add_comment', 'jira_create_issue']);
+  assert.equal(availableTools(env).length, 12);
   assert.equal(availableTools(env).find((t) => t.name === 'jira_add_comment').annotations.readOnlyHint, false);
 
   const text = async (name, args) => (await callTool(name, args, env)).content[0].text;
@@ -187,7 +202,7 @@ test('MCP sunucusu gerçek bir alt süreç olarak konuşur', async () => {
   child.stdin.end();
   assert.equal(replies[0].result.protocolVersion, '2025-06-18');
   assert.equal(replies[0].result.serverInfo.name, 'atolye');
-  assert.equal(replies[1].result.tools.length, 11);
+  assert.equal(replies[1].result.tools.length, 12);
   assert.match(replies[2].result.content[0].text, /ABC-1: Port hatası/);
   assert.deepEqual(await handleMessage({ method: 'notifications/initialized' }), null);
 });
@@ -243,5 +258,67 @@ test('veri getirme (REST): yalnızca okuma işlemleri sunulur ve Atölye tarafı
   assert.equal((await integrations.runReadTool('jira_get_issue', {})).ok, false);
   assert.equal((await integrations.runReadTool('uydurma', {})).ok, false);
   assert.deepEqual(integrations.readTools('confluence'), [], 'kurulmamış bağlantıda işlem yok');
+
+  // Copilot oturumunun istek yolu (writes): kayıt açma da sunulur ve işaretlidir; yorum ekleme yine sunulmaz
+  const withWrites = integrations.readTools('jira', { writes: true });
+  assert.deepEqual(withWrites.map((t) => [t.name, Boolean(t.write)]), [['jira_search', false], ['jira_get_issue', false], ['jira_create_issue', true]]);
+  // Kullanıcı onayı olmadan çalışmaz (sunucuya istek bile gitmez); onayla çalışır
+  const before = posted.length;
+  const args = { project: 'DP', summary: 'Deneme', type: 'Hata' };
+  assert.deepEqual(await integrations.runReadTool('jira_create_issue', args), { ok: false, text: 'Bu işlem değişiklik yapar; kullanıcı onayı olmadan çalıştırılamaz' });
+  assert.equal(posted.length, before);
+  const made = await integrations.runReadTool('jira_create_issue', args, { confirmed: true });
+  assert.equal(made.ok, true);
+  assert.match(made.text, /^Kayıt açıldı: DP-7/);
+  // Onay, istek yoluna açılmamış yazma işlemlerini çalıştırmaz
+  assert.equal((await integrations.runReadTool('jira_add_comment', { key: 'ABC-1', body: 'x' }, { confirmed: true })).ok, false);
   integrations.remove('jira');
+});
+
+test('Jira kayıt açma: proje anahtar ya da adla bulunur, tür Türkçe/İngilizce eşleşir, eksik alanlar söylenir', async () => {
+  const env = { JIRA_URL: base, JIRA_TOKEN: 'gizli-anahtar' };
+  const run = async (args) => { const r = await callTool('jira_create_issue', args, env); return { err: Boolean(r.isError), text: r.content[0].text }; };
+  assert.equal(availableTools(env).find((t) => t.name === 'jira_create_issue').annotations.readOnlyHint, false, 'yazan araç izinle çalışır');
+
+  // Kullanıcının dediği gibi: proje adı küçük harfle, tür Türkçe ("Hata" → projedeki "Bug")
+  posted.length = 0;
+  const ok = await run({ project: 'depo', summary: ' Deneme ', type: 'Hata', description: 'açıklama', labels: 'a, b', priority: 'High' });
+  assert.equal(ok.text, `Kayıt açıldı: DP-7 — "Deneme" (Bug, Depo projesi)\nAdres: ${base}/browse/DP-7`);
+  assert.deepEqual(posted[0].fields, { project: { key: 'DP' }, summary: 'Deneme', issuetype: { id: '1' }, description: 'açıklama', priority: { name: 'High' }, labels: ['a', 'b'] });
+
+  // Anahtar küçük harfle; alt görev üst kayıtla; ek alanlar "fields" ile (JSON metni de olur) ama temel alanları ezemez
+  posted.length = 0;
+  assert.equal((await run({ project: 'dp', summary: 'Alt iş', type: 'alt görev', parent: 'dp-1', fields: '{"components":[{"name":"Web"}],"summary":"ezilmez"}' })).err, false);
+  assert.deepEqual(posted[0].fields, { components: [{ name: 'Web' }], summary: 'Alt iş', project: { key: 'DP' }, issuetype: { id: '5' }, parent: { key: 'DP-1' } });
+
+  // Projede olmayan tür: istek atılmaz, seçenekler söylenir
+  posted.length = 0;
+  const badType = await run({ project: 'DP', summary: 'x', type: 'Hikâye' });
+  assert.equal(badType.err, true);
+  assert.match(badType.text, /"Hikâye" türü DP projesinde yok\. Kullanılabilir türler: Bug, Task, Sub-task/);
+  assert.equal(posted.length, 0);
+
+  // Bulunamayan ve birden fazla projeyle eşleşen ad
+  assert.match((await run({ project: 'Olmayan Proje', summary: 'x', type: 'Bug' })).text, /bir Jira projesi bulunamadı/);
+  assert.match((await run({ project: 'sipariş', summary: 'x', type: 'Bug' })).text, /birden fazla projeyle eşleşiyor: SIP \(Sipariş Sistemi\), SIA \(Sipariş Arşivi\)/);
+
+  // Projenin zorunlu tuttuğu alan eksikse Jira'nın söylediği alan adıyla aktarılır
+  const missing = await run({ project: 'DP', summary: 'zorunlu alan', type: 'Task' });
+  assert.equal(missing.err, true);
+  assert.match(missing.text, /eksik ya da hatalı alanlar: components \(Component\/s is required\.\)[\s\S]*"fields"/);
+  assert.match((await run({ project: 'DP', summary: 'x' })).text, /"type" gerekli/);
+});
+
+test('sunucu adı çözülemezse hata yalnızca kodu değil, ne yapılacağını da söyler', async () => {
+  // .invalid: hiçbir zaman çözülmeyen alan adı (RFC 6761)
+  const r = await callTool('confluence_get_page', { id: '42' }, { CONFLUENCE_URL: 'http://atolye-yok.invalid', CONFLUENCE_TOKEN: 'gizli-anahtar' });
+  assert.equal(r.isError, true);
+  assert.equal(r.content[0].text, 'confluence: Sunucuya ulaşılamadı (atolye-yok.invalid): ENOTFOUND — sunucu adı bu bilgisayarda çözülemedi. Bilgisayarın şirket ağına ya da VPN\'e bağlı olduğunu ve bağlantıda kayıtlı adresi kontrol edin');
+  // Başka ağ hatalarında (ör. kapalı port) ipucu eklenmez
+  const closed = http.createServer();
+  await new Promise((done) => closed.listen(0, '127.0.0.1', done));
+  const { port } = closed.address();
+  await new Promise((done) => closed.close(done));
+  const refused = await callTool('jira_search', { jql: 'x' }, { JIRA_URL: `http://127.0.0.1:${port}`, JIRA_TOKEN: 'x' });
+  assert.equal(refused.content[0].text, `jira: Sunucuya ulaşılamadı (127.0.0.1:${port}): ECONNREFUSED`);
 });

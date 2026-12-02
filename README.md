@@ -432,8 +432,10 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   mesajın parçası olarak seçili yapay zekâya gider.
 - Copilot oturumunda (her modda) bir bağlantı seçiliyken soru sorulduğunda akış şöyledir: yapay zekâ soruyu yorumlar
   ve hangi veriye ihtiyacı olduğunu yazar → Atölye isteği gösterir ve onayınızla kayıtlı bağlantı üzerinden REST ile
-  getirir → veri yapay zekâya geri gönderilir ve soru yanıtlanır. Yalnızca okuma işlemleri vardır; her istek için onay
-  sorulur (oturum boyunca izin verilebilir). Claude Code'da aynı iş MCP araçlarıyla doğrudan yapılır.
+  getirir → veri yapay zekâya geri gönderilir ve soru yanıtlanır. İşlemlerin çoğu yalnızca okur; her istek için onay
+  sorulur (okuma için oturum boyunca izin verilebilir). Değişiklik yapan tek işlem Jira'da kayıt açmadır
+  (`jira_create_issue`): aynı yoldan istenir, ama açılacak kayıt her seferinde gösterilir ve siz onaylamadan hiçbir
+  şey yapılmaz; "sormadan" seçeneği yoktur. Claude Code'da aynı iş MCP araçlarıyla doğrudan yapılır.
 - **Tarayıcı** sekmesi, yapay zekânın bir tarayıcıyı sürmesini sağlar (sayfa açma, tıklama, form doldurma, ekran
   görüntüsü). Hangi tarayıcının açılacağı seçilir: bilgisayarda kurulu Chrome ya da Edge, ya da Playwright'ın kendi
   Chromium / Firefox / WebKit tarayıcıları. Bunun için Microsoft'un Playwright MCP paketi (`@playwright/mcp`) gerekir:
@@ -522,7 +524,9 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   olarak eklenir; aynı klasörde birden fazla depo olunca o kök klasör de proje olarak eklenir (depoların tümü hakkında oradan soru sorulur).
 - Her sekmede **Yapay zekâdan yardım al** düğmesi, hazır bir soruyla klasörsüz sohbet açar; bir hata çıktığında
   **Bu hatayı yapay zekâya sor** düğmesi hatayı soruya ekler.
-- Araçlar: `jira_search`, `jira_get_issue`, `jira_add_comment`, `confluence_search`, `confluence_get_page`,
+- Araçlar: `jira_search`, `jira_get_issue`, `jira_add_comment`, `jira_create_issue` (yeni kayıt açar: proje anahtarla
+  ya da adla, tür Türkçe ya da İngilizce adıyla verilebilir; projenin zorunlu tuttuğu ek alanlar eksikse Jira'nın
+  söylediği alanlar aktarılır), `confluence_search`, `confluence_get_page`,
   `bitbucket_list_repos`, `bitbucket_my_review_prs` (reviewer olduğunuz açık PR'lar), `bitbucket_list_pull_requests`, `bitbucket_get_pull_request`, `bitbucket_pr_build_status`, `bitbucket_get_file`,
   `graylog_search`, `graylog_list_streams` (Graylog Test; erişim belirteciyle log arama), `graylog_prod_search`,
   `graylog_prod_list_streams` (Graylog Prod: canlı ortam, ayrı adres ve belirteçle; yalnızca okuma).
@@ -579,7 +583,7 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   - **WebLogic** (REST yönetim arayüzü; kullanıcı adı + parola, yalnızca okuma): `weblogic_servers`,
     `weblogic_applications`, `weblogic_deployments`, `weblogic_datasources`. Parola düz metin saklandığı için
     yönetici hesabı yerine "Monitor" rolünde bir kullanıcı kullanın.
-  Yazan tek araç `jira_add_comment`'tir ve diğer araçlar gibi önce izin sorar.
+  Atlassian araçlarından yalnızca `jira_add_comment` ve `jira_create_issue` yazar; diğer yazan araçlar gibi önce izin sorarlar.
 - Bilgiler Atölye'de ayrıca saklanmaz; Claude Code ve Copilot CLI'ın MCP sunucularını tuttuğu kendi dosyalarına
   `atolye` adıyla yazılır (`~/.claude.json` ve `~/.copilot/mcp-config.json`). Böylece aynı araçlar terminaldeki
   `claude` ve `copilot` komutlarında da çalışır. API anahtarı bu dosyalarda düz metin olarak durur ve tarayıcıya

@@ -307,18 +307,25 @@ export async function test(service) {
 /**
  * Arayüzdeki "veri getir": bağlantının yalnızca okuma yapan işlemleri. Veriyi yapay zekâ değil Atölye çeker
  * (kayıtlı bağlantıyla doğrudan REST); sonuç kullanıcının mesajına eklenir. MCP gerektirmez.
+ *
+ * writes: Copilot oturumunda yapay zekânın Atölye'den isteyebildiği işlemler için. Okuma işlemlerine, istek yoluyla
+ * çalıştırılmasına izin verilen yazma işlemleri (TOOLS'ta byRequest; ör. Jira'da kayıt açma) eklenir ve "write" ile
+ * işaretlenir: arayüz bunları her seferinde kullanıcıya onaylatır.
  */
-export function readTools(service, { local = false } = {}) {
+export function readTools(service, { local = false, writes = false } = {}) {
   check(service);
   // Yalnızca yerel oturumda sunulan bağlantıların (veritabanları) verisi yalnızca yerel oturumda getirilebilir
-  return availableTools(local ? asLocal(readEnv()) : readEnv()).filter((t) => TOOLS[t.name].service === service && !TOOLS[t.name].write)
-    .map((t) => ({ name: t.name, description: t.description, properties: t.inputSchema.properties, required: t.inputSchema.required }));
+  return availableTools(local ? asLocal(readEnv()) : readEnv())
+    .filter((t) => TOOLS[t.name].service === service && (!TOOLS[t.name].write || (writes && TOOLS[t.name].byRequest)))
+    .map((t) => ({ name: t.name, description: t.description, properties: t.inputSchema.properties, required: t.inputSchema.required, ...(TOOLS[t.name].write ? { write: true } : {}) }));
 }
 
-export async function runReadTool(name, args, { local = false } = {}) {
+/** confirmed: kullanıcı bu işlemi arayüzdeki onay kartından az önce onayladı (yazma işlemleri onsuz çalışmaz) */
+export async function runReadTool(name, args, { local = false, confirmed = false } = {}) {
   const tool = TOOLS[name];
   if (!tool) return { ok: false, text: 'Bilinmeyen işlem' };
-  if (tool.write) return { ok: false, text: 'Bu işlem değişiklik yapar; buradan çalıştırılamaz' };
+  if (tool.write && !tool.byRequest) return { ok: false, text: 'Bu işlem değişiklik yapar; buradan çalıştırılamaz' };
+  if (tool.write && !confirmed) return { ok: false, text: 'Bu işlem değişiklik yapar; kullanıcı onayı olmadan çalıştırılamaz' };
   const input = args && typeof args === 'object' ? args : {};
   const extra = local ? { ATOLYE_YEREL_OTURUM: '1' } : {};
   const res = OWN_PROCESS.includes(tool.service) ? await oneShot({ op: 'call', name, args: input }, undefined, extra) : await callTool(name, input, { ...readEnv(), ...extra });

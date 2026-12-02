@@ -110,6 +110,10 @@ export function errorSummary(raw = '') {
   return body.slice(0, 300);
 }
 
+// Sunucu adı bu bilgisayarda çözülemedi (DNS): şirket ağına / VPN'e bağlı olmayan bilgisayarda iç adresler böyle düşer
+const NAME_ERRORS = ['ENOTFOUND', 'EAI_AGAIN'];
+const netCode = (err) => err?.cause?.code || err?.code || '';
+
 export async function call(cfg, url, { method = 'GET', body, text = false, headers = {} } = {}) {
   trustSystemCertificates();
   const basic = `Basic ${Buffer.from(`${cfg.email}:${cfg.token}`).toString('base64')}`;
@@ -129,7 +133,12 @@ export async function call(cfg, url, { method = 'GET', body, text = false, heade
         redirect: 'follow',
       });
     } catch (err) {
-      throw new Error(`Sunucuya ulaşılamadı (${new URL(url).host}): ${err.cause?.code || err.cause?.message || err.message}`);
+      const code = netCode(err) || err.cause?.message || err.message;
+      // Kod tek başına ("ENOTFOUND") ne kullanıcıya ne yapay zekâya ne yapılacağını söyler
+      const hint = NAME_ERRORS.includes(code)
+        ? ' — sunucu adı bu bilgisayarda çözülemedi. Bilgisayarın şirket ağına ya da VPN\'e bağlı olduğunu ve bağlantıda kayıtlı adresi kontrol edin'
+        : '';
+      throw new Error(`Sunucuya ulaşılamadı (${new URL(url).host}): ${code}${hint}`);
     }
     raw = await res.text();
     if (res.status !== 401) break;
@@ -144,7 +153,8 @@ export async function call(cfg, url, { method = 'GET', body, text = false, heade
       : res.status === 403 ? ' — bu işlem için yetki yok'
         : res.status === 404 ? ' — bulunamadı (adresi ve adları kontrol edin)' : '';
     const detail = errorSummary(raw);
-    throw new Error(`HTTP ${res.status}${hint}${detail ? ` (${detail})` : ''}`);
+    // status ve body: hatayı ayrıntısıyla yorumlamak isteyen çağıranlar için (ör. Jira'nın alan alan hata listesi)
+    throw Object.assign(new Error(`HTTP ${res.status}${hint}${detail ? ` (${detail})` : ''}`), { status: res.status, body: raw });
   }
   // Oturum açma sayfasına yönlendirme: anahtar kabul edilmemiş demektir
   if (!text && /^\s*</.test(raw)) throw new Error('Sunucu JSON yerine bir sayfa döndürdü; API anahtarı kabul edilmemiş olabilir');
@@ -153,6 +163,34 @@ export async function call(cfg, url, { method = 'GET', body, text = false, heade
 }
 
 // ---------- Jira ----------
+/** Karşılaştırma için sadeleştirir: büyük/küçük harf, Türkçe harfler (ı/İ, ö, ş, â…), boşluk ve tire farkı sayılmaz */
+const fold = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/ı/g, 'i').replace(/[\s_-]+/g, ' ').trim();
+// Kayıt türlerinin Türkçe / İngilizce karşılıkları: kullanıcı "Hata" der, kurulumda türün adı "Bug" olabilir (ya da tersi)
+const TYPE_ALIASES = [['hata', 'bug', 'defect'], ['gorev', 'task'], ['hikaye', 'story', 'user story'], ['alt gorev', 'sub task', 'subtask'], ['epik', 'epic'], ['iyilestirme', 'improvement'], ['yeni ozellik', 'new feature']];
+
+/** Proje anahtarla (ABC) ya da adla ("Sipariş Sistemi") verilebilir; kayıt türleriyle birlikte projeyi döndürür */
+async function findProject(cfg, project) {
+  const want = String(project).trim();
+  if (/^[A-Za-z][A-Za-z0-9_]*$/.test(want)) {
+    try { return await call(cfg, `${cfg.url}/rest/api/2/project/${enc(want.toUpperCase())}`); } catch (err) { if (err.status !== 404) throw err; }
+  }
+  const all = await call(cfg, `${cfg.url}/rest/api/2/project`);
+  const list = Array.isArray(all) ? all : all.values || [];
+  const w = fold(want);
+  const exact = list.filter((p) => fold(p.key) === w || fold(p.name) === w);
+  const hits = exact.length ? exact : list.filter((p) => fold(p.name).includes(w) || fold(p.key).includes(w));
+  if (hits.length === 1) return call(cfg, `${cfg.url}/rest/api/2/project/${enc(hits[0].key)}`);
+  if (!hits.length) throw new Error(`"${want}" adında ya da anahtarında bir Jira projesi bulunamadı (projeye erişiminiz olmayabilir). Proje anahtarını kullanıcıya sorun.`);
+  throw new Error(`"${want}" birden fazla projeyle eşleşiyor: ${hits.slice(0, 10).map((p) => `${p.key} (${p.name})`).join(', ')}. Hangisi olduğunu kullanıcıya sorun ve proje anahtarıyla yeniden deneyin.`);
+}
+
+/** Projedeki kayıt türü: adı aynen ya da Türkçe/İngilizce karşılığıyla eşleşen; yoksa null */
+function findIssueType(types, type) {
+  const w = fold(type);
+  const group = TYPE_ALIASES.find((g) => g.includes(w)) || [];
+  return types.find((t) => fold(t.name) === w) || types.find((t) => group.includes(fold(t.name))) || null;
+}
+
 export const jira = {
   async whoami(cfg) {
     const me = await call(cfg, `${cfg.url}/rest/api/2/myself`);
@@ -198,6 +236,45 @@ export const jira = {
   async addComment(cfg, { key, body }) {
     const c = await call(cfg, `${cfg.url}/rest/api/2/issue/${enc(key)}/comment`, { method: 'POST', body: { body } });
     return `Yorum eklendi: ${cfg.url}/browse/${key} (yorum ${c.id || ''})`;
+  },
+  async createIssue(cfg, { project, summary, type, description, priority, labels, parent, fields }) {
+    const p = await findProject(cfg, project);
+    const types = p.issueTypes || [];
+    const it = findIssueType(types, type);
+    // Projenin türleri biliniyorsa uydurma bir türle istek atılmaz: seçenekler yapay zekâya (o da kullanıcıya) söylenir
+    if (!it && types.length) throw new Error(`"${type}" türü ${p.key} projesinde yok. Kullanılabilir türler: ${types.map((t) => t.name).join(', ')}. Hangisi olacağını kullanıcıya sorun.`);
+    let extra = fields;
+    if (typeof extra === 'string' && extra.trim()) {
+      try { extra = JSON.parse(extra); } catch { throw new Error('"fields" geçerli bir JSON nesnesi olmalı'); }
+    }
+    const labelList = (Array.isArray(labels) ? labels : String(labels || '').split(',')).map((l) => String(l).trim()).filter(Boolean);
+    const title = String(summary).trim();
+    const body = {
+      fields: {
+        ...(extra && typeof extra === 'object' && !Array.isArray(extra) ? extra : {}),
+        project: { key: p.key },
+        summary: title,
+        issuetype: it ? { id: String(it.id) } : { name: String(type).trim() },
+        ...(description ? { description: String(description) } : {}),
+        ...(priority ? { priority: { name: String(priority).trim() } } : {}),
+        ...(labelList.length ? { labels: labelList } : {}),
+        ...(parent ? { parent: { key: String(parent).trim().toUpperCase() } } : {}),
+      },
+    };
+    let created;
+    try {
+      created = await call(cfg, `${cfg.url}/rest/api/2/issue`, { method: 'POST', body });
+    } catch (err) {
+      // Jira eksik ya da hatalı alanları ad ad söyler (projelerin zorunlu alanları farklıdır): aynen aktarılır
+      let bad = [];
+      try { bad = Object.entries(JSON.parse(err.body).errors || {}); } catch { /* gövde JSON değil */ }
+      if (err.status === 400 && bad.length) {
+        throw new Error(`Jira kaydı kabul etmedi; eksik ya da hatalı alanlar: ${bad.map(([k, v]) => `${k} (${typeof v === 'string' ? v : JSON.stringify(v)})`).join('; ').slice(0, 600)}. Eksik bilgiyi kullanıcıya sorun; ek alanlar "fields" içinde Jira REST biçiminde gönderilir (ör. {"components": [{"name": "Web"}]}).`);
+      }
+      throw err;
+    }
+    if (!created.key) throw new Error('Jira kaydın anahtarını döndürmedi; kaydın açılıp açılmadığını Jira\'dan kontrol edin');
+    return `Kayıt açıldı: ${created.key} — "${title}" (${it?.name || String(type).trim()}, ${p.name || p.key} projesi)\nAdres: ${cfg.url}/browse/${created.key}`;
   },
 };
 

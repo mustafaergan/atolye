@@ -4178,7 +4178,7 @@ function updateFetchButton() {
 // Mesaj kutusunun altındaki seçici yalnızca kurulmuş bağlantıları gösterir. Bir bağlantı seçiliyken gönderilen
 // soruya, yapay zekânın o bağlantının araçlarını kullanması için kısa bir not eklenir (mesajda görünür).
 const LINK_TOOLS = {
-  jira: 'jira_search, jira_get_issue, jira_add_comment',
+  jira: 'jira_search, jira_get_issue, jira_add_comment, jira_create_issue',
   confluence: 'confluence_search, confluence_get_page',
   bitbucket: 'bitbucket_list_repos, bitbucket_my_review_prs, bitbucket_list_pull_requests, bitbucket_get_pull_request, bitbucket_pr_build_status, bitbucket_get_file',
   graylog: 'graylog_search, graylog_list_streams',
@@ -6669,17 +6669,21 @@ function renderTomcatTab() {
 // ---------- Yapay zekâ ister, Atölye getirir (Copilot oturumları) ----------
 // Akış: (1) kullanıcı bir bağlantı seçip sorusunu yazar, (2) yapay zekâ soruyu yorumlar ve hangi veriye ihtiyacı
 // olduğunu belirli bir biçimde yazar, (3) Atölye bunu kullanıcıya gösterir ve onayla kayıtlı bağlantı üzerinden
-// REST ile getirir, (4) veri yapay zekâya geri gönderilir ve soru yanıtlanır. Yalnızca okuma yapan işlemler vardır.
+// REST ile getirir, (4) veri yapay zekâya geri gönderilir ve soru yanıtlanır. İşlemlerin çoğu yalnızca okur; değişiklik
+// yapan birkaç işlem de (ör. Jira'da kayıt açma; "write" işaretli) aynı yoldan istenir, ama her seferinde kullanıcıya
+// onaylatılır: "bu oturumda sormadan" izni onlar için geçerli değildir.
 // Copilot oturumlarında her modda kullanılır; Claude Code'da değişiklik yoktur, araçlar doğrudan çalışır.
 const REQUEST_FENCE = 'atolye-istek';
 const MAX_AUTO_FETCH = 5; // tek soruda art arda en fazla kaç veri isteği
-const fetchTools = {}; // servis -> okuma işlemleri (yapay zekâya tarif etmek ve gelen isteği doğrulamak için)
+const fetchTools = {}; // servis -> işlemler (yapay zekâya tarif etmek ve gelen isteği doğrulamak için)
 const autoFetch = { active: false, service: null, text: '', count: 0, allowed: false };
 
 async function loadFetchTools(service) {
   if (!service || fetchTools[service]) return;
-  fetchTools[service] = await fetch(`/api/link-data/tools?service=${service}${currentEngine() === 'yerel' ? '&local=1' : ''}`).then((r) => r.json()).then((d) => d.tools || []).catch(() => []);
+  fetchTools[service] = await fetch(`/api/link-data/tools?service=${service}&writes=1${currentEngine() === 'yerel' ? '&local=1' : ''}`).then((r) => r.json()).then((d) => d.tools || []).catch(() => []);
 }
+/** İstek kartında ve yapay zekâya giden özetlerde değerin yazımı (ek alanlar nesne olabilir) */
+const argText = (v) => (v && typeof v === 'object' ? JSON.stringify(v) : String(v));
 const fetchLinks = () => activeLinks.filter((id) => (fetchTools[id] || []).length > 0);
 const usesFetchProtocol = () => currentEngine() === 'copilot' && fetchLinks().length > 0;
 /** İstenen işlem, bu soruda seçili bağlantılardan hangisine ait? */
@@ -6688,12 +6692,14 @@ const fetchServiceOf = (op) => (autoFetch.service || []).find((id) => (fetchTool
 /** Soruya, yapay zekânın veriyi nasıl isteyeceğini anlatan yönerge eklenir */
 function withFetchProtocol(text) {
   const services = fetchLinks();
-  const tools = services.flatMap((id) => fetchTools[id]).map((t) => `- ${t.name}(${Object.keys(t.properties || {}).map((k) => `${k}${t.required.includes(k) ? '' : '?'}`).join(', ')}): ${t.description}`).join('\n');
+  const all = services.flatMap((id) => fetchTools[id]);
+  const tools = all.map((t) => `- ${t.name}(${Object.keys(t.properties || {}).map((k) => `${k}${t.required.includes(k) ? '' : '?'}`).join(', ')})${t.write ? ` ${T('[değişiklik yapar]')}` : ''}: ${t.description}`).join('\n');
   autoFetch.active = true;
   autoFetch.service = services;
   autoFetch.text = '';
   autoFetch.count = 0;
-  return `${text}\n\n${T('({name} verisi gerekiyorsa kendin erişmeye çalışma ve tahmin yürütme. Önce soruyu yorumla, sonra hangi veriye ihtiyacın olduğunu aşağıdaki biçimde TEK bir istek olarak yaz ve dur; veriyi Atölye getirip sana gönderecek.)', { name: linkNames(services) })}${services.length > 1 ? `\n${T('(Birden fazla bağlantı seçili: her seferinde yine TEK istek yaz; veri geldikçe sıradaki isteği yaz, hepsi tamamlanınca sonuçları birleştirerek yanıtla.)')}` : ''}\n\`\`\`${REQUEST_FENCE}\n{"islem": "<işlem adı>", "args": { ... }}\n\`\`\`\n${T('Kullanılabilir işlemler:')}\n${tools}`;
+  const writeNote = all.some((t) => t.write) ? `\n${T('([değişiklik yapar] işaretli işlemler de aynı biçimde istenir: Atölye isteği kullanıcıya onaylatıp kendisi yapar ve sonucu sana gönderir. Gerekli bilgi eksikse isteği yazmadan önce kullanıcıya sor; sonuç gelmeden işlemin yapıldığını söyleme.)')}` : '';
+  return `${text}\n\n${T('({name} verisi gerekiyorsa kendin erişmeye çalışma ve tahmin yürütme. Önce soruyu yorumla, sonra hangi veriye ihtiyacın olduğunu aşağıdaki biçimde TEK bir istek olarak yaz ve dur; veriyi Atölye getirip sana gönderecek.)', { name: linkNames(services) })}${services.length > 1 ? `\n${T('(Birden fazla bağlantı seçili: her seferinde yine TEK istek yaz; veri geldikçe sıradaki isteği yaz, hepsi tamamlanınca sonuçları birleştirerek yanıtla.)')}` : ''}${writeNote}\n\`\`\`${REQUEST_FENCE}\n{"islem": "<işlem adı>", "args": { ... }}\n\`\`\`\n${T('Kullanılabilir işlemler:')}\n${tools}`;
 }
 
 /** Yapay zekânın cevabındaki veri isteğini ayıklar: { name, args } ya da null */
@@ -6715,12 +6721,20 @@ function sendToAi(text) {
   scrollDown(true);
 }
 
-async function runAutoFetch(req, card) {
+/** write: değişiklik yapan işlem; buraya yalnızca kullanıcı onay kartındaki düğmeye bastığında gelinir */
+async function runAutoFetch(req, card, write = false) {
   const name = LINKS[fetchServiceOf(req.name)]?.name || req.name;
-  const what = Object.entries(req.args).map(([k, v]) => `${k}=${v}`).join(', ') || req.name;
-  if (card) { card.classList.add('resolved'); $('.actions', card)?.remove(); card.append(el('div', { class: 'resolved-note', text: T('Veri getiriliyor…') })); }
-  const r = await fetch('/api/link-data/call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: req.name, args: req.args, local: currentEngine() === 'yerel' }) })
+  const what = Object.entries(req.args).map(([k, v]) => `${k}=${argText(v)}`).join(', ') || req.name;
+  if (card) { card.classList.add('resolved'); $('.actions', card)?.remove(); card.append(el('div', { class: 'resolved-note', text: write ? T('İşlem yapılıyor…') : T('Veri getiriliyor…') })); }
+  const r = await fetch('/api/link-data/call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: req.name, args: req.args, local: currentEngine() === 'yerel', ...(write ? { confirmed: true } : {}) }) })
     .then((x) => x.json()).catch((e) => ({ ok: false, text: e.message }));
+  if (write) {
+    // Sonuç (ör. açılan kaydın anahtarı ve adresi) kartta da görünür: yapay zekânın yanıtı beklenmeden
+    if (card) $('.resolved-note', card).textContent = r.ok ? r.text : T('Yapılamadı: {error}', { error: r.text });
+    return sendToAi(r.ok
+      ? `${T('[{name} bağlantısında işlem yapıldı: {what}]', { name, what: req.name })}\n${r.text}\n${T('[veri sonu]')}\n\n${T('(İşlem kullanıcının onayıyla yapıldı; sonucu yukarıda. Aynı işlemi yeniden isteme; sonucu kullanıcıya bildir.)')}`
+      : `${T('[{name} bağlantısında işlem yapılamadı: {what}]', { name, what: req.name })}\n${r.text}\n\n${T('(İşlem yapılmadı. Eksik bilgi varsa kullanıcıya sor; isteği düzelterek yeniden yazabilirsin.)')}`);
+  }
   if (card) $('.resolved-note', card).textContent = r.ok ? T('Getirildi ({n} karakter) ve yapay zekâya gönderildi.', { n: r.text.length }) : T('Getirilemedi: {error}', { error: r.text });
   sendToAi(r.ok
     ? `${T('[{name} bağlantısından getirildi: {what}]', { name, what })}\n${r.text}\n${T('[veri sonu]')}\n\n${T('(İstediğin veri yukarıda. Başka veri gerekiyorsa aynı biçimde yeni bir istek yaz; gerekmiyorsa sorumu yanıtla.)')}`
@@ -6743,14 +6757,17 @@ function checkFetchRequest() {
     autoFetch.active = false;
     return notice(T('Yapay zekâ art arda çok fazla veri istedi; durduruldu. Sorunuzu daraltıp yeniden deneyin.'), 'info');
   }
-  if (autoFetch.allowed) return runAutoFetch(req, null);
+  // Değişiklik yapan işlem "sormadan getir" izniyle çalışmaz: her seferinde ne yapılacağı gösterilir ve onay beklenir
+  const write = Boolean(tool.write);
+  if (autoFetch.allowed && !write) return runAutoFetch(req, null);
   const card = el('div', { class: 'prompt-card' });
   put(card,
-    el('h3', { text: T('Atölye, {name} bağlantısından şu veriyi getirsin mi?', { name }) }),
-    el('div', { class: 'fetch-request' }, el('strong', { text: tool.description }), el('code', { text: Object.entries(req.args).map(([k, v]) => `${k}: ${v}`).join('\n') || '—' })),
+    el('h3', { text: write ? T('Atölye, {name} bağlantısında şu işlemi yapsın mı?', { name }) : T('Atölye, {name} bağlantısından şu veriyi getirsin mi?', { name }) }),
+    el('div', { class: 'fetch-request' }, el('strong', { text: tool.description }), el('code', { text: Object.entries(req.args).map(([k, v]) => `${k}: ${argText(v)}`).join('\n') || '—' })),
+    write ? el('p', { class: 'why', text: T('Bu işlem {name} üzerinde değişiklik yapar; Atölye\'den geri alınamaz.', { name }) }) : null,
     el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', type: 'button', text: T('Getir'), onclick: () => runAutoFetch(req, card) }),
-      el('button', { class: 'btn', type: 'button', text: T('Bu oturumda sormadan getir'), onclick: () => { autoFetch.allowed = true; runAutoFetch(req, card); } }),
+      el('button', { class: 'btn primary', type: 'button', text: write ? T('Onayla ve yap') : T('Getir'), onclick: () => runAutoFetch(req, card, write) }),
+      write ? null : el('button', { class: 'btn', type: 'button', text: T('Bu oturumda sormadan getir'), onclick: () => { autoFetch.allowed = true; runAutoFetch(req, card); } }),
       el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { autoFetch.active = false; card.classList.add('resolved'); $('.actions', card).remove(); card.append(el('div', { class: 'resolved-note', text: T('Vazgeçildi.') })); } })));
   append(card);
   scrollDown(true);

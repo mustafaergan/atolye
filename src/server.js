@@ -858,14 +858,17 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     }
   }));
   app.delete('/api/integrations/:service', wrap(async (req, res) => res.json(integrations.remove(req.params.service))));
-  // Bağlantıdan veri getirme: Atölye kayıtlı bağlantıyla doğrudan REST çağrısı yapar (yalnızca okuma)
+  // Bağlantıdan veri getirme: Atölye kayıtlı bağlantıyla doğrudan REST çağrısı yapar. Okuma işlemleri; writes=1 ile
+  // (Copilot oturumunda yapay zekânın istek yolu) kullanıcı onayıyla çalışan yazma işlemleri de (ör. Jira'da kayıt açma)
   app.get('/api/link-data/tools', wrap(async (req, res) => {
     // local=1: istek yerel LLM oturumundan (veritabanları gibi yalnızca yerel oturumda sunulan bağlantılar için)
-    try { res.json({ tools: integrations.readTools(String(req.query.service || ''), { local: req.query.local === '1' }) }); } catch { res.json({ tools: [] }); }
+    try { res.json({ tools: integrations.readTools(String(req.query.service || ''), { local: req.query.local === '1', writes: req.query.writes === '1' }) }); } catch { res.json({ tools: [] }); }
   }));
   app.post('/api/link-data/call', wrap(async (req, res) => {
-    const r = await integrations.runReadTool(String(req.body?.name || ''), req.body?.args, { local: req.body?.local === true });
-    console.log(`[bağlantı] veri getirme ${req.body?.name}: ${r.ok ? `tamam (${r.text.length} karakter)` : r.text.slice(0, 160)}`);
+    // confirmed: kullanıcı onay kartındaki düğmeye bastı (yazma işlemleri onsuz reddedilir)
+    const confirmed = req.body?.confirmed === true;
+    const r = await integrations.runReadTool(String(req.body?.name || ''), req.body?.args, { local: req.body?.local === true, confirmed });
+    console.log(`[bağlantı] ${confirmed ? 'onaylı işlem' : 'veri getirme'} ${req.body?.name}: ${r.ok ? `tamam (${r.text.length} karakter)` : r.text.slice(0, 160)}`);
     res.json(r);
   }));
   app.post('/api/integrations/:service/test', wrap(async (req, res) => {

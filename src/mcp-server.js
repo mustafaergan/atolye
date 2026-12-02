@@ -11,11 +11,14 @@ const num = (description) => ({ type: 'number', description });
 const PROJECT = 'Proje anahtarı (şirket içi Bitbucket) ya da çalışma alanı (Bitbucket Cloud)';
 const FK_SITE = 'Site kimliği, adı ya da adresinin bir parçası (tek site varsa boş bırakılabilir)';
 
-// name -> { service, fn, write, description, properties, required }
+// name -> { service, fn, write, byRequest, description, properties, required }
+// byRequest: yazan araç, araçların kapalı olduğu Copilot oturumunda da Atölye'nin istek yoluyla çalıştırılabilir;
+// her seferinde kullanıcıya onaylatılır, "sormadan" seçeneği yoktur (bkz. integrations.js readTools / runReadTool).
 export const TOOLS = {
   jira_search: { service: 'jira', fn: 'search', description: 'Jira kayıtlarını JQL ile arar (ör. "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC").', properties: { jql: str('JQL sorgusu'), limit: num('En fazla kaç kayıt (varsayılan 20)') }, required: ['jql'] },
   jira_get_issue: { service: 'jira', fn: 'getIssue', description: 'Bir Jira kaydının ayrıntılarını (üst kayıt, alt görevler ve bağlantılı kayıtlar dahil), açıklamasını ve son yorumlarını getirir.', properties: { key: str('Kayıt anahtarı, ör. ABC-123') }, required: ['key'] },
   jira_add_comment: { service: 'jira', fn: 'addComment', write: true, description: 'Bir Jira kaydına yorum ekler.', properties: { key: str('Kayıt anahtarı, ör. ABC-123'), body: str('Yorum metni') }, required: ['key', 'body'] },
+  jira_create_issue: { service: 'jira', fn: 'createIssue', write: true, byRequest: true, description: 'Jira\'da yeni bir kayıt (issue) açar ve anahtarını döndürür. Proje, başlık ya da kayıt türü belli değilse önce kullanıcıya sorun; tahmin etmeyin.', properties: { project: str('Proje anahtarı (ör. ABC) ya da proje adı'), summary: str('Kaydın başlığı'), type: str('Kayıt türü: Hata (Bug), Görev (Task), Hikâye (Story) ya da projedeki başka bir tür'), description: str('Açıklama (isteğe bağlı)'), priority: str('Öncelik adı, ör. High (isteğe bağlı)'), labels: str('Virgülle ayrılmış etiketler (isteğe bağlı)'), parent: str('Üst kayıt anahtarı; alt görev açarken (isteğe bağlı)'), fields: { type: 'object', description: 'Projenin zorunlu tuttuğu ek alanlar, Jira REST biçiminde (isteğe bağlı; ör. {"components": [{"name": "Web"}]})' } }, required: ['project', 'summary', 'type'] },
   confluence_search: { service: 'confluence', fn: 'search', description: 'Confluence sayfalarında arama yapar. Düz metin ya da CQL (ör. space = ABC and title ~ "kurulum") verilebilir.', properties: { query: str('Aranacak metin ya da CQL'), limit: num('En fazla kaç sonuç (varsayılan 10)') }, required: ['query'] },
   confluence_get_page: { service: 'confluence', fn: 'getPage', description: 'Bir Confluence sayfasının içeriğini düz metin olarak getirir.', properties: { id: str('Sayfa kimliği (aramadan ya da adresteki pageId değerinden)') }, required: ['id'] },
   bitbucket_list_repos: { service: 'bitbucket', fn: 'listRepos', description: 'Bitbucket depolarını listeler.', properties: { project: str(PROJECT), limit: num('En fazla kaç depo (varsayılan 50)') }, required: [] },
