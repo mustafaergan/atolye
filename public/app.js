@@ -5604,13 +5604,23 @@ function flowSidebar(dir, rows) {
   for (const run of shown) {
     const done = run.steps.filter((s) => s.status === 'done').length;
     const total = run.steps.filter((s) => s.status !== 'skipped').length; // akış başka yoldan sürdüğü için atlananlar sayılmaz
-    const badge = run.status === 'waiting' ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') })
-      : run.status === 'error' ? el('span', { class: 'flow-dot error', title: run.error || T('Hata') }, '!') : null;
-    nodes.push(el('button', { class: 'session-item flow-head', type: 'button', title: run.name, onclick: () => openFlowStep(run, flowCurrentStep(run)) },
+    const liveOf = (s) => state.running.find((r) => (s.sessionId && r.sessionId === s.sessionId) || (s.liveId && r.liveId === s.liveId));
+    // Grup klasörler gibi açılıp kapanır (ok simgesi); kapalıyken adımlar gizlenir, durum başlıkta özetlenir
+    const key = `akis:${run.id}`;
+    const closed = state.collapsed.has(key);
+    const asking = closed && run.steps.some((s, i) => liveOf(s)?.waiting && flowStepState(run, i) === 'running');
+    const badge = run.status === 'waiting' || asking ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') })
+      : run.status === 'error' ? el('span', { class: 'flow-dot error', title: run.error || T('Hata') }, '!')
+        : closed && run.status === 'running' ? el('span', { class: 's-badge run', title: T('Çalışıyor') }, el('span', { class: 'spin' })) : null;
+    const toggle = (e) => { e.stopPropagation(); setCollapsed(key, !closed); renderSessions(); };
+    // Kapalı grupta açık oturum bu akışın adımıysa başlık işaretlenir (nerede olunduğu görünsün)
+    nodes.push(el('button', { class: `session-item flow-head ${closed && here?.run.id === run.id ? 'active' : ''}`, type: 'button', title: run.name, onclick: () => openFlowStep(run, flowCurrentStep(run)) },
+      el('span', { class: `p-chevron flow-chevron ${closed ? '' : 'open'}`, role: 'button', title: T(closed ? 'Aç' : 'Kapat'), 'aria-expanded': String(!closed), onclick: toggle }, icon(ICONS.chevron)),
       el('span', { class: 's-job' }, icon(ICONS.route)), el('span', { class: 's-title', text: run.name }), badge, el('span', { class: 's-time', text: `${done}/${total}` })));
     run.steps.forEach((s, i) => {
       for (const r of rows) if ((s.sessionId && r.id === s.sessionId) || (s.liveId && (r.liveId === s.liveId || r.run?.liveId === s.liveId))) used.add(r);
-      const live = state.running.find((r) => (s.sessionId && r.sessionId === s.sessionId) || (s.liveId && r.liveId === s.liveId));
+      if (closed) return; // adımların oturumları yine akışa aittir (sıradan satır olarak görünmez)
+      const live = liveOf(s);
       const active = here?.run.id === run.id && here.index === i;
       const can = Boolean(s.sessionId || s.liveId);
       nodes.push(el('button', { class: `session-item flow-item ${active ? 'active' : ''} ${s.status === 'skipped' ? 'skipped' : ''}`, type: 'button', disabled: !can, title: `${i + 1}. ${s.name}\n${flowStepMeta(s)} · ${flowStateLabel(flowStepState(run, i), s)}`, onclick: () => openFlowStep(run, i) },

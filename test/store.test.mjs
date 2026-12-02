@@ -97,3 +97,22 @@ test('kullanım rolü saklanır; geçersiz değer varsayılana (analist) döner'
   a.remember({ role: '../x' });
   assert.equal(a.get().role, 'analist');
 });
+
+test('kenar çubuğunda kapatılan akış grubu hatırlanır; çalıştırması silinince ya da yoksa anahtarı da gider', () => {
+  const file = tmpFile();
+  const run = (id) => ({ id, flowId: 'f1', name: 'Akış', cwd: '/p/a', status: 'done', index: 0, inputs: {}, steps: [{ key: 'a', name: 'A', engine: 'copilot', prompt: 'a', status: 'done' }] });
+  const a = new StateStore(file);
+  a.setFlowRun(run('r1'));
+  a.setFlowRun(run('r2'));
+  a.setCollapsed('/p/a', true);
+  a.setCollapsed('akis:r1', true);
+  a.setCollapsed('akis:r2', true);
+  a.setCollapsed('akis:yok', true); // çalıştırması olmayan anahtar: bir sonraki açılışta atılır
+  assert.deepEqual(new StateStore(file).get().collapsed, ['/p/a', 'akis:r1', 'akis:r2']);
+
+  a.deleteFlowRun('r1');
+  assert.deepEqual(a.get().collapsed.filter((k) => k.startsWith('akis:')), ['akis:r2', 'akis:yok']);
+  assert.deepEqual(new StateStore(file).get().collapsed, ['/p/a', 'akis:r2']);
+  a.setCollapsed('akis:r2', false);
+  assert.deepEqual(new StateStore(file).get().collapsed, ['/p/a']);
+});

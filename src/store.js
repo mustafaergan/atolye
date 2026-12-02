@@ -11,6 +11,8 @@ import { loadFlow, loadRun, MAX_FLOWS, MAX_RUNS } from './akis.js';
 const DIR = path.join(os.homedir(), '.atolye');
 // ATOLYE_STATE_FILE: testlerde gerçek proje listesine dokunmamak için
 const FILE = process.env.ATOLYE_STATE_FILE || path.join(DIR, 'durum.json');
+// Kenar çubuğunda kapatılan akış çalıştırmasının "collapsed" listesindeki anahtarı: akis:<çalıştırma kimliği>
+const FLOW_KEY = 'akis:';
 
 const key = (p) => {
   const r = path.resolve(p).replace(/[\\/]+$/, '');
@@ -53,7 +55,11 @@ function normalize(d = {}) {
   // Akışlar ve çalıştırmaları (bkz. akis.js)
   const flows = (Array.isArray(d.flows) ? d.flows : []).map(loadFlow).filter(Boolean).slice(0, MAX_FLOWS);
   const flowRuns = (Array.isArray(d.flowRuns) ? d.flowRuns : []).map(loadRun).filter(Boolean).slice(-MAX_RUNS);
-  return { projects, collapsed: [...new Set(strings(d.collapsed))], cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns };
+  // Kapalı gruplar: klasör anahtarları ve kenar çubuğunda kapatılan akış çalıştırmaları ("akis:<kimlik>"; çalıştırması
+  // artık olmayanlar atılır)
+  const runIds = new Set(flowRuns.map((r) => r.id));
+  const collapsed = [...new Set(strings(d.collapsed))].filter((k) => !k.startsWith(FLOW_KEY) || runIds.has(k.slice(FLOW_KEY.length)));
+  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns };
 }
 
 export class StateStore {
@@ -133,6 +139,7 @@ export class StateStore {
   deleteFlowRun(id) {
     const before = this.data.flowRuns.length;
     this.data.flowRuns = this.data.flowRuns.filter((r) => r.id !== id);
+    this.data.collapsed = this.data.collapsed.filter((k) => k !== `${FLOW_KEY}${id}`);
     if (this.data.flowRuns.length !== before) this.#save(true);
   }
 

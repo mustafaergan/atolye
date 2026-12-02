@@ -723,7 +723,9 @@ bağlantının araçlarıyla sınırlıdır (ör. Bitbucket bağlantısı dallar
 seferinde izin ister).
 
 Açık oturum bir akışın adımıysa üst çubuğun altında **adım şeridi** görünür (biten, çalışan, bekleyen adımlar; tıklayınca o
-adımın oturumu açılır). Kenar çubuğunda adımlar akışın adı altında toplanır. Bir adım hata verirse ya da akışı durdurursanız
+adımın oturumu açılır). Kenar çubuğunda adımlar akışın adı altında toplanır; akış adının solundaki okla grup kapatılıp
+açılır (kapalıyken başlıkta kaç adımın bittiği, çalışıp çalışmadığı ve onay bekleyip beklemediği görünür; seçiminiz
+hatırlanır). Bir adım hata verirse ya da akışı durdurursanız
 akış o adımda kalır; **Yeniden dene / Sürdür** ile kaldığı adımdan devam eder. Atölye bir adımın ortasında kapanırsa akış
 "yarım kaldı" olarak görünür ve aynı şekilde sürdürülür.
 
