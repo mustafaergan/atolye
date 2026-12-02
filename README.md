@@ -21,7 +21,7 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 🗂️ Oturum geçmişi: listeleme, devam etme, yeniden adlandırma, silme (Claude CLI oturumlarıyla ortak)
 - 🔄 **Arka planda çalışma**: başka oturuma geçmek ya da sayfayı yenilemek işi durdurmaz; geri dönünce kaldığı yerden (bekleyen izinler dahil) görünür. Çalışan oturumlar kenar çubuğunda işaretlenir, işi biten ve bakılmayan oturumlar 30 sn sonra bellekten silinir. Claude Code'un arka plana attığı komutlar ve alt ajanlar, tur bitse de yazma kutusunun üstünde listelenir ve tek tek durdurulabilir; arka planda işi süren oturum açık kalır. Çalışan bir oturum açılmadan da kenar çubuğundaki ⏹ ile durdurulabilir
 - 🔁 **İki motor**: sağ üstteki seçiciyle oturumlar Claude Code ya da GitHub Copilot CLI ile çalışır (aşağıya bakın) Copilot CLI kurulu değilse Atölye onu arayüzden kurmayı önerir (onayla `npm install -g @github/copilot`), GitHub girişi de arayüzden yapılır Copilot'ta yeni oturumlar listedeki en güncel GPT modeliyle açılır (`.env` içinde `ATOLYE_COPILOT_MODEL=copilot` ile Copilot'un kendi varsayılanına, ya da bir model kimliğiyle o modele dönülür).
-- 🧭 **Akışlar**: adımları sırayla çalışan işler; her adım kendi oturumunda, kendi yapay zekâsı ve bağlantılarıyla çalışır, çıktısı sıradaki adıma gider; istenirse adımlar arasında onay beklenir (aşağıya bakın)
+- 🧭 **Akışlar**: adımları sırayla çalışan işler; her adım kendi oturumunda, kendi yapay zekâsı ve bağlantılarıyla çalışır, çıktısı sıradaki adıma gider; istenirse adımlar arasında onay beklenir; akış bitince çıktılar tek bir sonuç oturumunda derlenir (aşağıya bakın)
 - 🌐 **Türkçe / İngilizce arayüz**: kenar çubuğundaki TR / EN seçici; ilk açılışta tarayıcının diline göre seçilir
 - 💬 **Klasörsüz sohbet**: projeye bağlı olmadan soru sorma (ör. ağ/sistem sorunları); oturumlar boş bir klasörde (`~/.atolye/genel`) çalışır, gerekirse izinle komut çalıştırılır
 - 🗃️ **Birden fazla proje**: kenar çubuğunda klasörler alt alta, her birinin altında kendi oturumları; farklı projelerde aynı anda çalışma, her projede tek tıkla yeni oturum, daraltma/kaldırma; liste diskte (`~/.atolye/durum.json`) tutulur, tarayıcı verileri silinse, port değişse ya da bilgisayar yeniden başlasa da korunur
@@ -729,13 +729,32 @@ hatırlanır). Bir adım hata verirse ya da akışı durdurursanız
 akış o adımda kalır; **Yeniden dene / Sürdür** ile kaldığı adımdan devam eder. Atölye bir adımın ortasında kapanırsa akış
 "yarım kaldı" olarak görünür ve aynı şekilde sürdürülür.
 
+**Sonuç oturumu:** adımlar bitince Atölye bir oturum daha açar (`<akışın adı> · Sonuç`) ve çalışan adımların çıktılarını
+orada derletir: varılan sonuç, her adımda ne yapıldığı, oluşturulan ya da değiştirilen şeyler, varsayımlar ve açıkta
+kalanlar. Adımlar ayrı oturumlarda kaldığı için akışın tamamı tek yerden okunamaz; sonuç oturumu o yerdir ve işi orada
+sürdürürsünüz (sorularınızı o oturumda sorarsınız). Akış onunla biter ve kenar çubuğundaki grubu kendiliğinden kapanır:
+akış tek satır olur, başlığına tıklayınca sonuç oturumu açılır; adımlar okla yine görünür. Şeritte adımlardan sonraki
+**Sonuç** parçasıdır.
+
+- Sonucu **çalışan son adımın yapay zekâsı** yazar (bir istek daha); **Ask** kipinde çalışır: yalnızca okur, adımları
+  yeniden çalıştırmaz, yeni iş yapmaz. Derlenen çıktılardan biri yalnızca yerel modelle kullanılabilen bir bağlantının
+  verisini taşıyorsa sonuç da o yerel modelle yazılır.
+- Yalnızca o çalıştırmada **çalışan** adımlar derlenir: atlanan adımlar "çalışmadı" diye anılır, bekleme adımları
+  anılmaz. Çıktıların toplamı 48.000 karakteri aşmasın diye çok adımlı akışta her çıktının başı ve sonu gider; tamamı
+  dosyalardadır ve yapay zekâ gerekirse dosyayı okur.
+- Tek yapay zekâ adımı çalıştıysa derlenecek bir şey yoktur, oturum açılmaz.
+- Sonuç yazılamazsa (model hata verdi, Atölye kapandı, akışı durdurdunuz) akış orada kalır; **Yeniden dene / Sürdür**
+  adımları yeniden çalıştırmaz, yalnızca sonucu yeni bir oturumda yeniden derler.
+- İstemiyorsanız akış formunda **Akış bitince sonucu tek oturumda derle** kutusunu kaldırın (açık gelir; bu özellikten
+  önce kurulmuş akışlarda da açıktır).
+
 Çıktılar isteme gömülmez: ekrandaki mesajda `[1. adımın çıktısı]` gibi bir etiket durur, metnin kendisi yapay zekâya gizli notla
 gider (20.000 karakterden uzunsa başı ve sonu; tamamı dosyadadır). Her çalıştırmanın adım çıktıları
 `~/.atolye/akislar/<çalıştırma>/01-<kısa ad>.md` gibi dosyalara yazılır; bu klasör adımlara ek çalışma klasörü olarak verilir.
 
 **Yalnızca yerel modelle kullanılabilen bağlantılar** (Outlook, Teams, Tempo, Oracle, PostgreSQL): böyle bir bağlantıyı kullanan
 adımın çıktısı, doğrudan ya da başka adımlar üzerinden, yalnızca yerel modelle çalışan adıma gidebilir. Kuralı bozan akış
-kaydedilmez (ve başlatılmaz); düzenleyici sorunlu adımı gösterir.
+kaydedilmez (ve başlatılmaz); düzenleyici sorunlu adımı gösterir. Sonuç oturumu da bu kurala uyar (yukarıda).
 
 Akışlar ve son 20 çalıştırma `~/.atolye/durum.json` içinde saklanır (en fazla 30 akış, akış başına 20 adım). Akışlar elle
 başlatılır; zamanlanmış işlere bağlama, paralel adımlar, döngü ve bir akıştan başka bir akışı başlatma henüz yoktur.

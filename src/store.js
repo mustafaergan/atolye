@@ -174,6 +174,11 @@ export class StateStore {
     this.#save(true);
     return this.data;
   }
+  /** Kenar çubuğundaki akış grubunu kapatır ya da açar (akış sonuç oturumuyla bitince kendiliğinden kapanır) */
+  setFlowRunCollapsed(id, collapsed) {
+    if (!this.data.flowRuns.some((r) => r.id === id)) return this.data;
+    return this.setCollapsed(`${FLOW_KEY}${id}`, collapsed);
+  }
 
   /** Sadece bir sonraki açılış için hatırlananlar (diğer sekmelere yayınlanmaz) */
   remember({ cwd, selected, open, engine, role }) {

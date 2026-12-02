@@ -5266,7 +5266,20 @@ const flowsUi = { view: 'list', form: null, open: -1, error: '', start: null, ou
 const flowEngineOptions = () => engineOptions().filter((o) => o.engine === 'copilot' || o.engine === 'yerel');
 const flowEngineKey = (s) => (s.engine === 'yerel' ? `yerel:${s.local}` : s.engine);
 const flowEngineName = (s) => engineOptions().find((o) => o.key === flowEngineKey(s))?.name || engineLabel(s.engine);
-const flowStepState = (run, i) => (run.status === 'waiting' && i === run.at ? 'wait' : run.steps[i].status);
+// Sonuç oturumu (run.summary; bkz. src/akis.js): adımlar bitince çıktıları tek oturumda derlenir. Şeritte ve kenar
+// çubuğunda adımlardan sonraki parça olarak görünür: sırası adım sayısıdır (flowSumAt).
+ICONS.sum = '<path d="M5 6.5h14M5 12h14M5 17.5h8"/>';
+const flowSumAt = (run) => run.steps.length;
+/** Çalıştırmanın sonuç oturumu var mı (akışta kapalıysa ya da derlenecek çıktı yoktuysa yoktur) */
+const flowHasSum = (run) => Boolean(run?.summary) && run.summary.status !== 'skipped';
+/** Sıra sonuç oturumunda mı: adımlar bitti; sonuç yazılıyor ya da yarım kaldı (sunucudaki summaryDue) */
+const flowInSum = (run) => Boolean(run?.summary) && !['pending', 'done', 'skipped'].includes(run.summary.status);
+/** Akışın i. parçası: adım ya da (i adım sayısıysa) sonuç oturumu; yoksa null */
+const flowPart = (run, i) => (i === run.steps.length ? (flowHasSum(run) ? run.summary : null) : run.steps[i] || null);
+/** Akışın o an yürüyen parçasının sırası */
+const flowAt = (run) => (flowInSum(run) ? flowSumAt(run) : run.at);
+const flowSumMeta = (run) => (run.summary.engine ? flowEngineName(run.summary) : T('adımlar bitince'));
+const flowStepState = (run, i) => (run.status === 'waiting' && i === run.at ? 'wait' : flowPart(run, i)?.status || 'pending');
 const flowStateLabel = (st, s) => (st === 'running' && flowIsWait(s) ? T('Bekliyor')
   : { pending: T('Sırada'), running: T('Çalışıyor'), done: T('Bitti'), wait: T('Onayınızı bekliyor'), error: T('Hata'), stopped: T('Durduruldu'), interrupted: T('Yarım kaldı'), skipped: T('Atlandı: akış başka yoldan sürdü') }[st] || '');
 
@@ -5361,13 +5374,18 @@ const flowStepMeta = (s) => (flowIsWait(s)
   ? [T('{t} bekleme', { t: flowWaitText(s.wait) }), s.status === 'running' && s.until ? T('bitiş {time}', { time: flowClock(s.until, s.wait < 600) }) : ''].filter(Boolean).join(' · ')
   : `${flowEngineName(s)} · ${s.work === 'agent' ? 'Agent' : 'Ask'}`);
 
-/** Oturum hangi çalıştırmanın hangi adımı? Aynı oturumda süren adımlarda en son başlayan adım */
+/**
+ * Oturum hangi çalıştırmanın hangi adımı? Aynı oturumda süren adımlarda en son başlayan adım. Oturum akışın sonuç
+ * oturumuysa index adım sayısıdır (flowSumAt).
+ */
 function flowStepOf(sessionId, liveId) {
   if ((!sessionId && !liveId) || !state.flowRuns) return null;
+  const mine = (s) => (sessionId && s.sessionId === sessionId) || (liveId && s.liveId === liveId);
   for (let n = state.flowRuns.length - 1; n >= 0; n--) {
     const run = state.flowRuns[n];
     let index = -1;
-    run.steps.forEach((s, i) => { if (s.status !== 'pending' && ((sessionId && s.sessionId === sessionId) || (liveId && s.liveId === liveId))) index = i; });
+    run.steps.forEach((s, i) => { if (s.status !== 'pending' && mine(s)) index = i; });
+    if (flowHasSum(run) && run.summary.status !== 'pending' && mine(run.summary)) index = flowSumAt(run);
     if (index >= 0) return { run, index };
   }
   return null;
@@ -5375,37 +5393,42 @@ function flowStepOf(sessionId, liveId) {
 
 function flowStepDot(run, i) {
   const st = flowStepState(run, i);
-  const inner = st === 'done' ? icon(ICONS.check) : st === 'wait' ? icon(ICONS.pause) : st === 'running' ? el('span', { class: 'spin' }) : st === 'error' ? '!' : st === 'skipped' ? '–' : String(i + 1);
-  return el('span', { class: `flow-dot ${st}`, title: flowStateLabel(st, run.steps[i]) }, inner);
+  const inner = st === 'done' ? icon(ICONS.check) : st === 'wait' ? icon(ICONS.pause) : st === 'running' ? el('span', { class: 'spin' }) : st === 'error' ? '!' : st === 'skipped' ? '–'
+    : i === flowSumAt(run) ? icon(ICONS.sum) : String(i + 1);
+  return el('span', { class: `flow-dot ${st}`, title: flowStateLabel(st, flowPart(run, i)) }, inner);
 }
 
-/** Adımın oturumunu açar; adım henüz oturum açmadıysa false */
+/** Adımın (ya da i adım sayısıysa sonuç oturumunun) oturumunu açar; henüz oturum açılmadıysa false */
 function openFlowStep(run, i) {
-  const s = run?.steps[i];
+  const s = run ? flowPart(run, i) : null;
   if (!s || (!s.sessionId && !s.liveId)) return false;
   const live = state.running.find((r) => (s.sessionId && r.sessionId === s.sessionId) || (s.liveId && r.liveId === s.liveId));
   if (flowsDlg.open) flowsDlg.close();
   openSession({ sessionId: s.sessionId || live?.sessionId || null, liveId: live?.liveId || s.liveId || null, cwd: run.cwd, engine: s.engine, local: s.local });
   return true;
 }
-/** Çalıştırmanın gösterilecek adımı: sıradaki adım oturum açtıysa o, değilse oturumu olan son adım */
+/**
+ * Çalıştırmanın gösterilecek parçası: sonuç oturumu açıldıysa o (akışın tamamı oradadır); değilse sıradaki adım oturum
+ * açtıysa o, o da yoksa oturumu olan son adım
+ */
 function flowCurrentStep(run) {
+  if (flowHasSum(run) && (run.summary.sessionId || run.summary.liveId)) return flowSumAt(run);
   for (let i = run.at; i >= 0; i--) if (run.steps[i].sessionId || run.steps[i].liveId) return i;
   return -1;
 }
 
 function setFlows(flows, runs) {
-  const before = new Map(state.flowRuns.map((r) => [r.id, r.at]));
+  const before = new Map(state.flowRuns.map((r) => [r.id, flowAt(r)]));
   const here = flowStepOf(state.sessionId, state.liveId);
   state.flows = Array.isArray(flows) ? flows : [];
   state.flowRuns = Array.isArray(runs) ? runs : [];
   const n = state.flowRuns.filter((r) => r.status === 'running' || r.status === 'waiting').length;
   $('#flowsCount').hidden = !n;
   $('#flowsCount').textContent = String(n);
-  // Bakılan adım bitti ve akış sıradaki adıma geçti: o adım oturumunu açınca ekran onu izler
+  // Bakılan adım bitti ve akış sıradaki adıma (ya da sonuç oturumuna) geçti: o, oturumunu açınca ekran onu izler
   if (here) {
     const now = state.flowRuns.find((r) => r.id === here.run.id);
-    if (now && now.at > here.index && before.get(now.id) === here.index) flowsUi.follow = { runId: now.id, index: now.at };
+    if (now && flowAt(now) > here.index && before.get(now.id) === here.index) flowsUi.follow = { runId: now.id, index: flowAt(now) };
   }
   followFlow();
   renderFlowStrip();
@@ -5416,10 +5439,12 @@ function followFlow() {
   if (!f) return;
   const run = state.flowRuns.find((r) => r.id === f.runId);
   const here = flowStepOf(state.sessionId, state.liveId);
-  // Beklenen adım bir bekleme adımıydı ve bitti: ekran ondan sonraki adımın oturumunu izler (atlanan adımlar geçilir)
-  if (run && run.at > f.index && run.steps.slice(f.index, run.at).every((s) => flowIsWait(s) || s.status === 'skipped')) f.index = run.at;
+  // Beklenen adım bir bekleme adımıydı ve bitti: ekran ondan sonraki adımın (adım kalmadıysa sonuç oturumunun) oturumunu
+  // izler (atlanan adımlar geçilir)
+  const at = run ? flowAt(run) : -1;
+  if (run && at > f.index && run.steps.slice(f.index, at).every((s) => flowIsWait(s) || s.status === 'skipped')) f.index = at;
   // Kullanıcı başka bir oturuma geçtiyse ya da akış durduysa izleme biter
-  if (!run || run.at !== f.index || run.status !== 'running' || here?.run.id !== f.runId) { flowsUi.follow = null; return; }
+  if (!run || at !== f.index || run.status !== 'running' || here?.run.id !== f.runId) { flowsUi.follow = null; return; }
   if (openFlowStep(run, f.index)) flowsUi.follow = null;
 }
 /** Sunucunun bir işlemin cevabında verdiği çalıştırmayı hemen uygular (ardından "state" olayı da gelir) */
@@ -5470,7 +5495,7 @@ async function approveFlow(id, output, decision) {
   const r = await sCall(`/api/flow-runs/${id}/approve`, { ...(typeof output === 'string' ? { output } : {}), ...(Number.isInteger(decision) ? { decision } : {}) });
   applyFlowRun(r.run);
   if (!r.ok) { notice(flowError(r)); return false; }
-  openFlowStep(r.run, r.run.at);
+  openFlowStep(r.run, flowAt(r.run));
   return true;
 }
 async function stopFlow(run) {
@@ -5482,7 +5507,7 @@ async function resumeFlow(run) {
   const r = await sCall(`/api/flow-runs/${run.id}/resume`, {});
   applyFlowRun(r.run);
   if (!r.ok) return notice(flowError(r));
-  openFlowStep(r.run, r.run.at);
+  openFlowStep(r.run, flowAt(r.run));
 }
 async function removeFlowRun(run) {
   if (!confirm(T('"{name}" çalıştırması ve adım çıktıları silinsin mi? Adımların oturumları listede kalır.', { name: run.name }))) return;
@@ -5531,11 +5556,14 @@ function renderFlowStrip() {
   const hit = flowStepOf(state.sessionId, state.liveId);
   if (!hit) { box.hidden = true; box.replaceChildren(); delete box.dataset.sig; return; }
   const { run, index } = hit;
+  const sumAt = flowSumAt(run);
+  const sum = flowHasSum(run) ? run.summary : null;
   // Oturumun kayıtlı başlığı adım bitene kadar ilk mesajdır; üstte akışın ve adımın adı görünür
-  dom.sessionTitle.textContent = `${run.name} · ${index + 1}. ${run.steps[index].name}`;
+  dom.sessionTitle.textContent = index === sumAt ? `${run.name} · ${T('Sonuç')}` : `${run.name} · ${index + 1}. ${run.steps[index].name}`;
   // Oturum listesi her yenilendiğinde buraya gelinir; şerit yalnızca bir şey değiştiyse yeniden çizilir (düğmeler
   // tıklanırken yerinden oynamasın)
-  const sig = JSON.stringify([run.id, run.name, run.status, run.at, run.error, index, getLang(), run.steps.map((s) => [s.name, s.status, s.sessionId, s.liveId, s.error, flowStepMeta(s), s.decision])]);
+  const sig = JSON.stringify([run.id, run.name, run.status, run.at, run.error, index, getLang(), run.steps.map((s) => [s.name, s.status, s.sessionId, s.liveId, s.error, flowStepMeta(s), s.decision]),
+    sum && [sum.status, sum.sessionId, sum.liveId, sum.error, flowSumMeta(run)]]);
   if (!box.hidden && box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const n = run.at + 1;
@@ -5549,6 +5577,13 @@ function renderFlowStrip() {
       title: `${i + 1}. ${s.name}\n${flowStateLabel(st, s)}${s.error ? `: ${s.error}` : ''}`, onclick: () => openFlowStep(run, i),
     }, flowStepDot(run, i), el('span', { class: 'flow-step-text' }, el('b', { text: s.name }), el('small', { text: flowStepMeta(s) }))));
   });
+  // Sonuç oturumu: adımlar bitince çıktıları burada derlenir (adımlar sürerken sırada bekler)
+  if (sum) {
+    steps.append(el('span', { class: 'flow-line' }), el('button', {
+      class: `flow-step ${sum.status} ${index === sumAt ? 'current' : ''}`, type: 'button', disabled: !(sum.sessionId || sum.liveId),
+      title: `${T('Sonuç: adımların çıktıları tek oturumda derlenir')}\n${flowStateLabel(sum.status, sum)}${sum.error ? `: ${sum.error}` : ''}`, onclick: () => openFlowStep(run, sumAt),
+    }, flowStepDot(run, sumAt), el('span', { class: 'flow-step-text' }, el('b', { text: T('Sonuç') }), el('small', { text: flowSumMeta(run) }))));
+  }
   const side = run.status === 'running' ? act(T('Akışı durdur'), () => stopFlow(run))
     : run.status === 'done' ? el('span', { class: 'flow-done', text: T('Akış tamamlandı') }) : null;
   const banner = (kind, title, hint, ...buttons) => el('div', { class: `flow-banner ${kind}` },
@@ -5557,6 +5592,7 @@ function renderFlowStrip() {
   // Onay bekleyen dallı adım: yapay zekânın kararı seçili gelir, kullanıcı başka yol seçebilir; karar anlaşılamadıysa
   // yol seçilmeden onaylanamaz
   const cur = run.steps[run.at];
+  const inSum = flowInSum(run);
   const picker = flowDecisionPicker(run);
   const decided = Number.isInteger(cur.decision);
   const to = flowNext(run.steps, run.at);
@@ -5576,12 +5612,13 @@ function renderFlowStrip() {
       : banner('wait', T('{n}. adım bitti, onayınızı bekliyor', { n }),
         T('Onaylarsanız {next}. adım bu çıktıyla başlar. Önce bu oturumda ek istek yazarak çıktıyı yenileyebilirsiniz.', { next: (to < 0 ? run.at + 1 : to) + 1 }),
         act(T('Onayla ve devam et'), () => approveFlow(run.id), 'btn small primary'), ...waitButtons)
+    // Sıra sonuç oturumundaysa adımlar bitmiştir: yeniden denemek yalnızca sonucu yeniden derler
     : run.status === 'error'
-      ? banner('err', T('{n}. adım tamamlanamadı', { n }), run.error, act(T('Yeniden dene'), () => resumeFlow(run), 'btn small primary'))
+      ? banner('err', inSum ? T('Adımlar tamamlandı ama sonuç derlenemedi') : T('{n}. adım tamamlanamadı', { n }), run.error, act(T('Yeniden dene'), () => resumeFlow(run), 'btn small primary'))
       : run.status === 'interrupted'
-        ? banner('', T('Atölye kapandığı için akış {n}. adımda yarım kaldı', { n }), '', act(T('Sürdür'), () => resumeFlow(run), 'btn small primary'))
+        ? banner('', inSum ? T('Atölye kapandığı için sonuç yarım kaldı') : T('Atölye kapandığı için akış {n}. adımda yarım kaldı', { n }), '', act(T('Sürdür'), () => resumeFlow(run), 'btn small primary'))
         : run.status === 'stopped'
-          ? banner('', T('Akış {n}. adımda durduruldu', { n }), '', act(T('Sürdür'), () => resumeFlow(run), 'btn small primary'))
+          ? banner('', inSum ? T('Akış sonuç derlenirken durduruldu') : T('Akış {n}. adımda durduruldu', { n }), '', act(T('Sürdür'), () => resumeFlow(run), 'btn small primary'))
           : null;
   box.replaceChildren(...[el('div', { class: 'flow-row' }, el('span', { class: 'flow-name', title: run.name }, icon(ICONS.route), el('span', { text: run.name })), steps, side), note].filter(Boolean));
   box.hidden = false;
@@ -5605,10 +5642,14 @@ function flowSidebar(dir, rows) {
     const done = run.steps.filter((s) => s.status === 'done').length;
     const total = run.steps.filter((s) => s.status !== 'skipped').length; // akış başka yoldan sürdüğü için atlananlar sayılmaz
     const liveOf = (s) => state.running.find((r) => (s.sessionId && r.sessionId === s.sessionId) || (s.liveId && r.liveId === s.liveId));
+    // Sonuç oturumu adımlardan sonraki satırdır. Akış onunla bitince grup kendiliğinden kapanır (sunucu kapatır): akış
+    // tek satır olur, başlığı sonuç oturumunu açar; adımlar okla yine görünür
+    const sumAt = flowSumAt(run);
+    const parts = flowHasSum(run) ? [...run.steps, run.summary] : run.steps;
     // Grup klasörler gibi açılıp kapanır (ok simgesi); kapalıyken adımlar gizlenir, durum başlıkta özetlenir
     const key = `akis:${run.id}`;
     const closed = state.collapsed.has(key);
-    const asking = closed && run.steps.some((s, i) => liveOf(s)?.waiting && flowStepState(run, i) === 'running');
+    const asking = closed && parts.some((s, i) => liveOf(s)?.waiting && flowStepState(run, i) === 'running');
     const badge = run.status === 'waiting' || asking ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') })
       : run.status === 'error' ? el('span', { class: 'flow-dot error', title: run.error || T('Hata') }, '!')
         : closed && run.status === 'running' ? el('span', { class: 's-badge run', title: T('Çalışıyor') }, el('span', { class: 'spin' })) : null;
@@ -5617,14 +5658,17 @@ function flowSidebar(dir, rows) {
     nodes.push(el('button', { class: `session-item flow-head ${closed && here?.run.id === run.id ? 'active' : ''}`, type: 'button', title: run.name, onclick: () => openFlowStep(run, flowCurrentStep(run)) },
       el('span', { class: `p-chevron flow-chevron ${closed ? '' : 'open'}`, role: 'button', title: T(closed ? 'Aç' : 'Kapat'), 'aria-expanded': String(!closed), onclick: toggle }, icon(ICONS.chevron)),
       el('span', { class: 's-job' }, icon(ICONS.route)), el('span', { class: 's-title', text: run.name }), badge, el('span', { class: 's-time', text: `${done}/${total}` })));
-    run.steps.forEach((s, i) => {
+    parts.forEach((s, i) => {
       for (const r of rows) if ((s.sessionId && r.id === s.sessionId) || (s.liveId && (r.liveId === s.liveId || r.run?.liveId === s.liveId))) used.add(r);
       if (closed) return; // adımların oturumları yine akışa aittir (sıradan satır olarak görünmez)
       const live = liveOf(s);
       const active = here?.run.id === run.id && here.index === i;
       const can = Boolean(s.sessionId || s.liveId);
-      nodes.push(el('button', { class: `session-item flow-item ${active ? 'active' : ''} ${s.status === 'skipped' ? 'skipped' : ''}`, type: 'button', disabled: !can, title: `${i + 1}. ${s.name}\n${flowStepMeta(s)} · ${flowStateLabel(flowStepState(run, i), s)}`, onclick: () => openFlowStep(run, i) },
-        flowStepDot(run, i), el('span', { class: 's-title', text: s.name }),
+      const sum = i === sumAt;
+      const name = sum ? T('Sonuç') : s.name;
+      nodes.push(el('button', { class: `session-item flow-item ${active ? 'active' : ''} ${s.status === 'skipped' ? 'skipped' : ''}`, type: 'button', disabled: !can,
+        title: `${sum ? name : `${i + 1}. ${name}`}\n${sum ? flowSumMeta(run) : flowStepMeta(s)} · ${flowStateLabel(flowStepState(run, i), s)}`, onclick: () => openFlowStep(run, i) },
+        flowStepDot(run, i), el('span', { class: 's-title', text: name }),
         // Adımın oturumu bir izin sorusunda bekliyorsa (dosya düzenleme, komut…)
         live?.waiting && flowStepState(run, i) === 'running' ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') }) : null));
     });
@@ -5644,6 +5688,13 @@ const renderFlows = () => ({ form: renderFlowForm, start: renderFlowStart, out: 
 
 function flowRunStatus(r) {
   const n = r.at + 1;
+  // Adımlar bitti, sıra sonuç oturumunda
+  if (flowInSum(r)) {
+    return r.status === 'running' ? { text: T('Adımlar bitti, sonuç derleniyor'), kind: '' }
+      : r.status === 'error' ? { text: T('Adımlar tamamlandı ama sonuç derlenemedi: {error}', { error: r.error || '?' }), kind: 'err' }
+        : r.status === 'interrupted' ? { text: T('Atölye kapandığı için sonuç yarım kaldı'), kind: 'err' }
+          : { text: T('Akış sonuç derlenirken durduruldu'), kind: '' };
+  }
   switch (r.status) {
     case 'running': return flowIsWait(r.steps[r.at])
       ? { text: T('{n}/{total}. adım bekliyor: {meta}', { n, total: r.steps.length, meta: flowStepMeta(r.steps[r.at]) }), kind: '' }
@@ -5943,7 +5994,7 @@ function editFlow(flow) {
   const blank = () => ({ key: '', name: '', ekey: first?.key || 'copilot', work: 'ask', session: 'new', gate: 'auto', links: [], prompt: '', wait: 0, next: '', routes: [] });
   flowsUi.form = flow
     ? {
-      id: flow.id, name: flow.name, cwd: flow.cwd, inputs: flow.inputs.map((x) => ({ ...x })),
+      id: flow.id, name: flow.name, cwd: flow.cwd, inputs: flow.inputs.map((x) => ({ ...x })), summary: flow.summary !== false,
       steps: flow.steps.map((s) => (flowIsWait(s)
         ? { ...blank(), key: s.key, name: s.name, wait: s.wait, next: s.next || '' }
         : {
@@ -5951,7 +6002,7 @@ function editFlow(flow) {
           next: s.next || '', routes: (s.routes || []).map((r) => ({ when: r.when, to: r.to || '' })),
         })),
     }
-    : { id: null, name: '', cwd: state.selectedProject || state.cwd || state.config.generalDir, inputs: [], steps: [blank()] };
+    : { id: null, name: '', cwd: state.selectedProject || state.cwd || state.config.generalDir, inputs: [], summary: true, steps: [blank()] };
   flowsUi.form.blank = blank;
   flowsUi.open = flow ? -1 : 0;
   flowsUi.error = '';
@@ -6147,6 +6198,11 @@ function renderFlowForm() {
         el('small', { class: 'job-hint', text: T('Dal eklerseniz yapay zekâ adımın sonunda, bulduklarına göre bu durumlardan hangisinin geçerli olduğuna karar verir ve akış o dalın hedefinden sürer; hiçbiri geçerli değilse "Sonra"daki yoldan sürer. Arada kalan adımlar atlanır. Karar anlaşılamazsa akış durur ve size sorar; "Onayımı bekle" seçiliyse kararı her seferinde siz onaylar ya da değiştirirsiniz.') }))));
   });
 
+  // Sonuç oturumu: adımlar bitince çıktıları tek oturumda derlenir (bkz. src/akis.js)
+  const sumBox = el('input', { type: 'checkbox' });
+  sumBox.checked = f.summary !== false;
+  sumBox.onchange = () => { f.summary = sumBox.checked; };
+
   $('#flowsBody').replaceChildren(...[
     flowsUi.note ? sNote(flowsUi.note) : null,
     sField(T('Akışın adı'), name),
@@ -6165,6 +6221,9 @@ function renderFlowForm() {
         flowsUi.open = f.steps.length - 1;
         renderFlowForm();
       } })),
+    el('div', { class: 'links-field' },
+      el('label', { class: 'job-check' }, sumBox, el('span', { text: T('Akış bitince sonucu tek oturumda derle') })),
+      el('small', { class: 'job-hint', text: T('Adımlar bitince çıktıları "Sonuç" adlı yeni bir oturumda derlenir: akışın tamamını oradan okur, işi orada sürdürürsünüz. Sonucu, çalışan son adımın yapay zekâsı yazar (bir istek daha); yalnızca okur, yeni iş yapmaz. Tek adım çalıştıysa oturum açılmaz.') })),
     flowsUi.error ? sNote(flowsUi.error, 'err') : null,
     el('div', { class: 'links-actions' },
       el('button', { class: 'btn primary', type: 'button', text: T('Kaydet'), onclick: () => saveFlow(false) }),
@@ -6179,7 +6238,7 @@ async function saveFlow(run) {
   ensureFlowKeys(f);
   const opts = flowEngineOptions();
   const body = {
-    id: f.id || undefined, name: f.name, cwd: f.cwd, inputs: f.inputs,
+    id: f.id || undefined, name: f.name, cwd: f.cwd, inputs: f.inputs, summary: f.summary !== false,
     steps: f.steps.map((s) => {
       if (flowIsWait(s)) return { key: s.key || undefined, name: s.name, wait: s.wait, next: s.next || undefined };
       const o = opts.find((x) => x.key === s.ekey);
