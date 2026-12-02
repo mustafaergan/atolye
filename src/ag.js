@@ -5,8 +5,10 @@
 //   - Sertifika: sistemin (Windows / macOS) sertifika deposu Node'un varsayılan listesine eklenir. TLS denetimi yapan
 //     şirket ağlarında şirketin kök sertifikası böylece tanınır. Node bunu desteklemiyorsa (eski sürüm) sessizce geçilir.
 //   - Proxy: Atölye'nin kendi ayarı (Bağlantılar > Proxy: COPILOT_PROXY) ya da bilgisayarın HTTPS_PROXY / HTTP_PROXY
-//     değişkeni. NO_PROXY (ve COPILOT_NO_PROXY) listesindeki adreslere doğrudan gidilir. Proxy yoksa Node'un kendi fetch'i.
+//     değişkeni. NO_PROXY (ve COPILOT_NO_PROXY) listesindeki adreslere, bu bilgisayara / iç ağ IP'lerine ve adı iç ağdaki
+//     bir adrese çözülen sunuculara doğrudan gidilir. Proxy yoksa Node'un kendi fetch'i.
 import tls from 'node:tls';
+import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -62,11 +64,70 @@ export function proxyFor(url, env = process.env) {
   return buildProxyUrl(p);
 }
 
-/** fetch ile aynı biçim; gerekirse proxy üzerinden. env: oturumun ortamı (NO_PROXY'si oturuma özgü olabilir) */
+/** Özel (iç ağ) adresi mi: isLocalHost'un IPv4 aralıkları; IPv6'da ::1, fc00::/7 ve fe80::/10 */
+function isPrivateAddress(ip) {
+  const a = String(ip || '').toLowerCase().replace(/^::ffff:/, '');
+  if (net.isIPv4(a)) return isLocalHost(a);
+  return a === '::1' || /^f[cd][0-9a-f]{2}:/.test(a) || /^fe[89ab][0-9a-f]:/.test(a);
+}
+
+const LOOKUP_TTL = 5 * 60_000;
+const LOOKUP_WAIT = 1500;
+const systemLookup = (host) => dns.promises.lookup(host, { all: true });
+let lookup = systemLookup;
+const lookups = new Map(); // ad -> { at, value: Promise<boolean> }
+/** Testler için: ad çözümlemesini değiştirir. (ad) -> [{ address }] */
+export function setLookup(fn) { lookup = fn || systemLookup; lookups.clear(); }
+
+/**
+ * Sunucunun adı iç ağdaki bir adrese mi çözülüyor (ör. şirketin kendi model gateway'i)? Öyleyse yerel IP'ler gibi
+ * proxy'ye gönderilmez: internete çıkış proxy'si iç sunuculara çoğu zaman ulaşamaz, onlar zaten doğrudan çalışır.
+ * Ad bu bilgisayarda çözülemiyorsa ya da ad sunucusu geç cevap veriyorsa "hayır" sayılır (adı proxy çözer).
+ */
+function resolvesPrivate(host) {
+  if (net.isIP(host)) return Promise.resolve(false); // IP'ler proxyFor'da (isLocalHost) ele alındı
+  let hit = lookups.get(host);
+  if (!hit || Date.now() - hit.at > LOOKUP_TTL) {
+    const value = Promise.resolve().then(() => lookup(host))
+      .then((list) => Array.isArray(list) && list.length > 0 && list.every((a) => isPrivateAddress(a.address)), () => false);
+    hit = { at: Date.now(), value };
+    lookups.set(host, hit);
+  }
+  return Promise.race([hit.value, new Promise((resolve) => { setTimeout(() => resolve(false), LOOKUP_WAIT).unref(); })]);
+}
+
+/** Gövde ikinci bir denemede yeniden gönderilebilir mi (akış bir kez okunur) */
+const replayable = (body) => body == null || typeof body === 'string' || body instanceof Uint8Array;
+const noted = new Set();
+function noteDirect(host, err) {
+  if (noted.has(host)) return;
+  noted.add(host);
+  console.warn(`[ağ] ${host}: proxy üzerinden bağlanılamadı (${err.status ? `HTTP ${err.status}` : err.code || err.message}); doğrudan bağlanıldı`);
+}
+
+/**
+ * fetch ile aynı biçim; gerekirse proxy üzerinden. env: oturumun ortamı (NO_PROXY'si oturuma özgü olabilir).
+ * Proxy tanımlıyken: adı iç ağa çözülen sunuculara doğrudan gidilir; diğerlerine proxy'den. Proxy yolunda bağlantı
+ * hiç kurulamadıysa (hedefe bir şey gönderilmeden: proxy reddetti, proxy'ye ulaşılamadı, tünelde TLS kurulamadı) istek
+ * bir kez de doğrudan denenir; o da olmazsa proxy'nin hatası döner.
+ */
 export async function agFetch(url, opts = {}, env = process.env) {
   const proxy = proxyFor(url, env);
   if (!proxy) return fetch(url, opts);
-  return proxyFetch(url, opts, proxy);
+  const host = new URL(url).hostname;
+  if (env.ATOLYE_PROXY_YEREL !== '1' && await resolvesPrivate(host)) return fetch(url, opts);
+  try {
+    return await proxyFetch(url, opts, proxy);
+  } catch (err) {
+    if (!err?.notSent || opts.signal?.aborted || !replayable(opts.body)) throw err;
+    let res;
+    try { res = await fetch(url, opts); } catch (direct) {
+      if (opts.signal?.aborted) throw direct;
+      throw err;
+    }
+    noteDirect(host, err);
+    return res;
+  }
 }
 
 // Proxy üzerinden istek, ek kütüphane olmadan (node:http CONNECT tüneli). Ek bir npm paketi gerekmesin diye:
@@ -110,19 +171,26 @@ export async function proxyFetch(url, opts = {}, proxy) {
   // http ve https adresleri CONNECT tüneliyle gider (önceki undici ProxyAgent davranışı)
   const secure = u.protocol === 'https:';
   const port = Number(u.port) || (secure ? 443 : 80);
-  const socket = await openTunnel(p, u.hostname, port, signal);
+  // notSent: hata, hedefe hiçbir şey gönderilmeden oluştu (agFetch bu durumda bir kez doğrudan dener)
+  const socket = await openTunnel(p, u.hostname, port, signal).catch((err) => { throw Object.assign(err, { notSent: true }); });
+  let ready = !secure; // https'te: tünelin içinde TLS kuruldu mu
+  // "agent" VERİLMEZ: agent: false Node'a yeni bir Agent kurdurur, o da createConnection'ı yok sayıp hedefe doğrudan
+  // bağlanır (tünel açılır ama istek içinden geçmez). createConnection yalnızca agent yokken kullanılır.
+  // defaultPort: agent olmayınca Node bunu bilmez ve Host başlığına ":443" / ":80" ekler; agent'lı istekteki gibi kalsın
   const req = (secure ? https : http).request({
-    host: u.hostname, port, method, path: `${u.pathname}${u.search}`, headers, signal, agent: false,
+    host: u.hostname, port, defaultPort: secure ? 443 : 80, method, path: `${u.pathname}${u.search}`, headers, signal,
     createConnection: () => {
       if (!secure) return socket;
-      const t = tls.connect({ socket, servername: net.isIP(u.hostname) ? undefined : u.hostname });
+      // host: sertifika, tünelin ucundaki proxy'nin değil hedefin adına (ya da IP'sine) göre doğrulanır
+      const t = tls.connect({ socket, host: u.hostname, servername: net.isIP(u.hostname) ? undefined : u.hostname });
+      t.once('secureConnect', () => { ready = true; });
       t.on('error', () => {}); // hata isteğe (req 'error') ve yanıt akışına yansır; burada süreci düşürmesin
       return t;
     },
   });
   return new Promise((resolve, reject) => {
     // "on": yanıt geldikten sonra akış sırasında gelen ikinci bir hata (bağlantı koptu) dinleyicisiz kalıp sunucuyu düşürmesin
-    req.on('error', reject);
+    req.on('error', (err) => reject(ready ? err : Object.assign(err, { notSent: true })));
     req.once('response', (res) => {
       res.on('error', () => {}); // akışı okuyan taraf hatayı Readable.toWeb üzerinden alır
       const h = new Headers();

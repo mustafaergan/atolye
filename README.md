@@ -423,7 +423,10 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
 - **Proxy** sekmesi, şirket ağı internete proxy üzerinden çıkıyorsa GitHub Copilot için kullanılır: adres, kullanıcı adı,
   parola ve proxy kullanılmayacak adresler girilir; **Kaydet ve sına** proxy üzerinden GitHub'a ulaşılabildiğini denetler.
   Ayar yalnızca Atölye'nin başlattığı Copilot süreçlerine verilir (Claude Code ve diğer programlar etkilenmez) ve `.env`
-  dosyasında `COPILOT_PROXY` / `COPILOT_NO_PROXY` olarak saklanır.
+  dosyasında `COPILOT_PROXY` / `COPILOT_NO_PROXY` olarak saklanır. Atölye'nin kendi dış istekleri de (kendi motorunun
+  model sunucusuna istekleri, Teams, güncelleme denetimi, Oracle istemcisi indirme) bu proxy'den geçer. Proxy
+  kullanılmayacak adreslere, bu bilgisayara ve adı iç ağdaki bir adrese çözülen sunuculara (ör. şirketin kendi model
+  gateway'i) doğrudan gidilir; proxy üzerinden bağlantı kurulamazsa model ve Teams istekleri bir kez de doğrudan denenir.
 - Bağlantı kurulduktan sonra mesaj kutusunun altında bir **Bağlantı** seçicisi belirir. Bir bağlantı (ör. Jira) seçiliyken
   yazdığınız soruya, yapay zekânın o bağlantının araçlarını kullanması için kısa bir not eklenir.
 - Copilot oturumunda bir bağlantı seçiliyken görünen **Veri getir** düğmesi, veriyi yapay zekâya bırakmadan Atölye'nin kendisine çektirir:

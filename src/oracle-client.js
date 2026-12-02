@@ -173,10 +173,12 @@ export async function httpsGet(url, env = process.env, redirects = 5, headers = 
   const proxy = parseProxy(env.COPILOT_PROXY) || parseProxy(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy);
   const socket = proxy ? await openTunnel(proxy, `${u.hostname}:${u.port || 443}`) : null;
   const res = await new Promise((resolve, reject) => {
+    // Tünel varken "agent" verilmez: agent: false ile Node yeni bir Agent kurar, o da createConnection'ı yok sayıp
+    // hedefe doğrudan bağlanır (tünel açılır ama istek içinden geçmez). createConnection yalnızca agent yokken kullanılır.
     const req = https.request({
-      host: u.hostname, port: u.port || 443, path: `${u.pathname}${u.search}`, method: 'GET', agent: false,
+      host: u.hostname, port: u.port || 443, defaultPort: 443, path: `${u.pathname}${u.search}`, method: 'GET',
       headers: { 'user-agent': 'atolye', accept: '*/*', ...headers },
-      ...(socket ? { createConnection: () => tls.connect({ socket, servername: u.hostname }) } : {}),
+      ...(socket ? { createConnection: () => tls.connect({ socket, servername: u.hostname }) } : { agent: false }),
     }, resolve);
     req.setTimeout(60_000, () => req.destroy(new Error('sunucu cevap vermedi (zaman aşımı)')));
     req.on('error', reject);

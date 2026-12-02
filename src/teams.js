@@ -107,8 +107,10 @@ export function getViaProxy(proxy, url, headers, timeoutMs = 30_000) {
       const code = /^HTTP\/\d\.\d (\d{3})/.exec(head.toString('latin1'))?.[1];
       if (code !== '200') return done(Object.assign(new Error(`proxy bağlantıyı reddetti (HTTP ${code || '?'})`), { code: code === '407' ? 'PROXY_AUTH' : 'PROXY_REFUSED' }));
       socket.setTimeout(0);
+      // "agent" verilmez: agent: false ile Node yeni bir Agent kurar, o da createConnection'ı yok sayıp Graph'e doğrudan
+      // bağlanır (tünel açılır ama istek içinden geçmez). createConnection yalnızca agent yokken kullanılır.
       const req = https.request({
-        host: u.hostname, path: `${u.pathname}${u.search}`, method: 'GET', headers, agent: false,
+        host: u.hostname, defaultPort: 443, path: `${u.pathname}${u.search}`, method: 'GET', headers,
         createConnection: () => tls.connect({ socket, servername: u.hostname }),
       }, (res) => {
         const chunks = [];
@@ -127,9 +129,18 @@ export function getViaProxy(proxy, url, headers, timeoutMs = 30_000) {
 async function defaultTransport(url, headers) {
   trustSystemCertificates();
   const proxy = proxyFor();
-  if (proxy) return getViaProxy(proxy, url, headers);
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(30_000), redirect: 'error' });
-  return { status: res.status, text: await res.text() };
+  const direct = async () => {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(30_000), redirect: 'error' });
+    return { status: res.status, text: await res.text() };
+  };
+  if (!proxy) return direct();
+  try {
+    return await getViaProxy(proxy, url, headers);
+  } catch (err) {
+    // Proxy üzerinden cevap alınamadıysa bir kez de doğrudan denenir (yalnızca GET; kimi ağlarda Microsoft 365
+    // adreslerine proxy'siz çıkılır). O da olmazsa proxy'nin hatası söylenir.
+    try { return await direct(); } catch { throw err; }
+  }
 }
 
 let transport = defaultTransport;
