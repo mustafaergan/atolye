@@ -436,8 +436,9 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
 - Copilot oturumunda (her modda) bir bağlantı seçiliyken soru sorulduğunda akış şöyledir: yapay zekâ soruyu yorumlar
   ve hangi veriye ihtiyacı olduğunu yazar → Atölye isteği gösterir ve onayınızla kayıtlı bağlantı üzerinden REST ile
   getirir → veri yapay zekâya geri gönderilir ve soru yanıtlanır. İşlemlerin çoğu yalnızca okur; her istek için onay
-  sorulur (okuma için oturum boyunca izin verilebilir). Değişiklik yapan işlemler (Jira'da kayıt açma
-  `jira_create_issue` ve kaydın durumunu değiştirme `jira_transition`; Bitbucket'ta dal oluşturma ve silme `bitbucket_create_branch`, `bitbucket_delete_branch`) aynı
+  sorulur (okuma için oturum boyunca izin verilebilir). Değişiklik yapan işlemler (Jira'da kayda yorum ekleme
+  `jira_add_comment`, kayıt açma `jira_create_issue` ve kaydın durumunu değiştirme `jira_transition`; Bitbucket'ta dal
+  oluşturma ve silme `bitbucket_create_branch`, `bitbucket_delete_branch`) aynı
   yoldan istenir, ama yapılacak işlem her seferinde gösterilir ve siz onaylamadan hiçbir şey yapılmaz; "sormadan"
   seçeneği yoktur. Claude Code'da aynı iş MCP araçlarıyla doğrudan yapılır.
 - **Tarayıcı** sekmesi, yapay zekânın bir tarayıcıyı sürmesini sağlar (sayfa açma, tıklama, form doldurma, ekran
@@ -528,7 +529,9 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   olarak eklenir; aynı klasörde birden fazla depo olunca o kök klasör de proje olarak eklenir (depoların tümü hakkında oradan soru sorulur).
 - Her sekmede **Yapay zekâdan yardım al** düğmesi, hazır bir soruyla klasörsüz sohbet açar; bir hata çıktığında
   **Bu hatayı yapay zekâya sor** düğmesi hatayı soruya ekler.
-- Araçlar: `jira_search`, `jira_get_issue`, `jira_add_comment`, `jira_create_issue` (yeni kayıt açar: proje anahtarla
+- Araçlar: `jira_search`, `jira_get_issue`, `jira_add_comment` (kayda yorum ekler; metin Jira'da yazıldığı gibi
+  görünür, bu yüzden yapay zekâya Markdown yerine düz metin ya da Jira'nın kendi biçimini kullanması söylenir),
+  `jira_create_issue` (yeni kayıt açar: proje anahtarla
   ya da adla, tür Türkçe ya da İngilizce adıyla verilebilir; projenin zorunlu tuttuğu ek alanlar eksikse Jira'nın
   söylediği alanlar aktarılır), `jira_transition` (kaydın durumunu değiştirir: "ABC-123'ü Start Development yap" gibi;
   geçiş adıyla ya da varılacak durumun adıyla verilir, o an yapılabilecek geçişler `jira_get_issue` çıktısında yazar,

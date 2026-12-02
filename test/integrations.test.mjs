@@ -19,6 +19,7 @@ const { errorSummary, htmlToText } = await import('../src/atlassian.js');
 // Sahte şirket içi (Data Center) sunucu: Bearer anahtarını denetler
 const seen = [];
 const posted = []; // Jira'ya açılması istenen kayıtların gövdeleri
+const commented = []; // Jira kayıtlarına eklenmesi istenen yorumlar: [kayıt anahtarı, metin]
 let whoamiName = 'deneme';
 let reposVisible = true;
 // Bitbucket dalları ve onlara yapılan yazma istekleri: [yöntem + uç, gövde, XSRF başlığı]
@@ -78,6 +79,18 @@ ikinci satır`]],
       if (t.name === 'Block') { res.statusCode = 400; return json({ errorMessages: ['Kayıt birine atanmış olmalı'], errors: {} }); }
       workflow.status = t.to.name;
       res.statusCode = 204; res.end();
+    });
+  }
+  // Jira'ya yorum: olmayan kayıtta Jira kendi mesajıyla reddeder
+  if (req.method === 'POST' && /^\/rest\/api\/2\/issue\/[^/]+\/comment$/.test(u.pathname)) {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    return req.on('end', () => {
+      const key = decodeURIComponent(u.pathname.split('/')[5]);
+      if (key === 'YOK-1') { res.statusCode = 404; return json({ errorMessages: ['Issue Does Not Exist'], errors: {} }); }
+      commented.push([key, JSON.parse(raw).body]);
+      res.statusCode = 201;
+      json({ id: '501' });
     });
   }
   // Jira'da kayıt açma: proje anahtarla ya da adla bulunur, türler projeden okunur
@@ -319,20 +332,32 @@ test('Graylog test ve prod ayrı bağlantılardır: ayrı adres, belirteç ve ar
 test('veri getirme (REST): yalnızca okuma işlemleri sunulur ve Atölye tarafından çalıştırılır', async () => {
   integrations.save('jira', { url: base, token: 'gizli-anahtar' });
   const tools = integrations.readTools('jira');
-  assert.deepEqual(tools.map((t) => t.name), ['jira_search', 'jira_get_issue'], 'yorum ekleme (yazma) sunulmaz');
+  assert.deepEqual(tools.map((t) => t.name), ['jira_search', 'jira_get_issue'], 'yazan işlemler (yorum ekleme, kayıt açma) "veri getir"de sunulmaz');
   assert.deepEqual(tools[1].required, ['key']);
   assert.ok(tools[1].properties.key.description);
   const ok = await integrations.runReadTool('jira_get_issue', { key: 'ABC-1' });
   assert.equal(ok.ok, true);
   assert.match(ok.text, /ABC-1: Port hatası/);
-  assert.deepEqual(await integrations.runReadTool('jira_add_comment', { key: 'ABC-1', body: 'x' }), { ok: false, text: 'Bu işlem değişiklik yapar; buradan çalıştırılamaz' });
+  assert.deepEqual(await integrations.runReadTool('jenkins_trigger_build', { job: 'x' }), { ok: false, text: 'Bu işlem değişiklik yapar; buradan çalıştırılamaz' });
   assert.equal((await integrations.runReadTool('jira_get_issue', {})).ok, false);
   assert.equal((await integrations.runReadTool('uydurma', {})).ok, false);
   assert.deepEqual(integrations.readTools('confluence'), [], 'kurulmamış bağlantıda işlem yok');
 
-  // Copilot oturumunun istek yolu (writes): kayıt açma ve durum değiştirme de sunulur ve işaretlidir; yorum ekleme yine sunulmaz
+  // Copilot oturumunun istek yolu (writes): yorum ekleme, kayıt açma ve durum değiştirme de sunulur ve işaretlidir
   const withWrites = integrations.readTools('jira', { writes: true });
-  assert.deepEqual(withWrites.map((t) => [t.name, Boolean(t.write)]), [['jira_search', false], ['jira_get_issue', false], ['jira_create_issue', true], ['jira_transition', true]]);
+  assert.deepEqual(withWrites.map((t) => [t.name, Boolean(t.write)]), [['jira_search', false], ['jira_get_issue', false], ['jira_add_comment', true], ['jira_create_issue', true], ['jira_transition', true]]);
+  assert.match(withWrites[2].description, /Markdown/, 'yorumun biçimi yapay zekâya söylenir');
+  // Yorum ekleme: onaysız çalışmaz (Jira'ya istek gitmez); onayla eklenir, metin olduğu gibi gider
+  const note = { key: 'ABC-2', body: 'h3. Sonuç\n* dal oluşturuldu' };
+  assert.deepEqual(await integrations.runReadTool('jira_add_comment', note), { ok: false, text: 'Bu işlem değişiklik yapar; kullanıcı onayı olmadan çalıştırılamaz' });
+  assert.equal(commented.length, 0);
+  assert.deepEqual(await integrations.runReadTool('jira_add_comment', note, { confirmed: true }), { ok: true, text: `Yorum eklendi: ${base}/browse/ABC-2 (yorum 501)` });
+  assert.deepEqual(commented, [['ABC-2', 'h3. Sonuç\n* dal oluşturuldu']]);
+  const none = await integrations.runReadTool('jira_add_comment', { key: 'YOK-1', body: 'x' }, { confirmed: true });
+  assert.equal(none.ok, false);
+  assert.match(none.text, /Issue Does Not Exist/);
+  assert.equal((await integrations.runReadTool('jira_add_comment', { key: 'ABC-2' }, { confirmed: true })).ok, false, 'metinsiz yorum eklenmez');
+  assert.equal(commented.length, 1);
   // Durum değiştirme de onaysız çalışmaz: geçiş isteği gitmez, kaydın durumu aynı kalır
   moved.length = 0;
   assert.equal((await integrations.runReadTool('jira_transition', { key: 'WF-1', status: 'Start Development' })).ok, false);
@@ -346,7 +371,7 @@ test('veri getirme (REST): yalnızca okuma işlemleri sunulur ve Atölye tarafı
   assert.equal(made.ok, true);
   assert.match(made.text, /^Kayıt açıldı: DP-7/);
   // Onay, istek yoluna açılmamış yazma işlemlerini çalıştırmaz
-  assert.equal((await integrations.runReadTool('jira_add_comment', { key: 'ABC-1', body: 'x' }, { confirmed: true })).ok, false);
+  assert.equal((await integrations.runReadTool('jenkins_trigger_build', { job: 'x' }, { confirmed: true })).ok, false);
   integrations.remove('jira');
 });
 

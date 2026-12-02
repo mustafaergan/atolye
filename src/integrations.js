@@ -309,7 +309,7 @@ export async function test(service) {
  * (kayıtlı bağlantıyla doğrudan REST); sonuç kullanıcının mesajına eklenir. MCP gerektirmez.
  *
  * writes: Copilot oturumunda yapay zekânın Atölye'den isteyebildiği işlemler için. Okuma işlemlerine, istek yoluyla
- * çalıştırılmasına izin verilen yazma işlemleri (TOOLS'ta byRequest; ör. Jira'da kayıt açma) eklenir ve "write" ile
+ * çalıştırılmasına izin verilen yazma işlemleri (TOOLS'ta byRequest; ör. Jira'da kayıt açma, yorum ekleme) eklenir ve "write" ile
  * işaretlenir: arayüz bunları her seferinde kullanıcıya onaylatır.
  */
 export function readTools(service, { local = false, writes = false } = {}) {
