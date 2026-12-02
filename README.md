@@ -437,7 +437,7 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   ve hangi veriye ihtiyacı olduğunu yazar → Atölye isteği gösterir ve onayınızla kayıtlı bağlantı üzerinden REST ile
   getirir → veri yapay zekâya geri gönderilir ve soru yanıtlanır. İşlemlerin çoğu yalnızca okur; her istek için onay
   sorulur (okuma için oturum boyunca izin verilebilir). Değişiklik yapan işlemler (Jira'da kayıt açma
-  `jira_create_issue`; Bitbucket'ta dal oluşturma ve silme `bitbucket_create_branch`, `bitbucket_delete_branch`) aynı
+  `jira_create_issue` ve kaydın durumunu değiştirme `jira_transition`; Bitbucket'ta dal oluşturma ve silme `bitbucket_create_branch`, `bitbucket_delete_branch`) aynı
   yoldan istenir, ama yapılacak işlem her seferinde gösterilir ve siz onaylamadan hiçbir şey yapılmaz; "sormadan"
   seçeneği yoktur. Claude Code'da aynı iş MCP araçlarıyla doğrudan yapılır.
 - **Tarayıcı** sekmesi, yapay zekânın bir tarayıcıyı sürmesini sağlar (sayfa açma, tıklama, form doldurma, ekran
@@ -530,7 +530,9 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   **Bu hatayı yapay zekâya sor** düğmesi hatayı soruya ekler.
 - Araçlar: `jira_search`, `jira_get_issue`, `jira_add_comment`, `jira_create_issue` (yeni kayıt açar: proje anahtarla
   ya da adla, tür Türkçe ya da İngilizce adıyla verilebilir; projenin zorunlu tuttuğu ek alanlar eksikse Jira'nın
-  söylediği alanlar aktarılır), `confluence_search`, `confluence_get_page`,
+  söylediği alanlar aktarılır), `jira_transition` (kaydın durumunu değiştirir: "ABC-123'ü Start Development yap" gibi;
+  geçiş adıyla ya da varılacak durumun adıyla verilir, o an yapılabilecek geçişler `jira_get_issue` çıktısında yazar,
+  geçişin zorunlu tuttuğu alanlar eksikse seçenekleriyle söylenir), `confluence_search`, `confluence_get_page`,
   `bitbucket_list_repos`, `bitbucket_my_review_prs` (reviewer olduğunuz açık PR'lar), `bitbucket_list_pull_requests`, `bitbucket_get_pull_request`, `bitbucket_pr_build_status`, `bitbucket_get_file`,
   `bitbucket_list_branches` (dallar; `filter` ile adında bir metin, ör. Jira anahtarı geçenler), `bitbucket_create_branch`
   (yeni dal; başlangıç verilmezse varsayılan daldan), `bitbucket_delete_branch` (dalı siler: ad birebir eşleşmeli,
@@ -591,7 +593,7 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   - **WebLogic** (REST yönetim arayüzü; kullanıcı adı + parola, yalnızca okuma): `weblogic_servers`,
     `weblogic_applications`, `weblogic_deployments`, `weblogic_datasources`. Parola düz metin saklandığı için
     yönetici hesabı yerine "Monitor" rolünde bir kullanıcı kullanın.
-  Atlassian araçlarından yalnızca `jira_add_comment`, `jira_create_issue`, `bitbucket_create_branch` ve
+  Atlassian araçlarından yalnızca `jira_add_comment`, `jira_create_issue`, `jira_transition`, `bitbucket_create_branch` ve
   `bitbucket_delete_branch` yazar; diğer yazan araçlar gibi önce izin sorarlar.
 - Bilgiler Atölye'de ayrıca saklanmaz; Claude Code ve Copilot CLI'ın MCP sunucularını tuttuğu kendi dosyalarına
   `atolye` adıyla yazılır (`~/.claude.json` ve `~/.copilot/mcp-config.json`). Böylece aynı araçlar terminaldeki

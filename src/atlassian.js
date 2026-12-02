@@ -191,6 +191,12 @@ function findIssueType(types, type) {
   return types.find((t) => fold(t.name) === w) || types.find((t) => group.includes(fold(t.name))) || null;
 }
 
+/** Kaydın o anki durumundan çıkan ve kullanıcının yetkisi olan geçişler (iş akışına göre değişir) */
+const transitionsOf = async (cfg, key, query = '') => (await call(cfg, `${cfg.url}/rest/api/2/issue/${enc(key)}/transitions${query}`)).transitions || [];
+const transitionLabel = (t) => `${t.name}${t.to?.name ? ` (→ ${t.to.name})` : ''}`;
+/** Kaydın şu anki durumu; okunamazsa boş (asıl işi durdurmaz) */
+const statusOf = (cfg, key) => call(cfg, `${cfg.url}/rest/api/2/issue/${enc(key)}?fields=status`).then((i) => i.fields?.status?.name || '', () => '');
+
 export const jira = {
   async whoami(cfg) {
     const me = await call(cfg, `${cfg.url}/rest/api/2/myself`);
@@ -209,7 +215,11 @@ export const jira = {
     }).join('\n');
   },
   async getIssue(cfg, { key }) {
-    const i = await call(cfg, `${cfg.url}/rest/api/2/issue/${enc(key)}?fields=summary,status,assignee,reporter,priority,issuetype,description,comment,labels,created,updated,parent,subtasks,issuelinks,fixVersions`);
+    // Geçişler ayrı uçtan gelir; okunamazsa (eski sürüm, yetki) kaydın kendisi yine gösterilir
+    const [i, moves] = await Promise.all([
+      call(cfg, `${cfg.url}/rest/api/2/issue/${enc(key)}?fields=summary,status,assignee,reporter,priority,issuetype,description,comment,labels,created,updated,parent,subtasks,issuelinks,fixVersions`),
+      transitionsOf(cfg, key).catch(() => []),
+    ]);
     const f = i.fields || {};
     // İlişkili kayıtlar: üst kayıt (alt görevse ya da epik altındaysa), alt görevler ve bağlantılar
     const brief = (x) => `${x.key} [${x.fields?.status?.name || '?'}] ${x.fields?.summary || ''}${x.fields?.issuetype?.name ? ` — ${x.fields.issuetype.name}` : ''}`;
@@ -224,6 +234,7 @@ export const jira = {
       `${i.key}: ${f.summary || ''}`,
       `Adres: ${cfg.url}/browse/${i.key}`,
       `Durum: ${f.status?.name || '?'} | Tür: ${f.issuetype?.name || '?'} | Öncelik: ${f.priority?.name || '?'}`,
+      ...(moves.length ? [`Yapılabilecek durum geçişleri: ${moves.map(transitionLabel).join(', ')}`] : []),
       `Atanan: ${f.assignee?.displayName || 'atanmamış'} | Bildiren: ${f.reporter?.displayName || '?'}`,
       `Oluşturma: ${String(f.created || '').slice(0, 10)} | Güncelleme: ${String(f.updated || '').slice(0, 10)}${f.labels?.length ? ` | Etiketler: ${f.labels.join(', ')}` : ''}${f.fixVersions?.length ? ` | Sürüm: ${f.fixVersions.map((v) => v.name).join(', ')}` : ''}`,
       ...(related.length ? ['', ...related] : []),
@@ -275,6 +286,57 @@ export const jira = {
     }
     if (!created.key) throw new Error('Jira kaydın anahtarını döndürmedi; kaydın açılıp açılmadığını Jira\'dan kontrol edin');
     return `Kayıt açıldı: ${created.key} — "${title}" (${it?.name || String(type).trim()}, ${p.name || p.key} projesi)\nAdres: ${cfg.url}/browse/${created.key}`;
+  },
+  /**
+   * Durum (statü) alanı doğrudan yazılamaz; kaydın iş akışındaki bir geçiş çalıştırılır. Geçiş kimlikleri iş akışına
+   * göre değiştiği için geçiş adıyla ya da vardığı durumun adıyla bulunur.
+   */
+  async transition(cfg, { key, status, fields }) {
+    const k = String(key).trim().toUpperCase();
+    const want = String(status).trim();
+    let extra = fields;
+    if (typeof extra === 'string' && extra.trim()) {
+      try { extra = JSON.parse(extra); } catch { throw new Error('"fields" geçerli bir JSON nesnesi olmalı'); }
+    }
+    extra = extra && typeof extra === 'object' && !Array.isArray(extra) ? extra : {};
+    const list = await transitionsOf(cfg, k, '?expand=transitions.fields');
+    const w = fold(want);
+    // Önce geçişin kendi adı (ya da kimliği), yoksa vardığı durumun adı. Yazan bir işlem olduğu için yaklaşık eşleşme yok
+    const named = list.filter((t) => fold(t.name) === w || String(t.id) === want);
+    const hits = named.length ? named : list.filter((t) => fold(t.to?.name) === w);
+    if (!hits.length) {
+      const now = await statusOf(cfg, k);
+      if (now && fold(now) === w) return `${k} zaten "${now}" durumunda; değişiklik yapılmadı.`;
+      const where = now ? ` (kayıt "${now}" durumunda)` : '';
+      if (!list.length) throw new Error(`${k} kaydında şu an yapılabilecek bir durum geçişi yok${where}: iş akışı izin vermiyor ya da bu kayıtta yetkiniz yok.`);
+      throw new Error(`"${want}" adında bir geçiş ${k} kaydında şu an yapılamıyor${where}. Yapılabilecek geçişler: ${list.map(transitionLabel).join(', ')}. Hangisi olacağını kullanıcıya sorun.`);
+    }
+    if (hits.length > 1) throw new Error(`"${want}" birden fazla geçişle eşleşiyor: ${hits.map((t) => `${transitionLabel(t)} [kimlik ${t.id}]`).join(', ')}. Geçişin adını ya da kimliğini yazarak yeniden deneyin.`);
+    const t = hits[0];
+    // Geçiş ekranının zorunlu tuttuğu alanlar (ör. kapatırken "Resolution"): istek atılmadan, seçenekleriyle söylenir
+    const missing = Object.entries(t.fields || {}).filter(([id, f]) => f.required && !f.hasDefaultValue && extra[id] === undefined);
+    if (missing.length) {
+      const say = ([id, f]) => {
+        const options = (f.allowedValues || []).map((a) => a.name || a.value).filter(Boolean).slice(0, 12);
+        return `${f.name || id} ("${id}"${options.length ? `; seçenekler: ${options.join(', ')}` : ''})`;
+      };
+      throw new Error(`"${t.name}" geçişi şu alanları zorunlu tutuyor: ${missing.map(say).join('; ')}. Değerleri kullanıcıya sorun ve "fields" içinde Jira REST biçiminde gönderin (ör. {"resolution": {"name": "Done"}}).`);
+    }
+    try {
+      await call(cfg, `${cfg.url}/rest/api/2/issue/${enc(k)}/transitions`, { method: 'POST', body: { transition: { id: String(t.id) }, ...(Object.keys(extra).length ? { fields: extra } : {}) } });
+    } catch (err) {
+      // İş akışının koşulları ve doğrulayıcıları (ör. "atanan kişi olmalı") Jira'nın kendi mesajıyla gelir: aynen aktarılır
+      let why = [];
+      try {
+        const j = JSON.parse(err.body);
+        why = [...(j.errorMessages || []), ...Object.entries(j.errors || {}).map(([id, v]) => `${id} (${typeof v === 'string' ? v : JSON.stringify(v)})`)];
+      } catch { /* gövde JSON değil */ }
+      if (err.status === 400 && why.length) throw new Error(`Jira "${t.name}" geçişini kabul etmedi: ${why.join('; ').slice(0, 600)}. Eksik bilgi varsa kullanıcıya sorun; ek alanlar "fields" içinde Jira REST biçiminde gönderilir.`);
+      throw err;
+    }
+    // Jira başarıda boş yanıt döner; kaydın gerçekten vardığı durum yeniden okunur
+    const now = await statusOf(cfg, k);
+    return `${k} artık "${now || t.to?.name || '?'}" durumunda (geçiş: ${t.name})\nAdres: ${cfg.url}/browse/${k}`;
   },
 };
 

@@ -29,6 +29,14 @@ const branches = [
   { id: 'refs/heads/feature/ABC-1-eski', displayId: 'feature/ABC-1-eski', latestCommit: 'cccc000011112222' },
 ];
 const branchOps = [];
+// Jira iş akışı (WF-1 kaydı): duruma göre yapılabilecek geçişler ve gönderilen geçiş isteklerinin gövdeleri
+const CANCEL = { id: '131', name: 'Cancel', to: { name: 'Cancelled' }, fields: { customfield_1: { name: 'Cancel Reason', required: true, allowedValues: [{ value: 'Mükerrer' }, { value: 'Diğer' }] } } };
+const WORKFLOW = {
+  'Ready For Development': [{ id: '21', name: 'Start Development', to: { name: 'Development' }, fields: {} }, CANCEL],
+  Development: [{ id: '31', name: 'Finish', to: { name: 'Test' } }, { id: '32', name: 'Skip Review', to: { name: 'Test' } }, { id: '33', name: 'Block', to: { name: 'Blocked' } }, CANCEL],
+};
+const workflow = { status: 'Ready For Development' };
+const moved = [];
 let branchWrite = true; // false: belirtecin yazma izni yok
 let oldBitbucket = false; // true: dal oluşturma yalnızca dal eklentisinin adresinde (eski sürüm)
 const server = http.createServer((req, res) => {
@@ -51,6 +59,27 @@ ikinci satır`]],
   if (u.pathname === '/rest/api/2/myself') return json({ displayName: 'Deneme Kullanıcı' });
   if (u.pathname === '/rest/api/2/search') return json({ issues: [{ key: 'ABC-1', fields: { summary: `jql=${u.searchParams.get('jql')}`, status: { name: 'Açık' }, issuetype: { name: 'Hata' } } }] });
   if (u.pathname === '/rest/api/2/issue/ABC-1') return json({ key: 'ABC-1', fields: { summary: 'Port hatası', status: { name: 'Açık' }, parent: { key: 'ABC-0', fields: { summary: 'Ana iş', status: { name: 'Sürüyor' }, issuetype: { name: 'Hikâye' } } }, subtasks: [{ key: 'ABC-2', fields: { summary: 'Test yaz', status: { name: 'Yapılacak' } } }], issuelinks: [{ type: { outward: 'engeller', inward: 'engellenir' }, outwardIssue: { key: 'XYZ-5', fields: { summary: 'Sürüm', status: { name: 'Açık' } } } }], fixVersions: [{ name: '2.5.0' }], description: 'Port dolu', comment: { comments: [{ author: { displayName: 'Ali' }, created: '2026-01-02T10:00', body: 'bakıyorum' }] } } });
+  // Jira'da durum yalnızca geçişle değişir: geçişler kaydın o anki durumuna göre listelenir, başarıda yanıt boştur (204)
+  const WF = '/rest/api/2/issue/WF-1';
+  if (u.pathname === WF) return json({ key: 'WF-1', fields: { summary: 'Akış kaydı', status: { name: workflow.status } } });
+  if (u.pathname === `${WF}/transitions` && req.method === 'GET') {
+    const full = u.searchParams.get('expand') === 'transitions.fields';
+    return json({ transitions: (WORKFLOW[workflow.status] || []).map((t) => (full ? t : { id: t.id, name: t.name, to: t.to })) });
+  }
+  if (u.pathname === `${WF}/transitions` && req.method === 'POST') {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    return req.on('end', () => {
+      const b = JSON.parse(raw);
+      moved.push(b);
+      const t = (WORKFLOW[workflow.status] || []).find((x) => x.id === b.transition.id);
+      if (!t) { res.statusCode = 400; return json({ errorMessages: ['Geçiş bu durumda yapılamaz'], errors: {} }); }
+      // İş akışının doğrulayıcısı: Jira nedenini kendi mesajıyla söyler
+      if (t.name === 'Block') { res.statusCode = 400; return json({ errorMessages: ['Kayıt birine atanmış olmalı'], errors: {} }); }
+      workflow.status = t.to.name;
+      res.statusCode = 204; res.end();
+    });
+  }
   // Jira'da kayıt açma: proje anahtarla ya da adla bulunur, türler projeden okunur
   if (u.pathname === '/rest/api/2/project') return json([{ key: 'DP', name: 'Depo' }, { key: 'SIP', name: 'Sipariş Sistemi' }, { key: 'SIA', name: 'Sipariş Arşivi' }]);
   if (u.pathname === '/rest/api/2/project/DP') return json({ key: 'DP', name: 'Depo', issueTypes: [{ id: '1', name: 'Bug' }, { id: '3', name: 'Task' }, { id: '5', name: 'Sub-task', subtask: true }] });
@@ -188,8 +217,8 @@ test('bağlantı sınama: doğru anahtarla kullanıcı adı, yanlış anahtarla 
 
 test('araçlar yalnızca bağlı servisler için sunulur ve doğru adreslere gider', async () => {
   const env = read(process.env.ATOLYE_CLAUDE_JSON).mcpServers.atolye.env;
-  assert.deepEqual(availableTools({ JIRA_URL: base, JIRA_TOKEN: 'x' }).map((t) => t.name), ['jira_search', 'jira_get_issue', 'jira_add_comment', 'jira_create_issue']);
-  assert.equal(availableTools(env).length, 15);
+  assert.deepEqual(availableTools({ JIRA_URL: base, JIRA_TOKEN: 'x' }).map((t) => t.name), ['jira_search', 'jira_get_issue', 'jira_add_comment', 'jira_create_issue', 'jira_transition']);
+  assert.equal(availableTools(env).length, 16);
   assert.equal(availableTools(env).find((t) => t.name === 'jira_add_comment').annotations.readOnlyHint, false);
 
   const text = async (name, args) => (await callTool(name, args, env)).content[0].text;
@@ -244,7 +273,7 @@ test('MCP sunucusu gerçek bir alt süreç olarak konuşur', async () => {
   child.stdin.end();
   assert.equal(replies[0].result.protocolVersion, '2025-06-18');
   assert.equal(replies[0].result.serverInfo.name, 'atolye');
-  assert.equal(replies[1].result.tools.length, 15);
+  assert.equal(replies[1].result.tools.length, 16);
   assert.match(replies[2].result.content[0].text, /ABC-1: Port hatası/);
   assert.deepEqual(await handleMessage({ method: 'notifications/initialized' }), null);
 });
@@ -301,9 +330,13 @@ test('veri getirme (REST): yalnızca okuma işlemleri sunulur ve Atölye tarafı
   assert.equal((await integrations.runReadTool('uydurma', {})).ok, false);
   assert.deepEqual(integrations.readTools('confluence'), [], 'kurulmamış bağlantıda işlem yok');
 
-  // Copilot oturumunun istek yolu (writes): kayıt açma da sunulur ve işaretlidir; yorum ekleme yine sunulmaz
+  // Copilot oturumunun istek yolu (writes): kayıt açma ve durum değiştirme de sunulur ve işaretlidir; yorum ekleme yine sunulmaz
   const withWrites = integrations.readTools('jira', { writes: true });
-  assert.deepEqual(withWrites.map((t) => [t.name, Boolean(t.write)]), [['jira_search', false], ['jira_get_issue', false], ['jira_create_issue', true]]);
+  assert.deepEqual(withWrites.map((t) => [t.name, Boolean(t.write)]), [['jira_search', false], ['jira_get_issue', false], ['jira_create_issue', true], ['jira_transition', true]]);
+  // Durum değiştirme de onaysız çalışmaz: geçiş isteği gitmez, kaydın durumu aynı kalır
+  moved.length = 0;
+  assert.equal((await integrations.runReadTool('jira_transition', { key: 'WF-1', status: 'Start Development' })).ok, false);
+  assert.deepEqual([moved.length, workflow.status], [0, 'Ready For Development']);
   // Kullanıcı onayı olmadan çalışmaz (sunucuya istek bile gitmez); onayla çalışır
   const before = posted.length;
   const args = { project: 'DP', summary: 'Deneme', type: 'Hata' };
@@ -349,6 +382,58 @@ test('Jira kayıt açma: proje anahtar ya da adla bulunur, tür Türkçe/İngili
   assert.equal(missing.err, true);
   assert.match(missing.text, /eksik ya da hatalı alanlar: components \(Component\/s is required\.\)[\s\S]*"fields"/);
   assert.match((await run({ project: 'DP', summary: 'x' })).text, /"type" gerekli/);
+});
+
+test('Jira durum değiştirme: geçiş adıyla ya da varılacak durumla bulunur; seçenekler, zorunlu alanlar ve Jira\'nın itirazı söylenir', async () => {
+  const env = { JIRA_URL: base, JIRA_TOKEN: 'gizli-anahtar' };
+  const run = async (args) => { const r = await callTool('jira_transition', args, env); return { err: Boolean(r.isError), text: r.content[0].text }; };
+  assert.equal(availableTools(env).find((t) => t.name === 'jira_transition').annotations.readOnlyHint, false, 'yazan araç izinle çalışır');
+  workflow.status = 'Ready For Development';
+  moved.length = 0;
+
+  // Kayıt ayrıntısında o an yapılabilecek geçişler yazar: yapay zekâ geçişin adını buradan öğrenir
+  assert.match((await callTool('jira_get_issue', { key: 'WF-1' }, env)).content[0].text, /Durum: Ready For Development \|[^\n]*\nYapılabilecek durum geçişleri: Start Development \(→ Development\), Cancel \(→ Cancelled\)\n/);
+
+  // Bu durumda olmayan geçiş: kaydın durumu ve seçenekler söylenir
+  const none = await run({ key: 'WF-1', status: 'Done' });
+  assert.equal(none.err, true);
+  assert.match(none.text, /"Done" adında bir geçiş WF-1 kaydında şu an yapılamıyor \(kayıt "Ready For Development" durumunda\)\. Yapılabilecek geçişler: Start Development \(→ Development\), Cancel \(→ Cancelled\)\./);
+  // Zorunlu alanı olan geçiş: alan adı, anahtarı ve seçenekleriyle söylenir
+  const need = await run({ key: 'WF-1', status: 'cancel' });
+  assert.equal(need.err, true);
+  assert.match(need.text, /"Cancel" geçişi şu alanları zorunlu tutuyor: Cancel Reason \("customfield_1"; seçenekler: Mükerrer, Diğer\)[\s\S]*"fields"/);
+  assert.equal(moved.length, 0, 'buraya kadar Jira\'ya geçiş isteği gitmedi');
+
+  // Varılacak durumun adıyla (küçük harf), anahtar küçük harfle: geçiş kimliği iş akışından bulunur, son durum yeniden okunur
+  const ok = await run({ key: 'wf-1', status: 'development' });
+  assert.deepEqual(ok, { err: false, text: `WF-1 artık "Development" durumunda (geçiş: Start Development)\nAdres: ${base}/browse/WF-1` });
+  assert.deepEqual(moved, [{ transition: { id: '21' } }]);
+  // Kayıt zaten o durumda: hata değil, istek de atılmaz
+  assert.deepEqual(await run({ key: 'WF-1', status: 'Development' }), { err: false, text: 'WF-1 zaten "Development" durumunda; değişiklik yapılmadı.' });
+  // Aynı duruma varan iki geçiş: rastgele biri seçilmez
+  const two = await run({ key: 'WF-1', status: 'Test' });
+  assert.equal(two.err, true);
+  assert.match(two.text, /"Test" birden fazla geçişle eşleşiyor: Finish \(→ Test\) \[kimlik 31\], Skip Review \(→ Test\) \[kimlik 32\]/);
+  assert.equal(moved.length, 1);
+
+  // İş akışının doğrulayıcısı reddederse Jira'nın nedeni aktarılır; durum değişmez
+  const refused = await run({ key: 'WF-1', status: 'Block' });
+  assert.equal(refused.err, true);
+  assert.match(refused.text, /Jira "Block" geçişini kabul etmedi: Kayıt birine atanmış olmalı/);
+  assert.equal(workflow.status, 'Development');
+
+  // Geçiş adıyla, zorunlu alan "fields" ile (JSON metni de olur)
+  const cancelled = await run({ key: 'WF-1', status: 'Cancel', fields: '{"customfield_1":{"value":"Diğer"}}' });
+  assert.equal(cancelled.text, `WF-1 artık "Cancelled" durumunda (geçiş: Cancel)\nAdres: ${base}/browse/WF-1`);
+  assert.deepEqual(moved.at(-1), { transition: { id: '131' }, fields: { customfield_1: { value: 'Diğer' } } });
+  // Son durumda çıkış yok
+  assert.match((await run({ key: 'WF-1', status: 'Development' })).text, /WF-1 kaydında şu an yapılabilecek bir durum geçişi yok \(kayıt "Cancelled" durumunda\)/);
+
+  assert.match((await run({ key: 'WF-1' })).text, /"status" gerekli/);
+  const unknown = await run({ key: 'YOK-9', status: 'Done' });
+  assert.equal(unknown.err, true);
+  assert.match(unknown.text, /HTTP 404/);
+  workflow.status = 'Ready For Development';
 });
 
 test('Bitbucket dalları: listeleme, oluşturma ve silme; yanlış dalı silmeye karşı korumalar', async () => {
