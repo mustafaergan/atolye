@@ -21,6 +21,16 @@ const seen = [];
 const posted = []; // Jira'ya açılması istenen kayıtların gövdeleri
 let whoamiName = 'deneme';
 let reposVisible = true;
+// Bitbucket dalları ve onlara yapılan yazma istekleri: [yöntem + uç, gövde, XSRF başlığı]
+const branches = [
+  { id: 'refs/heads/main', displayId: 'main', latestCommit: 'aaaa000011112222', isDefault: true },
+  { id: 'refs/heads/fix', displayId: 'fix', latestCommit: 'abcdef1234567890' },
+  { id: 'refs/heads/bugfix/ABC-1-port', displayId: 'bugfix/ABC-1-port', latestCommit: 'bbbb000011112222' },
+  { id: 'refs/heads/feature/ABC-1-eski', displayId: 'feature/ABC-1-eski', latestCommit: 'cccc000011112222' },
+];
+const branchOps = [];
+let branchWrite = true; // false: belirtecin yazma izni yok
+let oldBitbucket = false; // true: dal oluşturma yalnızca dal eklentisinin adresinde (eski sürüm)
 const server = http.createServer((req, res) => {
   seen.push(`${req.method} ${req.url}`);
   const json = (o) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(o)); };
@@ -59,7 +69,39 @@ ikinci satır`]],
   if (u.pathname === '/rest/api/content/42') return json({ title: 'Kurulum', version: { number: 3 }, body: { storage: { value: '<h1>Adımlar</h1><p>Önce <b>Node</b> kurun &amp; açın</p>' } } });
   if (u.pathname === '/plugins/servlet/applinks/whoami') return res.end(whoamiName);
   if (u.pathname === '/rest/api/1.0/repos') return json({ values: reposVisible ? [{ slug: 'depo', project: { key: 'ABC' } }] : [] });
-  if (u.pathname === '/rest/api/1.0/projects/ABC/repos/depo/pull-requests') return json({ values: [{ id: 7, state: 'OPEN', title: 'Düzeltme', author: { user: { displayName: 'Ayşe' } }, fromRef: { displayId: 'fix' }, toRef: { displayId: 'main' } }] });
+  if (u.pathname === '/rest/api/1.0/projects/ABC/repos/depo/pull-requests') {
+    // "at" verilirse yalnızca o daldan açılmış çekme istekleri (dal silmeden önceki denetim)
+    const at = u.searchParams.get('at');
+    if (at && (at !== 'refs/heads/fix' || u.searchParams.get('direction') !== 'OUTGOING')) return json({ values: [] });
+    return json({ values: [{ id: 7, state: 'OPEN', title: 'Düzeltme', author: { user: { displayName: 'Ayşe' } }, fromRef: { displayId: 'fix' }, toRef: { displayId: 'main' } }] });
+  }
+  // Dallar: liste (filterText), varsayılan dal, oluşturma (çekirdek REST) ve silme (dal eklentisi)
+  const BR = '/rest/api/1.0/projects/ABC/repos/depo/branches';
+  if (u.pathname === `${BR}/default`) return json(branches.find((b) => b.isDefault));
+  if (u.pathname === BR && req.method === 'GET') {
+    const f = (u.searchParams.get('filterText') || '').toLowerCase();
+    return json({ values: branches.filter((b) => b.displayId.toLowerCase().includes(f)) });
+  }
+  if ((u.pathname === BR && req.method === 'POST') || (u.pathname === '/rest/branch-utils/1.0/projects/ABC/repos/depo/branches' && ['POST', 'DELETE'].includes(req.method))) {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    return req.on('end', () => {
+      const b = JSON.parse(raw);
+      branchOps.push([`${req.method} ${u.pathname.split('/')[2]}`, b, req.headers['x-atlassian-token']]);
+      if (!branchWrite) { res.statusCode = 401; return json({ errors: [{ message: 'You are not permitted to access this resource' }] }); }
+      if (req.method === 'POST') {
+        if (oldBitbucket && u.pathname === BR) { res.statusCode = 405; return res.end(''); }
+        const start = branches.find((x) => x.id === b.startPoint);
+        const made = { id: `refs/heads/${b.name}`, displayId: b.name, latestCommit: start ? start.latestCommit : b.startPoint };
+        branches.push(made);
+        return json(made);
+      }
+      const i = branches.findIndex((x) => x.id === b.name && x.latestCommit === b.endPoint);
+      if (i < 0) { res.statusCode = 400; return json({ errors: [{ message: 'dal bu commit\'te değil' }] }); }
+      branches.splice(i, 1);
+      res.statusCode = 204; res.end();
+    });
+  }
   if (u.pathname === '/rest/api/1.0/dashboard/pull-requests') {
     if (u.searchParams.get('role') !== 'REVIEWER' || u.searchParams.get('state') !== 'OPEN') return json({ values: [] });
     const repo = (key, slug) => ({ repository: { slug, project: { key } } });
@@ -147,7 +189,7 @@ test('bağlantı sınama: doğru anahtarla kullanıcı adı, yanlış anahtarla 
 test('araçlar yalnızca bağlı servisler için sunulur ve doğru adreslere gider', async () => {
   const env = read(process.env.ATOLYE_CLAUDE_JSON).mcpServers.atolye.env;
   assert.deepEqual(availableTools({ JIRA_URL: base, JIRA_TOKEN: 'x' }).map((t) => t.name), ['jira_search', 'jira_get_issue', 'jira_add_comment', 'jira_create_issue']);
-  assert.equal(availableTools(env).length, 12);
+  assert.equal(availableTools(env).length, 15);
   assert.equal(availableTools(env).find((t) => t.name === 'jira_add_comment').annotations.readOnlyHint, false);
 
   const text = async (name, args) => (await callTool(name, args, env)).content[0].text;
@@ -202,7 +244,7 @@ test('MCP sunucusu gerçek bir alt süreç olarak konuşur', async () => {
   child.stdin.end();
   assert.equal(replies[0].result.protocolVersion, '2025-06-18');
   assert.equal(replies[0].result.serverInfo.name, 'atolye');
-  assert.equal(replies[1].result.tools.length, 12);
+  assert.equal(replies[1].result.tools.length, 15);
   assert.match(replies[2].result.content[0].text, /ABC-1: Port hatası/);
   assert.deepEqual(await handleMessage({ method: 'notifications/initialized' }), null);
 });
@@ -307,6 +349,121 @@ test('Jira kayıt açma: proje anahtar ya da adla bulunur, tür Türkçe/İngili
   assert.equal(missing.err, true);
   assert.match(missing.text, /eksik ya da hatalı alanlar: components \(Component\/s is required\.\)[\s\S]*"fields"/);
   assert.match((await run({ project: 'DP', summary: 'x' })).text, /"type" gerekli/);
+});
+
+test('Bitbucket dalları: listeleme, oluşturma ve silme; yanlış dalı silmeye karşı korumalar', async () => {
+  const env = { BITBUCKET_URL: base, BITBUCKET_TOKEN: 'gizli-anahtar' };
+  const run = async (name, args) => { const r = await callTool(name, { project: 'ABC', repo: 'depo', ...args }, env); return { err: Boolean(r.isError), text: r.content[0].text }; };
+  const names = () => branches.map((b) => b.displayId);
+  assert.deepEqual(availableTools(env).filter((t) => /branch/.test(t.name)).map((t) => [t.name, t.annotations.readOnlyHint]),
+    [['bitbucket_list_branches', true], ['bitbucket_create_branch', false], ['bitbucket_delete_branch', false]], 'oluşturma ve silme izinle çalışır');
+
+  // Liste: Jira anahtarıyla süzme (büyük/küçük harf sayılmaz), varsayılan dal işareti
+  assert.equal((await run('bitbucket_list_branches', { filter: 'abc-1' })).text, 'ABC/depo deposunda adında "abc-1" geçen dallar (2):\nbugfix/ABC-1-port | son commit bbbb000011\nfeature/ABC-1-eski | son commit cccc000011');
+  assert.match((await run('bitbucket_list_branches', {})).text, /^ABC\/depo deposunda dallar \(4\):\nmain \[varsayılan dal\] \| son commit aaaa000011\nfix \| /);
+  assert.equal((await run('bitbucket_list_branches', { filter: 'yok' })).text, 'ABC/depo deposunda adında "yok" geçen dal yok.');
+  assert.match((await callTool('bitbucket_list_branches', { repo: 'depo' }, env)).content[0].text, /"project" gerekli/);
+
+  // Oluşturma: başlangıç verilmezse varsayılan dal; dallar tam ref adıyla, etiket ya da commit olduğu gibi gider
+  branchOps.length = 0;
+  assert.equal((await run('bitbucket_create_branch', { name: 'refs/heads/feature/ABC-1' })).text,
+    `Dal oluşturuldu: feature/ABC-1 (ABC/depo; başlangıç: main, commit aaaa000011)\nAdres: ${base}/projects/ABC/repos/depo/browse?at=refs%2Fheads%2Ffeature%2FABC-1`);
+  assert.match((await run('bitbucket_create_branch', { name: 'feature/ABC-2', from: 'fix' })).text, /^Dal oluşturuldu: feature\/ABC-2 \(ABC\/depo; başlangıç: fix, commit abcdef1234\)/);
+  assert.match((await run('bitbucket_create_branch', { name: 'hotfix/1.0.1', from: 'v1.0' })).text, /başlangıç: v1\.0, commit v1\.0\)/);
+  assert.deepEqual(branchOps, [
+    ['POST api', { name: 'feature/ABC-1', startPoint: 'refs/heads/main' }, 'no-check'],
+    ['POST api', { name: 'feature/ABC-2', startPoint: 'refs/heads/fix' }, 'no-check'],
+    ['POST api', { name: 'hotfix/1.0.1', startPoint: 'v1.0' }, 'no-check'],
+  ]);
+  // Aynı adda dal ve geçersiz ad: istek atılmaz
+  branchOps.length = 0;
+  const again = await run('bitbucket_create_branch', { name: 'feature/ABC-1' });
+  assert.deepEqual([again.err, again.text], [true, 'bitbucket: "feature/ABC-1" adında bir dal zaten var (son commit aaaa000011); yeniden oluşturulmadı']);
+  for (const bad of ['feature/ABC 3', 'a..b', '/bas', 'son/', '-x', 'a~1', 'x.lock', 'a//b', 'a/.b', '']) {
+    const r = await run('bitbucket_create_branch', { name: bad });
+    assert.equal(r.err, true, bad);
+    assert.match(r.text, bad ? /geçerli bir dal adı değil/ : /"name" gerekli/, bad);
+  }
+  assert.equal(branchOps.length, 0);
+  // Eski sürüm: çekirdek uç yoksa dal eklentisinin adresi denenir
+  oldBitbucket = true;
+  assert.match((await run('bitbucket_create_branch', { name: 'feature/ABC-3' })).text, /^Dal oluşturuldu: feature\/ABC-3 /);
+  assert.deepEqual(branchOps.map((o) => o[0]), ['POST api', 'POST branch-utils']);
+  oldBitbucket = false;
+
+  // Silme: ad birebir eşleşmeli; benzer adlar yalnızca bildirilir
+  branchOps.length = 0;
+  const vague = await run('bitbucket_delete_branch', { name: 'ABC-1' });
+  assert.equal(vague.err, true);
+  assert.equal(vague.text, 'bitbucket: "ABC-1" adında bir dal yok; hiçbir şey silinmedi. Adı benzeyen dallar: bugfix/ABC-1-port, feature/ABC-1-eski, feature/ABC-1. Silinecek dalın tam adını verin; hangisi olduğu kesin değilse kullanıcıya sorun');
+  assert.equal((await run('bitbucket_delete_branch', { name: 'olmayan' })).text, 'bitbucket: "olmayan" adında bir dal yok; hiçbir şey silinmedi');
+  // Varsayılan dal ve açık çekme isteğinin kaynağı olan dal silinmez
+  assert.equal((await run('bitbucket_delete_branch', { name: 'main' })).text, 'bitbucket: "main" deponun varsayılan dalı; silinmez');
+  assert.match((await run('bitbucket_delete_branch', { name: 'fix' })).text, /"fix" dalından açılmış açık çekme isteği var \(#7\); dal silinmedi/);
+  assert.equal(branchOps.length, 0, 'korumalara takılan silme isteği sunucuya gitmez');
+  // Tam adla silinir; bakılan commit'le birlikte gider ve sonuçta yazar (geri almak için)
+  const gone = await run('bitbucket_delete_branch', { name: 'bugfix/ABC-1-port' });
+  assert.equal(gone.text, 'Dal silindi: bugfix/ABC-1-port (ABC/depo). Silinmeden önceki son commit: bbbb000011112222 (aynı adla bu commit\'ten dal oluşturmak silmeyi geri alır).');
+  assert.deepEqual(branchOps, [['DELETE branch-utils', { name: 'refs/heads/bugfix/ABC-1-port', dryRun: false, endPoint: 'bbbb000011112222' }, 'no-check']]);
+  assert.equal(names().includes('bugfix/ABC-1-port'), false);
+
+  // Belirtecin yazma izni yoksa "anahtar kabul edilmedi" değil, eksik olanın yazma izni olduğu söylenir
+  branchWrite = false;
+  for (const [tool, args] of [['bitbucket_delete_branch', { name: 'feature/ABC-1-eski' }], ['bitbucket_create_branch', { name: 'feature/ABC-9' }]]) {
+    const r = await run(tool, args);
+    assert.equal(r.err, true);
+    assert.match(r.text, /^bitbucket: HTTP 401 — bu işlem için yetki yok\. Bağlantıdaki erişim belirtecinin bu depoda "yazma" izni olmalı/);
+    assert.doesNotMatch(r.text, /kabul edilmedi/);
+  }
+  branchWrite = true;
+  assert.equal(names().includes('feature/ABC-1-eski'), true);
+
+  // Copilot oturumunun istek yolu: liste her zaman; oluşturma ve silme yalnızca "writes" ile sunulur ve kullanıcı onayı ister
+  integrations.save('bitbucket', { url: base, token: 'gizli-anahtar' });
+  assert.deepEqual(integrations.readTools('bitbucket').map((t) => t.name).filter((n) => /branch/.test(n)), ['bitbucket_list_branches']);
+  assert.deepEqual(integrations.readTools('bitbucket', { writes: true }).filter((t) => t.write).map((t) => t.name), ['bitbucket_create_branch', 'bitbucket_delete_branch']);
+  branchOps.length = 0;
+  const del = { project: 'ABC', repo: 'depo', name: 'feature/ABC-1-eski' };
+  assert.deepEqual(await integrations.runReadTool('bitbucket_delete_branch', del), { ok: false, text: 'Bu işlem değişiklik yapar; kullanıcı onayı olmadan çalıştırılamaz' });
+  assert.equal(branchOps.length, 0);
+  const confirmed = await integrations.runReadTool('bitbucket_delete_branch', del, { confirmed: true });
+  assert.equal(confirmed.ok, true);
+  assert.match(confirmed.text, /^Dal silindi: feature\/ABC-1-eski/);
+  integrations.remove('bitbucket');
+});
+
+test('Bitbucket Cloud dalları: doğru adresler ve gövdeler (istekler yakalanır, ağa çıkılmaz)', async () => {
+  const env = { BITBUCKET_URL: 'https://bitbucket.org/takim', BITBUCKET_EMAIL: 'biri@ornek.com', BITBUCKET_TOKEN: 'bulut-belirteci' };
+  const api = 'https://api.bitbucket.org/2.0/repositories/takim/depo';
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = new URL(url);
+    calls.push([opts.method || 'GET', decodeURIComponent(`${u.origin}${u.pathname}${u.search}`), opts.body ? JSON.parse(opts.body) : null]);
+    const reply = (o, status = 200) => new Response(status === 204 ? null : JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+    const path = `${u.origin}${u.pathname}`;
+    if (path === api) return reply({ mainbranch: { name: 'main' } });
+    if (path === `${api}/refs/branches` && opts.method === 'POST') return reply({ name: 'feature/ABC-1', target: { hash: 'dddd000011112222' }, links: { html: { href: 'https://bitbucket.org/takim/depo/branch/feature/ABC-1' } } }, 201);
+    if (path === `${api}/refs/branches`) return reply({ values: [{ name: 'main', target: { hash: 'aaaa000011112222', date: '2026-01-02T10:00:00+00:00' } }, { name: 'bugfix/ABC-1-port', target: { hash: 'bbbb000011112222', date: '2026-01-01T09:00:00+00:00' } }] });
+    if (path === `${api}/pullrequests`) return reply({ values: [] });
+    if (path === `${api}/refs/branches/bugfix/ABC-1-port` && opts.method === 'DELETE') return reply(null, 204);
+    return reply({ error: { message: 'yok' } }, 404);
+  };
+  try {
+    const text = async (name, args) => (await callTool(name, { repo: 'depo', ...args }, env)).content[0].text;
+    assert.equal(await text('bitbucket_list_branches', { filter: 'ABC-1' }), 'takim/depo deposunda adında "ABC-1" geçen dallar (2):\nmain [varsayılan dal] | son commit aaaa000011 | 2026-01-02\nbugfix/ABC-1-port | son commit bbbb000011 | 2026-01-01');
+    assert.ok(calls.some((c) => c[1] === `${api}/refs/branches?pagelen=50&sort=-target.date&q=name ~ "ABC-1"`), 'çalışma alanı adresten, süzgeç q ile');
+    calls.length = 0;
+    assert.equal(await text('bitbucket_create_branch', { name: 'feature/ABC-1' }), 'Dal oluşturuldu: feature/ABC-1 (takim/depo; başlangıç: main, commit dddd000011)\nAdres: https://bitbucket.org/takim/depo/branch/feature/ABC-1');
+    assert.deepEqual(calls.find((c) => c[0] === 'POST'), ['POST', `${api}/refs/branches`, { name: 'feature/ABC-1', target: { hash: 'main' } }]);
+    calls.length = 0;
+    assert.match(await text('bitbucket_delete_branch', { name: 'bugfix/ABC-1-port' }), /^Dal silindi: bugfix\/ABC-1-port \(takim\/depo\)\. Silinmeden önceki son commit: bbbb000011112222/);
+    assert.ok(calls.some((c) => c[0] === 'GET' && c[1] === `${api}/pullrequests?pagelen=10&q=state="OPEN" AND source.branch.name="bugfix/ABC-1-port"`));
+    assert.deepEqual(calls.at(-1), ['DELETE', `${api}/refs/branches/bugfix/ABC-1-port`, null]);
+    assert.match(await text('bitbucket_delete_branch', { name: 'main' }), /varsayılan dalı; silinmez/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('sunucu adı çözülemezse hata yalnızca kodu değil, ne yapılacağını da söyler', async () => {

@@ -353,8 +353,35 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .flow-ed-body textarea, .flow-out textarea { font-family: inherit; font-size: 13.5px; line-height: 1.45; }
 .flow-refs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: -4px; }
 .flow-refs small { font-size: 12px; color: var(--text-3); }
+/* Bekleme adımı ve adım türü seçimi */
+.flow-chip.wait { background: var(--warn-soft); color: var(--warn); }
+.flow-ed-top { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 10px; }
+/* Tarif ekranı ("akışlara ekle"): yazılan adımların sıralı listesi ve yeni adım kutusu */
+.flow-design-list { display: flex; flex-direction: column; gap: 6px; }
+.flow-design-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 6px 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.flow-design-text { flex: 1 1 auto; min-width: 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.flow-design-row .flow-chip { flex: none; }
+.flow-design-row .icon-btn { flex: none; width: 26px; height: 26px; }
+.flow-design-row .icon-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.flow-design-add { display: flex; align-items: center; gap: 8px; }
+.flow-design-add input { flex: 1 1 auto; min-width: 0; }
+/* Koşullu dallar: düzenleyicideki dal satırları, onay bekleyen dallı adımın yol seçicisi, atlanan adımlar */
+.flow-routes { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.flow-route { align-self: stretch; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.flow-route input { flex: 1 1 auto; min-width: 0; }
+.flow-route select { flex: 0 1 230px; }
+.flow-route-to { flex: none; color: var(--text-3); }
+.flow-route .icon-btn { flex: none; width: 26px; height: 26px; }
+.flow-route .icon-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.flow-chip.route { background: var(--accent-soft); color: var(--accent); }
+.flow-ed-gate.err { color: var(--err); }
+.flow-decision { font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); min-width: 0; max-width: min(100%, 420px); }
+.flow-dot.skipped { background: transparent; border-style: dashed; color: var(--text-3); }
+.flow-step.skipped, .session-item.flow-item.skipped { opacity: .55; }
 @media (max-width: 720px) {
-  .flow-ed-grid { grid-template-columns: minmax(0, 1fr); }
+  .flow-route { flex-wrap: wrap; }
+  .flow-route select { flex: 1 1 auto; }
+  .flow-ed-grid, .flow-ed-top { grid-template-columns: minmax(0, 1fr); }
   .flow-ed-chips { display: none; }
   .flow-strip { padding: 8px 12px; }
   .flow-name { display: none; }

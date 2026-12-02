@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanFlow, loadFlow, loadRun, keyOf, refsOf, sourcesOf, buildMessage, clip, createFlowRunner, OUTPUT_MAX, MAX_RUNS } from '../src/akis.js';
+import { cleanFlow, loadFlow, loadRun, keyOf, refsOf, sourcesOf, buildMessage, clip, createFlowRunner, OUTPUT_MAX, MAX_RUNS, WAIT_MAX, waitOf, waitName, waitSeconds, prevWork, END, MAX_ROUTES, MAX_STEPS, nextIndex, successors, prevCandidates, decisionOf } from '../src/akis.js';
+import { designSteps, flowDraft, flowDraftRequest, parseFlowDraft } from '../src/akis-taslak.js';
 import { StateStore } from '../src/store.js';
 
 const step = (over = {}) => ({ name: 'Kayıtları topla', engine: 'copilot', prompt: 'Açık kayıtları listele', ...over });
@@ -27,7 +28,7 @@ test('akış doğrulanır: eksik alanlar hangi adımda olduğuyla bildirilir', (
   assert.throws(() => cleanFlow(base([step()], { name: ' ' })), (e) => e.code === 'name');
   assert.throws(() => cleanFlow(base([step()], { cwd: '' })), (e) => e.code === 'cwd');
   assert.throws(() => cleanFlow(base([])), (e) => e.code === 'steps');
-  assert.throws(() => cleanFlow(base(Array.from({ length: 13 }, () => step()))), (e) => e.code === 'too-many-steps');
+  assert.throws(() => cleanFlow(base(Array.from({ length: 21 }, () => step()))), (e) => e.code === 'too-many-steps');
   for (const [field, value, code] of [['name', '', 'step-name'], ['engine', 'claude', 'step-engine'], ['prompt', ' ', 'step-prompt']]) {
     assert.throws(() => cleanFlow(base([step(), step({ [field]: value })])), (e) => e.code === code && e.step === 1, code);
   }
@@ -446,5 +447,480 @@ test('depo: akışlar ve çalıştırmalar diske yazılır, yeniden açılınca 
     assert.equal(t.run(id).status, 'running', 'akış silinse de süren çalıştırma kendi kopyasıyla sürer');
   } finally {
     t.clean();
+  }
+});
+
+// ---------- Bekleme adımı ----------
+const wait = (over = {}) => ({ wait: 180, name: '3 dk bekle', ...over });
+const WAIT_SAMPLES = [
+  ['3 dk bekle', 180], ['3 dakika bekle', 180], ['3dk bekle.', 180], ['30 sn bekle', 30], ['2 saat beklesin', 7200], ['1,5 saat bekle', 5400],
+  ['bekle 5 dakika', 300], ['sonra 3 dk bekle', 180], ['10 dakika kadar bekle', 600], ['WAIT 3 MINUTES', 180], ['wait for 90 sec', 90], ['Wait 2 hours!', 7200],
+  ['3 dk bekle ve sonra sil', 0], ['jira task aç', 0], ['bekle', 0], ['3 dk', 0], ['beklemeden sil', 0], ['', 0],
+];
+
+test('bekleme: "3 dk bekle" gibi satırın süresi bulunur; yalnızca bekleme isteği olan satır sayılır', () => {
+  for (const [text, sec] of WAIT_SAMPLES) assert.equal(waitOf(text), sec, text);
+  assert.equal(waitOf(`3 dk bekle ${'x'.repeat(80)}`), 0);
+  assert.deepEqual([waitSeconds(0), waitSeconds(-5), waitSeconds('x'), waitSeconds(0.4), waitSeconds(90.6), waitSeconds(10 ** 9)], [0, 0, 0, 1, 91, WAIT_MAX]);
+  assert.deepEqual([waitName(180), waitName(90), waitName(7200), waitName(180, 'en'), waitName(45, 'en')], ['3 dk bekle', '90 sn bekle', '2 saat bekle', 'Wait 3m', 'Wait 45s']);
+});
+
+test('arayüz: bekleme satırı sunucudakiyle aynı kuralla tanınır', () => {
+  const src = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const from = src.indexOf('const FLOW_WAIT_UNITS =');
+  const to = src.indexOf('const flowWaitText =');
+  assert.ok(from > 0 && to > from, 'flowWaitOf bölümü bulunamadı');
+  const flowWaitOf = new Function(`${src.slice(from, to)}\nreturn flowWaitOf;`)();
+  for (const [text] of WAIT_SAMPLES) assert.equal(flowWaitOf(text), waitOf(text), text);
+});
+
+test('bekleme adımı doğrulanır: yapay zekâsı ve çıktısı yoktur; "önceki adım" beklemeyi atlar', () => {
+  const y = { engine: 'yerel', local: 'm1' };
+  const f = cleanFlow(base([step({ key: 'ac' }), wait(), step({ name: 'Sil', prompt: 'Sil: {{onceki}}' }), step({ name: 'Kur', prompt: '{{ac.cikti}}' })]));
+  assert.deepEqual(f.steps[1], { key: 'adim_3_dk_bekle', name: '3 dk bekle', wait: 180, engine: null, local: null, work: 'ask', links: [], linkHint: '', prompt: '', session: 'new', gate: 'auto' });
+  assert.equal('wait' in f.steps[0], false, 'yapay zekâ adımında süre alanı yoktur');
+  assert.deepEqual(loadFlow(JSON.parse(JSON.stringify(f))), f);
+  assert.equal(cleanFlow(base([step(), { wait: 90 }])).steps[1].name, '90 sn bekle', 'ad verilmezse süreden üretilir');
+  assert.equal(cleanFlow(base([step(), wait({ wait: 10 ** 9, engine: 'copilot', prompt: 'x', links: ['jira'], gate: 'approve' })])).steps[1].wait, WAIT_MAX);
+  assert.throws(() => cleanFlow(base([wait()])), (e) => e.code === 'steps', 'yalnızca beklemeden oluşan akış olmaz');
+  assert.throws(() => cleanFlow(base([step(), wait({ key: 'bekle' }), step({ name: 'Yaz', prompt: '{{bekle.cikti}}' })])), (e) => e.code === 'step-ref' && e.step === 2);
+  assert.throws(() => cleanFlow(base([wait(), step({ prompt: '{{onceki}}' })])), (e) => e.code === 'step-ref' && e.step === 1 && e.ref === '{{onceki}}');
+  // Çıktı kaynakları ve "aynı oturumda sür" beklemenin öncesindeki adıma bakar
+  assert.deepEqual([prevWork(f.steps, 0), prevWork(f.steps, 1), prevWork(f.steps, 2), prevWork(f.steps, 3)], [-1, 0, 0, 2]);
+  assert.deepEqual([[...sourcesOf(f.steps, 1)], [...sourcesOf(f.steps, 2)], [...sourcesOf(f.steps, 3)]], [[], [0], [0]]);
+  assert.equal(cleanFlow(base([step(y), wait(), step({ ...y, name: 'Sür', session: 'same' })])).steps[2].session, 'same');
+  assert.throws(() => cleanFlow(base([wait(), step({ session: 'same' })])), (e) => e.code === 'step-session' && e.step === 1);
+  // Yerel bağlantının verisi beklemenin ardındaki yerel olmayan adıma da gidemez
+  assert.throws(() => cleanFlow(base([step({ ...y, links: ['teams'] }), wait(), step({ name: 'Yaz' })]), null, { localOnly: LOCAL_ONLY }), (e) => e.code === 'local-leak' && e.step === 2 && e.from === 0);
+  // Mesaj: {{onceki}} beklemeden önceki adımın çıktısıdır; ardında yalnızca bekleme kalan adım son adım sayılır
+  const run = { name: 'A', lang: 'tr', inputs: {}, steps: f.steps.map((s) => ({ ...s, file: 'D:/x.md' })) };
+  const m = buildMessage(run, 2, (n) => `çıktı-${n}`);
+  assert.equal(m.text, 'Sil: [1. adımın çıktısı]');
+  assert.match(m.note, /<step-output step="1">\nçıktı-0\n<\/step-output>/);
+  const tail = cleanFlow(base([step(), wait()]));
+  assert.match(buildMessage({ name: 'A', lang: 'tr', inputs: {}, steps: tail.steps }, 0, () => '').note, /This is the last step/);
+});
+
+function fakeTimer() {
+  const pending = [];
+  const timer = (fn, ms) => { const t = { fn, ms, off: false }; pending.push(t); return () => { t.off = true; }; };
+  timer.pending = pending;
+  timer.fire = () => { const t = pending.shift(); if (t && !t.off) t.fn(); return t; };
+  return timer;
+}
+
+test('bekleme adımı: oturum açmadan bekler; süre dolunca sıradaki adım önceki çıktıyla başlar', async () => {
+  let clock = 1_000_000;
+  const timer = fakeTimer();
+  const t = setup(base([step({ key: 'ac' }), wait(), step({ name: 'Sil', prompt: 'Dalı sil' })]), { timer, now: () => clock });
+  try {
+    const id = (await t.runner.start(t.flow.id)).run.id;
+    t.m.answer(t.m.entries[0], 'PRJ-7 açıldı', { sessionId: 's1' });
+    await tick();
+    let r = t.run(id);
+    assert.deepEqual([r.status, r.at, r.steps[1].status, r.steps[1].until], ['running', 1, 'running', clock + 180_000]);
+    assert.equal(t.m.opened.length, 1, 'bekleme adımı oturum açmaz');
+    assert.equal(timer.pending[0].ms, 180_000);
+    assert.equal(t.runner.isActive(), true, 'beklerken akış çalışıyor sayılır (güncelleme araya girmez)');
+    assert.deepEqual(t.runner.remove(id), { ok: false, error: 'running' });
+    clock += 180_000;
+    timer.fire();
+    await tick();
+    r = t.run(id);
+    assert.deepEqual([r.at, r.steps[1].status, r.steps[1].sessionId, r.steps[2].status], [2, 'done', null, 'running']);
+    assert.equal(t.m.sent[1].text, 'Dalı sil\n\n[1. adımın çıktısı]', 'beklemeden önceki adımın çıktısı kendiliğinden eklenir');
+    assert.match(t.m.sent[1].note, /<step-output step="1">\nPRJ-7 açıldı\n<\/step-output>/);
+    t.m.answer(t.m.entries[1], 'Silindi', { sessionId: 's2' });
+    await tick();
+    assert.equal(t.run(id).status, 'done');
+    assert.equal(t.runner.isActive(), false);
+  } finally {
+    t.clean();
+  }
+});
+
+test('bekleme adımı: durdurulunca sayaç iptal olur, sürdürülünce kalan süre beklenir; ilk ya da son adım olabilir', async () => {
+  let clock = 5_000_000;
+  const timer = fakeTimer();
+  const t = setup(base([wait({ wait: 60, name: 'Önce bekle' }), step(), wait({ wait: 600 })]), { timer, now: () => clock });
+  try {
+    const started = await t.runner.start(t.flow.id);
+    const id = started.run.id;
+    assert.equal(started.ok, true);
+    assert.deepEqual([t.m.opened.length, timer.pending[0].ms, started.run.steps[0].status], [0, 60_000, 'running'], 'ilk adım beklemeyse oturum açılmadan beklenir');
+    clock += 60_000;
+    timer.fire();
+    await tick();
+    assert.equal(t.m.opened.length, 1);
+    t.m.answer(t.m.entries[0], 'Tamam', { sessionId: 's1' });
+    await tick();
+    const until = t.run(id).steps[2].until;
+    assert.equal(until, clock + 600_000);
+
+    clock += 200_000;
+    assert.equal((await t.runner.stop(id)).ok, true);
+    assert.deepEqual([t.run(id).status, t.run(id).steps[2].status, timer.pending[0].off, t.runner.isActive()], ['stopped', 'stopped', true, false]);
+    timer.fire(); // iptal edilmiş sayaç hiçbir şey yapmaz
+    assert.equal(t.run(id).status, 'stopped');
+    // Atölye kapanıp açılsa da bitiş anı kayıtta durur
+    assert.equal(loadRun(JSON.parse(JSON.stringify(t.run(id)))).steps[2].until, until);
+    assert.equal((await t.runner.resume(id)).ok, true);
+    assert.deepEqual([timer.pending[0].ms, t.run(id).steps[2].until, t.run(id).status], [400_000, until, 'running'], 'yalnızca kalan süre beklenir');
+    // Bekleme sürerken durdurulup süre geçtikten sonra sürdürülürse hemen biter
+    await t.runner.stop(id);
+    timer.fire();
+    clock += 10_000_000;
+    await t.runner.resume(id);
+    assert.equal(timer.pending[0].ms, 0);
+    timer.fire();
+    await tick();
+    assert.deepEqual([t.run(id).status, t.run(id).steps[2].status, t.m.opened.length], ['done', 'done', 1], 'son adım beklemeyse süre dolunca akış biter');
+    assert.equal(t.runner.isActive(), false);
+  } finally {
+    t.clean();
+  }
+});
+
+// ---------- Tariften akış taslağı ----------
+test('akış tarifi: satırlar ayrılır; istek tarifi, kuralları ve (varsa) konuşmayı taşır', () => {
+  assert.deepEqual(designSteps('1. Jira task aç\n2) 3 dk bekle\n- dalı sil; feature altında oluştur -> bitir'), ['Jira task aç', '3 dk bekle', 'dalı sil', 'feature altında oluştur', 'bitir']);
+  assert.deepEqual(designSteps(['a', ' ', 'b\nc', null]), ['a', 'b', 'c']);
+  assert.deepEqual(designSteps('3 dk bekle\n3.5 dk bekle'), ['3 dk bekle', '3.5 dk bekle'], 'sayıyla başlayan adım liste işareti sanılmaz');
+  assert.equal(designSteps(Array.from({ length: 40 }, (_, i) => `adım ${i}`)).length, 20);
+  const req = flowDraftRequest('tr', { design: ['Jira task aç', '3 dk bekle'], transcript: 'USER: merhaba', used: ['jira'], linkIds: ['jira', 'bitbucket'] });
+  assert.match(req, /Kullanıcının tarifi \(adımlar, sırayla\):\n1\. Jira task aç\n2\. 3 dk bekle/);
+  assert.match(req, /\{"wait": 180, "name": "3 dk bekle"\}/);
+  assert.match(req, /\{\{adim_anahtari\.cikti\}\}/);
+  assert.match(req, /Kullanılabilir bağlantılar: jira, bitbucket\. Konuşmada araçları kullanılanlar: jira\./);
+  assert.match(req, /tarifte olmayan adım ekleme/);
+  assert.match(req, /<transcript>\nUSER: merhaba\n<\/transcript>/);
+  assert.match(flowDraftRequest('en', { transcript: 'USER: x' }), /The user wrote no steps/);
+  const plain = flowDraftRequest('en', { design: ['open a task'] });
+  assert.doesNotMatch(plain, /<transcript>/);
+  assert.match(plain, /No connections are available/);
+});
+
+test('akış taslağı: yapay zekânın yanıtı düzeltilir (anahtarlar, yer tutucular, bekleme, bağlantılar)', () => {
+  const raw = `İşte taslak:\n${JSON.stringify({
+    name: 'Task ve dal',
+    inputs: [{ key: 'baslik', label: 'Başlık' }, { key: 'kullanilmayan', label: 'X' }],
+    steps: [
+      { key: 'Task Aç', name: 'Jira task aç', prompt: 'PRJ projesinde "{{baslik}}" başlıklı task aç; numarasını yaz. Depo: {{depo}}', work: 'ask', links: ['jira', 'outlook'], gate: 'approve' },
+      { name: '3 dk bekle', prompt: '3 dakika bekle.' },
+      { key: 'sil', name: 'Dalı sil', prompt: '{{Task Aç.cikti}} kaydıyla ilgili dalı sil. {{yok.cikti}}', work: 'agent', links: ['bitbucket'] },
+      { wait: 30 },
+      { key: 'kur', name: 'Dalı kur', prompt: 'feature/{{task_ac.cikti}} dalını oluştur ({{önceki}})', links: 'bitbucket' },
+      { name: 'İstemsiz adım' },
+    ],
+  })}\nBitti.`;
+  const d = parseFlowDraft(raw, { linkIds: ['jira', 'bitbucket'] });
+  assert.equal(d.name, 'Task ve dal');
+  assert.deepEqual(d.inputs, [{ key: 'baslik', label: 'Başlık' }, { key: 'depo', label: 'depo' }], 'kullanılmayan girdi atılır, tanımlanmamış olan eklenir');
+  assert.deepEqual(d.steps.map((s) => s.key || `bekle:${s.wait}`), ['task_ac', 'bekle:180', 'sil', 'bekle:30', 'kur']);
+  assert.equal(d.steps[0].prompt, 'PRJ projesinde "{{baslik}}" başlıklı task aç; numarasını yaz. Depo: {{depo}}');
+  assert.deepEqual([d.steps[0].links, d.steps[0].gate, d.steps[0].work], [['jira'], 'approve', 'ask']);
+  assert.equal(d.steps[1].name, '3 dk bekle', 'istemi yalnızca bekleme isteği olan adım bekleme adımı olur');
+  assert.equal(d.steps[2].prompt, '{{task_ac.cikti}} kaydıyla ilgili dalı sil. {{onceki}}', 'bozuk anahtar düzelir, olmayan adıma başvuru bir öncekine döner');
+  assert.deepEqual([d.steps[2].work, d.steps[3].name], ['agent', '30 sn bekle']);
+  assert.equal(d.steps[4].prompt, 'feature/{{task_ac.cikti}} dalını oluştur ({{onceki}})');
+  assert.deepEqual([d.steps[4].links, d.steps[4].gate], [[], 'auto']);
+  // Taslak akışın kendi kurallarından geçer
+  assert.ok(cleanFlow({ name: d.name, cwd: 'C:/p', inputs: d.inputs, steps: d.steps.map((s) => (s.wait ? s : { ...s, engine: 'copilot' })) }));
+  // İlk adımda başka adımın çıktısı olamaz: başvuru silinir
+  assert.equal(parseFlowDraft('{"steps":[{"name":"A","prompt":"Şunu yap {{onceki}}"}]}').steps[0].prompt, 'Şunu yap');
+  for (const bad of ['', 'JSON değil', '{"steps": []}', '{"steps": [{"wait": 60}]}', '{"name": "x"}']) assert.equal(parseFlowDraft(bad), null, bad);
+});
+
+test('tariften akış taslağı: yapay zekâ yazarsa onun tanımı, yazamazsa satırlar olduğu gibi adım olur', async () => {
+  const messages = [
+    { type: 'user', message: { role: 'user', content: 'PRJ-7 için dal var mı?' } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'mcp__atolye__bitbucket_list_repos', input: {} }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'depo-a' }] } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Var.' }] } },
+  ];
+  const reply = JSON.stringify({ name: 'Task ve dal', inputs: [], steps: [
+    { key: 'ac', name: 'Task aç', prompt: 'PRJ projesinde task aç', links: ['jira'] }, { wait: 180, name: '3 dk bekle' }, { key: 'sil', name: 'Dalı sil', prompt: '{{ac.cikti}} dalını sil', links: ['bitbucket'] },
+  ] });
+  const asked = [];
+  const ask = async (o) => { asked.push(o); return reply; };
+  const d = await flowDraft({ design: 'jira task aç\n3 dk bekle\nbitbucket dalı sil', messages, lang: 'tr', linkIds: ['jira', 'bitbucket', 'Geçersiz!'], title: 'Oturum', ask, target: { engine: 'claude', cwd: 'C:/p', local: { id: 'm1' } } });
+  assert.deepEqual([d.ai, d.fromSession, d.name], [true, true, 'Task ve dal']);
+  assert.deepEqual(d.steps.map((s) => s.wait || s.key), ['ac', 180, 'sil']);
+  assert.deepEqual([asked[0].engine, asked[0].cwd, asked[0].local, asked[0].timeoutMs], ['claude', 'C:/p', { id: 'm1' }, 180_000], 'istek konuşmayı yürüten model bağlantısına gider');
+  assert.match(asked[0].text, /1\. jira task aç\n2\. 3 dk bekle\n3\. bitbucket dalı sil/);
+  assert.match(asked[0].text, /Kullanılabilir bağlantılar: jira, bitbucket\. Konuşmada araçları kullanılanlar: bitbucket\./);
+  assert.match(asked[0].text, /<transcript>\nUSER: PRJ-7 için dal var mı\?/);
+
+  // Yapay zekâ yazamadı: satırlar olduğu gibi; bekleme satırı yine bekleme adımı, bağlantı sözcükten tahmin edilir
+  const plain = await flowDraft({ design: ["Jira'da task aç", '3 dk bekle', "Bitbucket'ta dalı sil {{x}}"], linkIds: ['jira', 'bitbucket'], ask: async () => { throw new Error('model yok'); } });
+  assert.deepEqual([plain.ai, plain.fromSession, plain.name, plain.inputs], [false, false, "Jira'da task aç", []]);
+  assert.deepEqual(plain.steps, [
+    { key: '', name: "Jira'da task aç", prompt: "Jira'da task aç", work: 'ask', links: ['jira'], gate: 'auto' },
+    { wait: 180, name: '3 dk bekle' },
+    { key: '', name: "Bitbucket'ta dalı sil {{x}}", prompt: "Bitbucket'ta dalı sil x", work: 'ask', links: ['bitbucket'], gate: 'auto' },
+  ]);
+
+  // Adım yazılmadı: akış konuşmadan çıkarılır; yapay zekâ yazamazsa kullanıcının mesajları tek adım olur
+  const talk = await flowDraft({ messages, title: 'Dal denetimi', linkIds: ['bitbucket'], ask: async (o) => { asked.push(o); return 'anlamadım'; } });
+  assert.match(asked.at(-1).text, /Kullanıcı adım yazmadı/);
+  assert.deepEqual([talk.ai, talk.name, talk.steps.length, talk.steps[0].prompt, talk.steps[0].links], [false, 'Dal denetimi', 1, 'PRJ-7 için dal var mı?', ['bitbucket']]);
+  await assert.rejects(flowDraft({ design: ' ', ask }), { code: 'no-design' });
+});
+
+// ---------- Dallanma ----------
+// Örnek akış: analiz adımı karar verir. Dal yoksa kod yolu (düzelt → PR aç → biter); "analist gerekli" ise devret adımı;
+// "konu geçersiz" ise akış biter.
+const branchy = (over = {}) => base([
+  step({ key: 'analiz', name: 'Analiz et', routes: [{ when: 'analist gerekli', to: 'devret' }, { when: 'konu geçersiz', to: END }], ...over }),
+  step({ key: 'duzelt', name: 'Kodu düzelt' }),
+  step({ key: 'pr', name: 'PR aç', next: END }),
+  step({ key: 'devret', name: 'Analiste devret', prompt: 'Analiste yaz. Kod denemesi: {{duzelt.cikti}}' }),
+]);
+const codeOf = (steps) => { try { cleanFlow(base(steps), null, { localOnly: LOCAL_ONLY }); return null; } catch (e) { return [e.code, e.step, e.ref].filter((x) => x !== undefined); } };
+
+test('dallanma doğrulanır: hedef daha sonraki bir adım ya da akışın bitmesidir; hiçbir yoldan gelinmeyen adım reddedilir', () => {
+  const f = cleanFlow(branchy());
+  assert.deepEqual(f.steps[0].routes, [{ when: 'analist gerekli', to: 'devret' }, { when: 'konu geçersiz', to: END }]);
+  assert.equal(f.steps[2].next, END);
+  assert.equal('routes' in f.steps[1] || 'next' in f.steps[1], false, 'dalsız adımda dallanma alanı yok (eski kayıtlarla aynı biçim)');
+  assert.deepEqual(loadFlow(JSON.parse(JSON.stringify(f))), f);
+  // Gidilecek adım: dalsız yol, 1. dal, 2. dal (bitir); "akışı bitir" diyen adım; son adım
+  assert.deepEqual([nextIndex(f.steps, 0), nextIndex(f.steps, 0, 0), nextIndex(f.steps, 0, 1), nextIndex(f.steps, 2), nextIndex(f.steps, 3)], [1, 3, -1, -1, -1]);
+  assert.deepEqual([...successors(f.steps, 0)].sort(), [1, 3]);
+  assert.deepEqual([...prevCandidates(f.steps, 3)], [0], 'PR adımı akışı bitirdiği için devretmeye yalnızca analizden gelinir');
+  assert.deepEqual([...prevCandidates(f.steps, 2)], [1]);
+
+  assert.deepEqual(codeOf([step({ key: 'a', next: 'yok' }), step({ key: 'b' })]), ['step-target', 0, 'yok']);
+  assert.deepEqual(codeOf([step({ key: 'a' }), step({ key: 'b', next: 'a' })]), ['step-target', 1, 'a'], 'geri dönüş (döngü) yoktur');
+  assert.deepEqual(codeOf([step({ key: 'a', routes: [{ when: 'x', to: 'a' }] }), step({ key: 'b' })]), ['step-target', 0, 'a']);
+  assert.deepEqual(codeOf([step({ key: 'a', routes: [{ when: ' ', to: 'b' }] }), step({ key: 'b' })]), ['route-when', 0]);
+  assert.deepEqual(codeOf([step({ key: 'a', next: END }), step({ key: 'b' })]), ['step-unreachable', 1]);
+  assert.deepEqual(codeOf([step({ key: 'a', next: 'c' }), step({ key: 'b' }), step({ key: 'c' })]), ['step-unreachable', 1]);
+  // Bir dal o adımı gösteriyorsa adım yeniden gelinir olur; dalın hedefi boşsa sıradaki adımdır
+  assert.equal(codeOf([step({ key: 'a', next: 'c', routes: [{ when: 'x', to: '' }] }), step({ key: 'b' }), step({ key: 'c' })]), null);
+  // En fazla MAX_ROUTES dal; bekleme adımının dalı olmaz ama "bitince" hedefi olur
+  const many = cleanFlow(base([step({ key: 'a', routes: Array.from({ length: 7 }, (_, n) => ({ when: `durum   ${n}`, to: '' })) }), wait({ key: 'bekle', next: END, routes: [{ when: 'x', to: '' }] })]));
+  assert.deepEqual([many.steps[0].routes.length, many.steps[0].routes[3].when], [MAX_ROUTES, 'durum 3']);
+  assert.deepEqual([many.steps[1].next, many.steps[1].routes], [END, undefined]);
+});
+
+test('dallanma: önceki adım dallardan gelebilecek bütün adımlardır (aynı oturum, {{onceki}} ve yerel veri kuralı)', () => {
+  const y = { engine: 'yerel', local: 'm1' };
+  const jump = [{ when: 'acil', to: 'c' }];
+  // c'ye hem a'dan (dal) hem b'den gelinir: aynı oturumda sürmek için ikisi de aynı motorda olmalı
+  assert.deepEqual(codeOf([step({ ...y, key: 'a', routes: jump }), step({ key: 'b' }), step({ ...y, key: 'c', session: 'same' })]), ['step-session', 2]);
+  assert.equal(codeOf([step({ ...y, key: 'a', routes: jump }), step({ ...y, key: 'b' }), step({ ...y, key: 'c', session: 'same' })]), null);
+  // Yerel veriyi gören adımın ardından gelinebilen yerel olmayan adım: önceki çıktı kendiliğinden ekleneceği için reddedilir
+  assert.deepEqual(codeOf([step({ key: 'ilk', routes: [{ when: 'x', to: 'son' }] }), step({ ...y, key: 'oku', links: [LOCAL_ONLY[0]] }), step({ key: 'son', prompt: 'özetle' })]), ['local-leak', 2]);
+  // Yalnızca adı verilen (yerel veri görmemiş) adıma başvuruyorsa serbest
+  assert.equal(codeOf([step({ key: 'ilk', routes: [{ when: 'x', to: 'son' }] }), step({ ...y, key: 'oku', links: [LOCAL_ONLY[0]] }), step({ key: 'son', prompt: '{{ilk.cikti}} özetle' })]), null);
+  const steps = cleanFlow(base([step({ key: 'a', routes: jump }), step({ key: 'b' }), step({ key: 'c', prompt: '{{onceki}}' })])).steps;
+  assert.deepEqual([...sourcesOf(steps, 2)].sort(), [0, 1], 'tanım denetlenirken olası bütün önceki adımlar');
+  assert.deepEqual([...sourcesOf(steps, 2, 0)], [0], 'çalışırken gerçekten çalışmış olan');
+});
+
+test('karar satırı: en son yazılan geçerlidir, sondaysa çıktıdan çıkarılır; yazılmamış ya da aralık dışıysa belirsizdir', () => {
+  assert.deepEqual(decisionOf('Gereksinim belirsiz.\n\nKARAR: 2', 3), { choice: 2, text: 'Gereksinim belirsiz.' });
+  assert.deepEqual(decisionOf('**KARAR: 1**', 2), { choice: 1, text: '**KARAR: 1**' }, 'çıktı yalnızca karardan oluşuyorsa boş bırakılmaz');
+  assert.equal(decisionOf('Bitti.\r\ndecision = 0\r\n', 2).choice, 0);
+  assert.equal(decisionOf('KARAR: 1\nyeniden baktım\n> KARAR: 2.', 2).choice, 2);
+  assert.deepEqual(decisionOf('KARAR: 2\nAçıklama sonradan geldi.', 2), { choice: 2, text: 'KARAR: 2\nAçıklama sonradan geldi.' });
+  for (const bad of ['KARAR: 5', 'KARAR: 12', 'karar veremedim', 'Bu konuda KARAR: 1 denebilir', 'KARAR: analist', '']) assert.equal(decisionOf(bad, 2).choice, null, bad);
+});
+
+test('dallı adımın mesajı: durumlar numarayla anlatılır; atlanan adımın çıktısı gönderilmez', () => {
+  const f = cleanFlow(branchy());
+  const run = (lang, statuses) => ({ name: 'Kayıt çöz', lang, inputs: {}, steps: f.steps.map((s, i) => ({ ...s, status: statuses[i], file: null })) });
+  const first = buildMessage(run('tr', ['running', 'pending', 'pending', 'pending']), 0, () => '');
+  assert.match(first.note, /decide which of the situations below applies[\s\S]*\n1 = analist gerekli\n2 = konu geçersiz\n0 = none of the above\n[\s\S]*\nKARAR: <number>$/);
+  assert.match(first.note, /End your turn with the result of this step/);
+  assert.match(buildMessage(run('en', ['running', 'pending', 'pending', 'pending']), 0, () => '').note, /\nDECISION: <number>$/);
+  assert.doesNotMatch(buildMessage(run('tr', ['done', 'running', 'pending', 'pending']), 1, () => 'x').note, /KARAR/);
+  // Analiz "analist gerekli" dedi: düzelt ve PR atlandı. Devret adımı atlanan adıma başvuruyor: çıktısı yoktur
+  const skipped = run('tr', ['done', 'skipped', 'skipped', 'running']);
+  const m = buildMessage(skipped, 3, (n) => `çıktı ${n + 1}`);
+  assert.equal(m.text, 'Analiste yaz. Kod denemesi: [2. adımın çıktısı]');
+  assert.match(m.note, /\[2\. adımın çıktısı\] in the message refers to step 2 \("Kodu düzelt"\), which did not run this time/);
+  assert.doesNotMatch(m.note, /<step-output/);
+  assert.match(m.note, /This is the last step/);
+  assert.equal(prevWork(skipped.steps, 3), 0, 'önceki adım, gerçekten çalışmış son adımdır');
+});
+
+test('dallanma yürütülür: karar hedef adıma götürür, aradaki adımlar atlanır; dal yoksa akış sıradaki adımla sürer', async () => {
+  const t = setup(branchy());
+  try {
+    // 1. dal: analist gerekli → devret (düzelt ve PR atlanır); karar satırı adımın çıktısına girmez
+    const id = (await t.runner.start(t.flow.id)).run.id;
+    assert.match(t.m.sent[0].note, /1 = analist gerekli/);
+    t.m.answer(t.m.entries[0], 'Gereksinim belirsiz, kodla çözülemez.\n\nKARAR: 1', { sessionId: 's1' });
+    await tick();
+    const r = t.run(id);
+    assert.deepEqual(r.steps.map((s) => s.status), ['done', 'skipped', 'skipped', 'running']);
+    assert.deepEqual([r.at, r.status, r.steps[0].decision], [3, 'running', 0]);
+    assert.equal(fs.readFileSync(r.steps[0].file, 'utf8'), 'Gereksinim belirsiz, kodla çözülemez.');
+    assert.equal(t.m.opened.length, 2, 'atlanan adımlar için oturum açılmaz');
+    assert.equal(t.m.sent[1].text, 'Analiste yaz. Kod denemesi: [2. adımın çıktısı]');
+    assert.match(t.m.sent[1].note, /step 2 \("Kodu düzelt"\), which did not run this time/);
+    t.m.answer(t.m.entries[1], 'Analiste yazıldı.', { sessionId: 's2' });
+    await tick();
+    assert.equal(t.run(id).status, 'done');
+
+    // Hiçbiri (0): kod yolu. PR adımı "akışı bitir" dediği için devret atlanır
+    const id2 = (await t.runner.start(t.flow.id)).run.id;
+    t.m.answer(t.m.entries[2], 'Koddan çözülür.\nKARAR: 0', { sessionId: 's3' });
+    await tick();
+    assert.deepEqual([t.run(id2).at, t.run(id2).steps[0].decision], [1, -1]);
+    assert.match(t.m.sent[3].note, /<step-output step="1">\nKoddan çözülür\.\n<\/step-output>/);
+    t.m.answer(t.m.entries[3], 'Düzeltildi.', { sessionId: 's4' });
+    await tick();
+    t.m.answer(t.m.entries[4], 'PR açıldı.', { sessionId: 's5' });
+    await tick();
+    assert.deepEqual(t.run(id2).steps.map((s) => s.status), ['done', 'done', 'done', 'skipped']);
+    assert.deepEqual([t.run(id2).status, t.m.opened.length], ['done', 5]);
+
+    // 2. dal: akışı bitir. Kalan adımların hepsi atlanır, yeni oturum açılmaz
+    const id3 = (await t.runner.start(t.flow.id)).run.id;
+    t.m.answer(t.m.entries[5], 'Konu kapanmış.\nKARAR: 2', { sessionId: 's6' });
+    await tick();
+    assert.deepEqual(t.run(id3).steps.map((s) => s.status), ['done', 'skipped', 'skipped', 'skipped']);
+    assert.deepEqual([t.run(id3).status, t.run(id3).steps[0].decision, t.m.opened.length, t.runner.isActive()], ['done', 1, 6, false]);
+    // Kayıttan yüklenince karar ve atlanan adımlar korunur
+    const back = loadRun(JSON.parse(JSON.stringify(t.run(id3))));
+    assert.deepEqual([back.steps[0].decision, back.steps[1].status, back.steps[0].routes.length], [1, 'skipped', 2]);
+  } finally {
+    t.clean();
+  }
+});
+
+test('dallanma: karar anlaşılamazsa akış durur ve kullanıcıya sorar; onay kapısında kullanıcı kararı değiştirebilir', async () => {
+  const t = setup(branchy());
+  try {
+    // Karar satırı yok: kullanıcı seçene kadar hiçbir adım başlamaz
+    const id = (await t.runner.start(t.flow.id)).run.id;
+    t.m.answer(t.m.entries[0], 'Emin olamadım.', { sessionId: 's1' });
+    await tick();
+    assert.deepEqual([t.run(id).status, t.run(id).at, t.run(id).steps[0].decision, t.m.opened.length], ['waiting', 0, null, 1]);
+    assert.equal((await t.runner.approve(id)).error, 'decision', 'karar verilmeden onaylanamaz');
+    assert.equal((await t.runner.approve(id, { decision: 2 })).error, 'decision');
+    assert.equal(t.m.entries[0].subs.size, 1, 'reddedilen onay bekleyen oturumu bırakmaz');
+    // O oturumda sorulunca gelen yeni cevap kararı da taşıyabilir
+    t.m.emit(t.m.entries[0], { type: 'user_prompt', text: 'hangisi?' });
+    t.m.answer(t.m.entries[0], 'Analist bakmalı.\nKARAR: 1');
+    assert.deepEqual([t.run(id).steps[0].decision, t.runner.output(id, 0).text], [0, 'Analist bakmalı.']);
+    // Durdurulup sürdürülürse belli olan kararla sürer
+    await t.runner.stop(id);
+    assert.equal((await t.runner.resume(id)).ok, true);
+    assert.deepEqual([t.run(id).at, t.run(id).status, t.run(id).steps[1].status], [3, 'running', 'skipped']);
+
+    // Karar belirsizken durdurulup sürdürülürse akış yeniden kullanıcının kararını bekler
+    const id2 = (await t.runner.start(t.flow.id)).run.id;
+    t.m.answer(t.m.entries[2], 'Bilemedim.', { sessionId: 's3' });
+    await tick();
+    await t.runner.stop(id2);
+    assert.equal(t.run(id2).status, 'stopped');
+    assert.deepEqual([(await t.runner.resume(id2)).run.status, t.m.opened.length], ['waiting', 3]);
+    // Kullanıcı "hiçbiri" der: akış sıradaki adımla sürer
+    assert.equal((await t.runner.approve(id2, { decision: -1 })).ok, true);
+    assert.deepEqual([t.run(id2).at, t.run(id2).steps[0].decision, t.m.opened.length], [1, -1, 4]);
+  } finally {
+    t.clean();
+  }
+
+  // Onay kapılı dallı adım: yapay zekâ "hiçbiri" dese de akış bekler; kullanıcı başka dalı seçip akışı bitirebilir
+  const g = setup(branchy({ gate: 'approve' }));
+  try {
+    const id = (await g.runner.start(g.flow.id)).run.id;
+    g.m.answer(g.m.entries[0], 'Koddan çözülür.\nKARAR: 0', { sessionId: 's1' });
+    await tick();
+    assert.deepEqual([g.run(id).status, g.run(id).steps[0].decision], ['waiting', -1]);
+    const r = await g.runner.approve(id, { decision: 1 });
+    assert.deepEqual([r.ok, r.run.status, r.run.steps[0].decision, g.m.opened.length], [true, 'done', 1, 1]);
+    assert.deepEqual(r.run.steps.slice(1).map((s) => s.status), ['skipped', 'skipped', 'skipped']);
+    // Karar verilmezse yapay zekânınki geçerlidir
+    const id2 = (await g.runner.start(g.flow.id)).run.id;
+    g.m.answer(g.m.entries[1], 'Analist.\nKARAR: 1', { sessionId: 's2' });
+    await tick();
+    assert.equal((await g.runner.approve(id2)).ok, true);
+    assert.deepEqual([g.run(id2).at, g.run(id2).status], [3, 'running']);
+  } finally {
+    g.clean();
+  }
+});
+
+test('dallanma ve bekleme: dal beklemeyi atlayabilir; bekleme adımı bitince akışı bitirebilir', async () => {
+  const timer = fakeTimer();
+  const t = setup(base([step({ key: 'a', routes: [{ when: 'acil', to: 'son' }] }), wait({ key: 'bekle', next: END }), step({ key: 'son', name: 'Bildir' })]), { timer });
+  try {
+    // Acil: bekleme atlanır, son adım çalışır
+    const id = (await t.runner.start(t.flow.id)).run.id;
+    t.m.answer(t.m.entries[0], 'Acil.\nKARAR: 1', { sessionId: 's1' });
+    await tick();
+    assert.deepEqual(t.run(id).steps.map((s) => s.status), ['done', 'skipped', 'running']);
+    assert.equal(timer.pending.length, 0, 'atlanan bekleme sayaç kurmaz');
+    assert.equal(t.m.sent[1].text, 'Açık kayıtları listele\n\n[1. adımın çıktısı]');
+    // Acil değil: beklenir, bekleme bitince akış biter (son adım atlanır)
+    const id2 = (await t.runner.start(t.flow.id)).run.id;
+    t.m.answer(t.m.entries[2], 'Acil değil.\nKARAR: 0', { sessionId: 's3' });
+    await tick();
+    assert.deepEqual([t.run(id2).at, t.run(id2).steps[1].status, timer.pending.length], [1, 'running', 1]);
+    timer.fire();
+    await tick();
+    assert.deepEqual(t.run(id2).steps.map((s) => s.status), ['done', 'done', 'skipped']);
+    assert.deepEqual([t.run(id2).status, t.m.opened.length], ['done', 3]);
+  } finally {
+    t.clean();
+  }
+});
+
+test('akış taslağı: dallar daha sonraki adımlara bağlanır; kullanılamayan dallar atılır', () => {
+  const req = flowDraftRequest('tr', { design: ['kaydı incele', 'koddan çözülemiyorsa analiste yaz'] });
+  assert.match(req, /Dallanma: [\s\S]*"routes"[\s\S]*"#bitir"[\s\S]*"next"/);
+  assert.ok(req.includes(`(adım başına en fazla ${MAX_ROUTES})`));
+  assert.match(flowDraftRequest('en', { design: ['x'] }), /Branching: [\s\S]*"routes"[\s\S]*"#bitir"/);
+
+  const raw = JSON.stringify({
+    name: 'Kayıt çöz',
+    steps: [
+      { key: 'Incele', name: 'Kaydı incele', prompt: 'Kaydı incele.', routes: [
+        { when: '  analist   gerekli ', to: 'ANALIST' }, { when: 'konu geçersiz', to: 'bitir' }, { when: 'hedefi yok', to: 'olmayan_adim' }, { when: '', to: 'duzelt' }, { when: 'geri', to: 'incele' },
+      ] },
+      { key: 'duzelt', name: 'Düzelt', prompt: 'Düzelt: {{onceki}}', work: 'agent', next: 'bekle' },
+      { key: 'analist', name: 'Analiste yaz', prompt: 'Analiste yaz: {{Incele.cikti}}' },
+      { key: 'bekle', wait: 60, next: '#END' },
+    ],
+  });
+  const d = parseFlowDraft(raw);
+  // Sıra korunur: düzelt beklemeye atlar (analist adımına düşmez), analist adımına yalnızca dalla gelinir
+  assert.deepEqual(d.steps[0].routes, [{ when: 'analist gerekli', to: 'analist' }, { when: 'konu geçersiz', to: END }], 'tanınmayan, geriye giden ve durumu boş dallar atılır');
+  assert.deepEqual([d.steps[1].next, d.steps[2].next, d.steps[3].key, d.steps[3].next, d.unbranched], ['bekle', undefined, 'bekle', END, undefined]);
+  assert.equal(d.steps[2].prompt, 'Analiste yaz: {{incele.cikti}}');
+  assert.ok(cleanFlow(base(d.steps.map((s) => (s.wait ? s : { ...s, engine: 'copilot' })))), 'taslak akışın kurallarından geçer');
+  // Dallar yüzünden gelinmeyen adım kalıyorsa dallar atılır, adımlar sırayla çalışan hâliyle alınır
+  const lost = parseFlowDraft(JSON.stringify({ steps: [{ key: 'a', name: 'A', prompt: 'a', next: '#bitir', routes: [{ when: 'x', to: '#bitir' }] }, { key: 'b', name: 'B', prompt: 'b' }] }));
+  assert.deepEqual([lost.unbranched, lost.steps.length, 'next' in lost.steps[0], 'routes' in lost.steps[0]], [true, 2, false, false]);
+  // Dallanma yazılmamış taslak eskisi gibidir
+  const flat = parseFlowDraft('{"steps":[{"name":"A","prompt":"a"},{"wait":60}]}');
+  assert.deepEqual([flat.steps.map((s) => Object.keys(s).join()), flat.unbranched], [['key,name,prompt,work,links,gate', 'wait,name'], undefined]);
+});
+
+test('arayüz: dallanma hedefleri sunucudakiyle aynı kuralla bulunur', () => {
+  const src = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const from = src.indexOf('const FLOW_END =');
+  const to = src.indexOf('function flowTargetText');
+  assert.ok(from > 0 && to > from, 'dallanma yardımcıları bulunamadı');
+  const ui = new Function(`const flowIsWait = (s) => Number(s?.wait) > 0;\n${src.slice(from, to)}\nreturn { FLOW_END, FLOW_MAX_STEPS, FLOW_MAX_ROUTES, flowNext, flowSuccessors, flowPrevSteps };`)();
+  assert.deepEqual([ui.FLOW_END, ui.FLOW_MAX_STEPS, ui.FLOW_MAX_ROUTES], [END, MAX_STEPS, MAX_ROUTES]);
+  const flows = [
+    branchy(),
+    base([step({ key: 'a', routes: [{ when: 'acil', to: 'son' }] }), wait({ key: 'bekle', next: END }), step({ key: 'son' })]),
+    base([step({ key: 'a', next: 'c', routes: [{ when: 'x', to: '' }, { when: 'y', to: END }] }), step({ key: 'b' }), wait({ key: 'c' }), step({ key: 'd' })]),
+  ];
+  for (const flow of flows) {
+    const steps = cleanFlow(flow).steps;
+    steps.forEach((s, i) => {
+      assert.deepEqual([...ui.flowSuccessors(steps, i)].sort(), [...successors(steps, i)].sort(), `${i}. adımın ardılları`);
+      assert.deepEqual(ui.flowPrevSteps(steps, i), [...prevCandidates(steps, i)].sort((a, b) => a - b), `${i}. adımın öncekileri`);
+      for (let d = -1; d < (s.routes?.length || 0); d++) assert.equal(ui.flowNext(steps, i, d), nextIndex(steps, i, d), `${i}. adım, ${d}. dal`);
+    });
   }
 });

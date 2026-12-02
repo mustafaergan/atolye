@@ -482,7 +482,128 @@ export const bitbucket = {
     }
     return cut(await call(cfg, `${cfg.url}/rest/api/1.0/projects/${enc(need(project, 'project'))}/repos/${enc(repo)}/raw/${encPath(path)}${ref ? `?at=${enc(ref)}` : ''}`, { text: true }));
   },
+  /** Dallar, son commit'leriyle; "filter" verilirse adında o metin geçenler (ör. bir Jira kaydının anahtarı) */
+  async listBranches(cfg, { project, repo, filter, limit }) {
+    const text = String(filter || '').trim();
+    const rows = await bbBranches(cfg, { project, repo, filter: text, limit: clamp(limit, 50, 200) });
+    const which = text ? `adında "${text}" geçen ` : '';
+    if (!rows.length) return `${bbRepoName(cfg, project, repo)} deposunda ${which}dal yok.`;
+    return [`${bbRepoName(cfg, project, repo)} deposunda ${which}dallar (${rows.length}):`,
+      ...rows.map((b) => `${b.name}${b.isDefault ? ' [varsayılan dal]' : ''} | son commit ${shortHash(b.commit)}${b.date ? ` | ${b.date}` : ''}`)].join('\n');
+  },
+  /** Yeni dal: "from" (dal, etiket ya da commit) verilmezse deponun varsayılan dalından açılır */
+  async createBranch(cfg, { project, repo, name, from }) {
+    need(repo, 'repo');
+    const branch = branchName(name);
+    const start = String(from || '').trim().replace(/^refs\/heads\//, '');
+    // Aynı adda dal varsa istek atılmaz: neyin var olduğu söylenir
+    const same = (await bbBranches(cfg, { project, repo, filter: branch, limit: 100 })).find((b) => b.name === branch);
+    if (same) throw new Error(`"${branch}" adında bir dal zaten var (son commit ${shortHash(same.commit)}); yeniden oluşturulmadı`);
+    const where = bbRepoName(cfg, project, repo);
+    if (isCloud(cfg.url)) {
+      const base = `${bbCloudApi}/repositories/${enc(need(bbWorkspace(cfg, project), 'project (çalışma alanı)'))}/${enc(repo)}`;
+      const source = start || (await call(cfg, `${base}?fields=mainbranch.name`)).mainbranch?.name;
+      if (!source) throw new Error('Deponun varsayılan dalı okunamadı; başlangıç dalını "from" ile verin');
+      const made = await bbWrite(cfg, `${base}/refs/branches`, { method: 'POST', body: { name: branch, target: { hash: source } } });
+      return `Dal oluşturuldu: ${made.name || branch} (${where}; başlangıç: ${source}, commit ${shortHash(made.target?.hash)})${made.links?.html?.href ? `\nAdres: ${made.links.html.href}` : ''}`;
+    }
+    const base = `${cfg.url}/rest/api/1.0/projects/${enc(need(project, 'project'))}/repos/${enc(repo)}`;
+    let source = start;
+    let startPoint = start;
+    if (start) {
+      // Başlangıç bir dalsa tam ref adıyla gönderilir (aynı adda etiket varsa karışmasın); değilse etiket ya da commit'tir
+      const ref = (await bbBranches(cfg, { project, repo, filter: start, limit: 100 })).find((b) => b.name === start);
+      if (ref) startPoint = ref.id;
+    } else {
+      const def = await call(cfg, `${base}/branches/default`);
+      if (!def.id) throw new Error('Deponun varsayılan dalı okunamadı; başlangıç dalını "from" ile verin');
+      source = def.displayId || def.id;
+      startPoint = def.id;
+    }
+    const body = { name: branch, startPoint };
+    let made;
+    try {
+      made = await bbWrite(cfg, `${base}/branches`, { method: 'POST', body });
+    } catch (err) {
+      // Eski sürümlerde dal oluşturma yalnızca dal eklentisinin (branch-utils) adresindedir
+      if (err.status !== 404 && err.status !== 405) throw err;
+      made = await bbWrite(cfg, `${cfg.url}/rest/branch-utils/1.0/projects/${enc(project)}/repos/${enc(repo)}/branches`, { method: 'POST', body });
+    }
+    return `Dal oluşturuldu: ${made.displayId || branch} (${where}; başlangıç: ${source}, commit ${shortHash(made.latestCommit)})\nAdres: ${cfg.url}/projects/${enc(project)}/repos/${enc(repo)}/browse?at=${enc(made.id || `refs/heads/${branch}`)}`;
+  },
+  /**
+   * Dal silme. Yanlış dalı silmemek için: ad birebir eşleşmeli (benzer adlar yalnızca bildirilir), varsayılan dal ve
+   * açık çekme isteğinin kaynağı olan dal silinmez. Sonuçta dalın son commit'i yazılır: aynı adla o commit'ten yeniden
+   * dal oluşturmak silmeyi geri alır.
+   */
+  async deleteBranch(cfg, { project, repo, name }) {
+    need(repo, 'repo');
+    const branch = branchName(name);
+    const rows = await bbBranches(cfg, { project, repo, filter: branch, limit: 100 });
+    const hit = rows.find((b) => b.name === branch);
+    if (!hit) {
+      const near = rows.slice(0, 10).map((b) => b.name);
+      throw new Error(`"${branch}" adında bir dal yok; hiçbir şey silinmedi${near.length ? `. Adı benzeyen dallar: ${near.join(', ')}. Silinecek dalın tam adını verin; hangisi olduğu kesin değilse kullanıcıya sorun` : ''}`);
+    }
+    if (hit.isDefault) throw new Error(`"${branch}" deponun varsayılan dalı; silinmez`);
+    const where = bbRepoName(cfg, project, repo);
+    const cloud = isCloud(cfg.url);
+    const cloudBase = cloud ? `${bbCloudApi}/repositories/${enc(need(bbWorkspace(cfg, project), 'project (çalışma alanı)'))}/${enc(repo)}` : '';
+    const base = cloud ? '' : `projects/${enc(need(project, 'project'))}/repos/${enc(repo)}`;
+    // Açık çekme isteği: bakılamazsa (yetki, eski sürüm) silme engellenmez; kullanıcı silmeyi zaten onaylamıştır
+    const prs = await (cloud
+      ? call(cfg, `${cloudBase}/pullrequests?pagelen=10&q=${enc(`state="OPEN" AND source.branch.name="${branch.replace(/["\\]/g, '')}"`)}`)
+      : call(cfg, `${cfg.url}/rest/api/1.0/${base}/pull-requests?state=OPEN&direction=OUTGOING&at=${enc(hit.id)}&limit=10`)).then((d) => d.values || [], () => []);
+    if (prs.length) throw new Error(`"${branch}" dalından açılmış açık çekme isteği var (${prs.map((p) => `#${p.id}`).join(', ')}); dal silinmedi. Önce çekme isteği kapatılmalı ya da birleştirilmeli; ne yapılacağını kullanıcıya sorun`);
+    if (cloud) await bbWrite(cfg, `${cloudBase}/refs/branches/${encPath(branch)}`, { method: 'DELETE' });
+    // endPoint: dal bu arada başka bir commit'e ilerlediyse Bitbucket silmez (az önce bakılan hâli silinir)
+    else await bbWrite(cfg, `${cfg.url}/rest/branch-utils/1.0/${base}/branches`, { method: 'DELETE', body: { name: hit.id, dryRun: false, ...(hit.commit ? { endPoint: hit.commit } : {}) } });
+    return `Dal silindi: ${branch} (${where}).${hit.commit ? ` Silinmeden önceki son commit: ${hit.commit} (aynı adla bu commit'ten dal oluşturmak silmeyi geri alır).` : ''}`;
+  },
 };
+
+// Bitbucket Server, tarayıcı dışı yazma isteklerinde bu başlığı ister (XSRF denetimi)
+const NO_XSRF = { 'x-atlassian-token': 'no-check' };
+/**
+ * Dal oluşturma / silme isteği. Bağlantı çoğu kurulumda yalnızca okuma izinli belirteçle kurulmuştur: yetki hatasında
+ * "anahtar kabul edilmedi" demek yanıltır (okuma çalışıyordur), eksik olanın yazma izni olduğu söylenir.
+ */
+async function bbWrite(cfg, url, opts) {
+  try {
+    return await call(cfg, url, { ...opts, headers: NO_XSRF });
+  } catch (err) {
+    if (err.status !== 401 && err.status !== 403) throw err;
+    throw new Error(`HTTP ${err.status} — bu işlem için yetki yok. Bağlantıdaki erişim belirtecinin bu depoda "yazma" izni olmalı (dal oluşturma ve silme için); belirteç yalnızca okuma izniyle oluşturulduysa Bitbucket'ta yazma izinli yeni bir belirteç oluşturup Atölye'de Bağlantılar → Bitbucket'tan güncelleyin. Depoda dal izinleri (branch permissions) bu dal adını kısıtlıyor da olabilir`);
+  }
+}
+const shortHash = (h) => (h ? String(h).slice(0, 10) : '?');
+const bbRepoName = (cfg, project, repo) => `${isCloud(cfg.url) ? bbWorkspace(cfg, project) : project}/${repo}`;
+
+/** Dal adı: git'in kabul etmeyeceği ad sunucuya gönderilmez ("refs/heads/" öneki atılır) */
+function branchName(name) {
+  const n = String(name ?? '').trim().replace(/^refs\/heads\//, '');
+  if (!n) throw new Error('"name" gerekli');
+  if (n.length > 200 || /[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|@\{|\/\/|^[-/.]|[/.]$|\.lock$|\/\./.test(n) || n === '@') {
+    throw new Error(`"${n}" geçerli bir dal adı değil (boşluk ve ~ ^ : ? * [ \\ karakterleri, ".." ve baştaki/sondaki "/" kullanılamaz; ör. feature/ABC-123)`);
+  }
+  return n;
+}
+
+/** Deponun dalları: [{ name, id (refs/heads/…), commit, isDefault, date }]; filter: adında geçen metin */
+async function bbBranches(cfg, { project, repo, filter, limit = 50 }) {
+  need(repo, 'repo');
+  if (isCloud(cfg.url)) {
+    const base = `${bbCloudApi}/repositories/${enc(need(bbWorkspace(cfg, project), 'project (çalışma alanı)'))}/${enc(repo)}`;
+    const q = filter ? `&q=${enc(`name ~ "${String(filter).replace(/["\\]/g, '')}"`)}` : '';
+    const [data, info] = await Promise.all([
+      call(cfg, `${base}/refs/branches?pagelen=${Math.min(limit, 100)}&sort=-target.date${q}`),
+      call(cfg, `${base}?fields=mainbranch.name`).catch(() => ({})),
+    ]);
+    return (data.values || []).map((b) => ({ name: b.name, id: `refs/heads/${b.name}`, commit: b.target?.hash || '', isDefault: b.name === info.mainbranch?.name, date: String(b.target?.date || '').slice(0, 10) }));
+  }
+  const data = await call(cfg, `${cfg.url}/rest/api/1.0/projects/${enc(need(project, 'project'))}/repos/${enc(repo)}/branches?limit=${limit}&orderBy=MODIFICATION${filter ? `&filterText=${enc(filter)}` : ''}`);
+  return (data.values || []).map((b) => ({ name: b.displayId || String(b.id || '').replace(/^refs\/heads\//, ''), id: b.id || `refs/heads/${b.displayId}`, commit: b.latestCommit || '', isDefault: Boolean(b.isDefault), date: '' }));
+}
 
 // ---------- Graylog ----------
 // Graylog erişim belirteci Basic ile gönderilir: kullanıcı adı = belirteç, parola = "token"

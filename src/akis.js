@@ -13,19 +13,37 @@
 //
 // Yalnızca yerel oturumlarda sunulan bağlantılar (Outlook, Teams, veritabanları…): böyle bir bağlantıyı kullanan adımın
 // çıktısı yalnızca yerel motorlu adıma gidebilir. Kural akış kaydedilirken ve her başlatmada denetlenir.
+//
+// Bekleme adımı (wait: saniye): yapay zekâya gitmez, oturum açmaz; süre dolunca akış sıradaki adımla sürer ("task aç →
+// 3 dk bekle → dalı sil"). Çıktısı yoktur: sonraki adım, beklemeden önceki son yapay zekâ adımının çıktısını görür
+// ({{onceki}} ve "önceki adımın oturumunda sür" de onu gösterir). Bitiş anı kayda yazılır: akış bekleme sırasında
+// durdurulur ya da Atölye kapanırsa, sürdürüldüğünde yalnızca kalan süre beklenir.
+//
+// Dallanma: akış her zaman ileri gider, ama her zaman sıradaki adıma değil.
+//   - next: adım bitince gidilecek yer ('' sıradaki adım, END akışın bitmesi, ya da daha sonraki bir adımın anahtarı).
+//   - routes: [{ when, to }] yapay zekâ adımının koşullu dalları. Adıma, işi bitince hangi durumun geçerli olduğuna
+//     karar verip son satıra "KARAR: <numara>" yazması söylenir (0: hiçbiri → next). Seçilen dalın hedefine gidilir;
+//     aradaki adımlar "atlandı" olur. Karar yazılmamışsa ya da anlaşılmıyorsa akış durur ve kullanıcıya sorulur;
+//     adım "onay bekle" ile kurulduysa kullanıcı kararı onaylarken değiştirebilir.
+// Geri dönüş (döngü) yoktur: hedef hep daha sonraki bir adımdır, akış her zaman biter. Atlanan adımın çıktısı yoktur;
+// "bir önceki adım" o çalıştırmada gerçekten çalışmış son yapay zekâ adımıdır.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { veriKlasoru } from './veri.js';
 
 export const MAX_FLOWS = 30;
-export const MAX_STEPS = 12;
+export const MAX_STEPS = 20;
+export const MAX_ROUTES = 4; // bir adımın koşullu dalları
+export const END = '#bitir'; // hedef: akış burada biter
 export const MAX_INPUTS = 8;
 export const MAX_RUNS = 20;
 export const PROMPT_MAX = 8000;
 export const OUTPUT_MAX = 20_000; // sonraki adıma gizli notla giden çıktının en fazla uzunluğu (karakter)
+export const WAIT_MAX = 24 * 60 * 60; // bekleme adımının en uzun süresi (saniye)
 const INPUT_MAX = 2000;
-const KEY = /^[a-z][a-z0-9_]{0,23}$/;
+const WHEN_MAX = 200; // dalın durum metni
+const KEY =/^[a-z][a-z0-9_]{0,23}$/;
 const LINK_ID = /^[a-z][a-z0-9_-]{0,31}$/;
 const RESERVED = new Set(['onceki', 'cikti']);
 const ENGINES = ['copilot', 'yerel'];
@@ -36,6 +54,125 @@ const defaultBase = (env = process.env) => path.join(env.ATOLYE_STATE_FILE ? pat
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const fail =(code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
+
+/** Adım bekleme adımı mı? (wait: beklenecek saniye) */
+export const isWait = (s) => Number(s?.wait) > 0;
+/** Gönderilen süreyi tam saniyeye çevirir (1 sn … 24 saat); geçersizse 0 */
+export const waitSeconds = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.min(WAIT_MAX, Math.max(1, Math.round(Number(v)))) : 0);
+/**
+ * i. adımdan önceki en yakın yapay zekâ adımının sırası (bekleme adımları atlanır); yoksa -1. Çalıştırmada, akış başka
+ * dala gittiği için atlanmış adımlar da geçilir: sonuç o çalıştırmada gerçekten çalışmış son adımdır.
+ */
+export function prevWork(steps, i) {
+  for (let n = i - 1; n >= 0; n--) if (!isWait(steps[n]) && steps[n].status !== 'skipped') return n;
+  return -1;
+}
+
+// ---------- Dallanma ----------
+/** Hedefin sırası: '' sıradaki adım, END akışın bitmesi, anahtar o addaki daha sonraki adım; gidilecek adım yoksa -1 */
+function targetIndex(steps, i, to) {
+  if (to === END) return -1;
+  if (to) {
+    const j = steps.findIndex((s, n) => n > i && s.key === to);
+    if (j >= 0) return j;
+  }
+  return i + 1 < steps.length ? i + 1 : -1;
+}
+/** i. adım bitince gidilecek adımın sırası (decision: seçilen dalın sırası; -1: hiçbiri); akış bitiyorsa -1 */
+export function nextIndex(steps, i, decision = -1) {
+  const s = steps[i] || {};
+  const route = decision >= 0 ? s.routes?.[decision] : null;
+  return targetIndex(steps, i, route ? route.to : s.next || '');
+}
+/** i. adımdan sonra gidilebilecek adımların sıraları (bütün dallar ve dalsız yol; akışın bitmesi sayılmaz) */
+export function successors(steps, i) {
+  const s = steps[i] || {};
+  const out = new Set();
+  for (const to of [s.next || '', ...(s.routes || []).map((r) => r.to)]) {
+    const j = targetIndex(steps, i, to);
+    if (j >= 0) out.add(j);
+  }
+  return out;
+}
+/** from adımından başlayarak gelinebilen adımların sıraları (kendisi dahil) */
+export function reachable(steps, from = 0) {
+  const seen = new Set([from]);
+  const queue = [from];
+  while (queue.length) {
+    for (const j of successors(steps, queue.pop())) if (!seen.has(j)) { seen.add(j); queue.push(j); }
+  }
+  return seen;
+}
+/** i. adımdan hemen önce çalışmış olabilecek yapay zekâ adımları: dallar yüzünden birden fazla olabilir (beklemeler geçilir) */
+export function prevCandidates(steps, i) {
+  const out = new Set();
+  const seen = new Set([i]);
+  const queue = [i];
+  while (queue.length) {
+    const t = queue.pop();
+    for (let k = 0; k < t; k++) {
+      if (seen.has(k) || !successors(steps, k).has(t)) continue;
+      seen.add(k);
+      if (isWait(steps[k])) queue.push(k); else out.add(k);
+    }
+  }
+  return out;
+}
+
+/**
+ * Dallı adımın son cevabındaki karar satırı ("KARAR: 2" / "DECISION: 2"; en son yazılan geçerlidir).
+ * choice: 1..count seçilen dal, 0 hiçbiri, null yazılmamış ya da anlaşılmıyor. text: karar satırı sondaysa o atılmış çıktı.
+ */
+export function decisionOf(text, count) {
+  const t = String(text || '').trim();
+  let last = null;
+  for (const m of t.matchAll(/^[ \t>*_`#-]*(?:KARAR|DECISION)[ \t]*[:=][ \t*_`]*(\d{1,2})(?!\d)[^\n]*$/gim)) last = m;
+  if (!last) return { choice: null, text: t };
+  const n = Number(last[1]);
+  const body = t.slice(last.index + last[0].length).trim() ? t : t.slice(0, last.index).trim();
+  return { choice: n >= 0 && n <= count ? n : null, text: body || t };
+}
+const DECISION_WORD = { tr: 'KARAR', en: 'DECISION' };
+/** Dallı adıma giden gizli not: hangi durumlar var, karar nasıl yazılır */
+function decisionNote(step, lang) {
+  return `This step also decides how the flow continues. When your work is done, decide which of the situations below applies, based only on what you actually found in this step (do not guess; if none of them clearly applies, choose 0):\n${
+    step.routes.map((r, n) => `${n + 1} = ${safe(r.when)}`).join('\n')}\n0 = none of the above\nGive the reason briefly in your final message, then write the decision as its very last line, exactly in this form and with nothing after it:\n${DECISION_WORD[lang] || DECISION_WORD.tr}: <number>`;
+}
+
+// "3 dk bekle", "30 sn bekle", "2 saat beklesin", "bekle 5 dakika", "wait 3 minutes": satırın tamamı bekleme isteğiyse
+const WAIT_UNITS = [
+  [1, 'saniye|sn|seconds?|secs?|s'],
+  [60, 'dakika|dak|dk|minutes?|mins?|m'],
+  [3600, 'saat|sa|hours?|hrs?|h'],
+];
+const WAIT_UNIT = WAIT_UNITS.map(([, w]) => w).join('|');
+const WAIT_NUM = '(\\d{1,5}(?:[.,]\\d)?)';
+const WAIT_LEAD = '(?:(?:sonra|ardından|ardindan|then|and\\s+then)\\s+)?';
+const WAIT_RES = [
+  new RegExp(`^${WAIT_LEAD}${WAIT_NUM}\\s*(${WAIT_UNIT})\\.?\\s*(?:kadar\\s+|boyunca\\s+)?(?:bekle(?:sin|yelim|yin|me)?|dur(?:sun)?|wait)[\\s.!]*$`, 'i'),
+  new RegExp(`^${WAIT_LEAD}(?:bekle|wait)(?:\\s+for)?\\s+${WAIT_NUM}\\s*(${WAIT_UNIT})\\.?[\\s.!]*$`, 'i'),
+];
+/** Metin yalnızca bir bekleme isteğiyse süresi (saniye); değilse 0 */
+export function waitOf(text) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 60) return 0;
+  // Türkçe ve İngilizce küçültme ayrı denenir ("WAIT" Türkçe kuralla "waıt" olur)
+  for (const t of [raw.toLocaleLowerCase('tr'), raw.toLowerCase()]) {
+    for (const re of WAIT_RES) {
+      const m = re.exec(t);
+      if (!m) continue;
+      const unit = WAIT_UNITS.find(([, w]) => new RegExp(`^(?:${w})$`).test(m[2]));
+      return waitSeconds(Number(m[1].replace(',', '.')) * (unit?.[0] || 60));
+    }
+  }
+  return 0;
+}
+/** Bekleme adımının varsayılan adı: "3 dk bekle" (en: "Wait 3m"); arayüzdeki flowWaitName ile aynı yazım */
+export function waitName(seconds, lang = 'tr') {
+  const s = waitSeconds(seconds);
+  const [n, tr, en] = s % 3600 === 0 ? [s / 3600, 'saat', 'h'] : s % 60 === 0 ? [s / 60, 'dk', 'm'] : [s, 'sn', 's'];
+  return lang === 'en' ? `Wait ${n}${en}` : `${n} ${tr} bekle`;
+}
 
 /** Addan yer tutucuda kullanılacak kısa anahtar üretir ("Kayıtları topla" → kayitlari_topla); alınmışsa sonuna sayı ekler */
 export function keyOf(name, taken = new Set()) {
@@ -66,17 +203,20 @@ export function refsOf(prompt) {
 
 /**
  * i. adımın çıktısını gördüğü önceki adımların sıra numaraları: istemde adı geçenler; hiçbiri geçmiyorsa, {{onceki}}
- * yazıldıysa ya da adım önceki oturumda sürüyorsa bir önceki adım.
+ * yazıldıysa ya da adım önceki oturumda sürüyorsa bir önceki adım. prev: çalıştırmada gerçekten çalışmış önceki adımın
+ * sırası (yoksa -1); verilmezse (tanım denetlenirken) dallardan gelebilecek bütün önceki adımlar sayılır.
  */
-export function sourcesOf(steps, i) {
+export function sourcesOf(steps, i, prev) {
   const out = new Set();
-  if (i <= 0) return out;
+  if (i <= 0 || isWait(steps[i])) return out;
   const refs = refsOf(steps[i].prompt);
   for (const k of refs.steps) {
-    const at = steps.findIndex((s, n) => n < i && s.key === k);
+    const at = steps.findIndex((s, n) => n < i && s.key === k && !isWait(s));
     if (at >= 0) out.add(at);
   }
-  if (refs.prev || steps[i].session === 'same' || !out.size) out.add(i - 1);
+  // "Bir önceki adım": aradaki bekleme adımları atlanır
+  const before = prev === undefined ? [...prevCandidates(steps, i)] : prev >= 0 ? [prev] : [];
+  if (before.length && (refs.prev || steps[i].session === 'same' || !out.size)) for (const n of before) out.add(n);
   return out;
 }
 
@@ -116,10 +256,19 @@ export function cleanFlow(input = {}, previous = null, { localOnly = [] } = {}) 
   const steps = [];
   rawSteps.forEach((raw, i) => {
     const at = { step: i };
-    const stepName = str(raw.name, 60);
+    const wait = waitSeconds(raw.wait);
+    const stepName = str(raw.name, 60) || (wait ? waitName(wait) : '');
     if (!stepName) throw fail('step-name', at);
     let key = str(raw.key, 24);
     if (!key) { key = keyOf(stepName, taken); taken.add(key); }
+    // Adım bitince gidilecek yer: verilmezse sıradaki adım (hedefler aşağıda, bütün anahtarlar belli olunca denetlenir)
+    const next = str(raw.next, 24);
+    const jump = next ? { next } : {};
+    // Bekleme adımı: yapay zekâsı, istemi, bağlantısı ve kapısı yoktur
+    if (wait) {
+      steps.push({ key, name: stepName, wait, engine: null, local: null, work: 'ask', links: [], linkHint: '', prompt: '', session: 'new', gate: 'auto', ...jump });
+      return;
+    }
     const engine = ENGINES.includes(raw.engine) ? raw.engine : null;
     if (!engine) throw fail('step-engine', at);
     const local = engine === 'yerel' ? str(raw.local, 64) : '';
@@ -127,24 +276,49 @@ export function cleanFlow(input = {}, previous = null, { localOnly = [] } = {}) 
     const prompt = str(raw.prompt, PROMPT_MAX);
     if (!prompt) throw fail('step-prompt', at);
     const links = [...new Set((Array.isArray(raw.links) ? raw.links : []).filter((l) => typeof l === 'string' && LINK_ID.test(l)))].slice(0, 4);
-    // Önceki adımın oturumunda sürmek ancak aynı motorla olur
-    const prev = steps[i - 1];
-    const session = raw.session === 'same' ? 'same' : 'new';
-    if (session === 'same' && (!prev || prev.engine !== engine || (prev.local || '') !== local)) throw fail('step-session', at);
+    // Koşullu dallar: durum (kullanıcının sözleriyle) ve o durumda gidilecek yer
+    const routes = [];
+    for (const r of (Array.isArray(raw.routes) ? raw.routes : []).filter((x) => x && typeof x === 'object').slice(0, MAX_ROUTES)) {
+      const when = str(r.when, WHEN_MAX).replace(/\s+/g, ' ');
+      if (!when) throw fail('route-when', at);
+      routes.push({ when, to: str(r.to, 24) });
+    }
     steps.push({
       key, name: stepName, engine, local: local || null, work: raw.work === 'agent' ? 'agent' : 'ask', links,
       linkHint: str(raw.linkHint, 8000), // bağlantı notları (arayüz kayıt anında üretir; mesajın sonuna eklenir)
-      prompt, session, gate: raw.gate === 'approve' ? 'approve' : 'auto',
+      prompt, session: raw.session === 'same' ? 'same' : 'new', gate: raw.gate === 'approve' ? 'approve' : 'auto',
+      ...jump, ...(routes.length ? { routes } : {}),
     });
   });
 
-  // Yer tutucular: tanımlı bir girdiye ya da daha önceki bir adıma başvurmalı
+  // Yalnızca beklemelerden oluşan akış bir iş yapmaz
+  if (steps.every(isWait)) throw fail('steps');
+
+  // Hedefler: akışın bitmesi ya da daha sonraki bir adım (geri dönüş yoktur: akış her zaman biter)
   steps.forEach((s, i) => {
+    for (const to of [s.next || '', ...(s.routes || []).map((r) => r.to)]) {
+      if (to && to !== END && !steps.some((x, n) => n > i && x.key === to)) throw fail('step-target', { step: i, ref: to });
+    }
+  });
+  // Hiçbir yoldan gelinmeyen adım büyük olasılıkla unutulmuş bir daldır (ör. önceki adım "akışı bitir" diyor)
+  const seen = reachable(steps);
+  const lost = steps.findIndex((_, i) => !seen.has(i));
+  if (lost >= 0) throw fail('step-unreachable', { step: lost });
+  // Önceki adımın oturumunda sürmek ancak aynı motorla olur; dallar yüzünden önceki adım birden fazla olabilir
+  steps.forEach((s, i) => {
+    if (s.session !== 'same') return;
+    const before = [...prevCandidates(steps, i)].map((n) => steps[n]);
+    if (!before.length || before.some((p) => p.engine !== s.engine || (p.local || '') !== (s.local || ''))) throw fail('step-session', { step: i });
+  });
+
+  // Yer tutucular: tanımlı bir girdiye ya da daha önceki bir yapay zekâ adımına başvurmalı (bekleme adımının çıktısı yoktur)
+  steps.forEach((s, i) => {
+    if (isWait(s)) return;
     const refs = refsOf(s.prompt);
     if (refs.bad.length) throw fail('step-ref', { step: i, ref: refs.bad[0] });
     for (const k of refs.inputs) if (!inputs.some((x) => x.key === k)) throw fail('step-ref', { step: i, ref: `{{${k}}}` });
-    for (const k of refs.steps) if (!steps.some((x, n) => n < i && x.key === k)) throw fail('step-ref', { step: i, ref: `{{${k}.cikti}}` });
-    if (refs.prev && i === 0) throw fail('step-ref', { step: 0, ref: '{{onceki}}' });
+    for (const k of refs.steps) if (!steps.some((x, n) => n < i && x.key === k && !isWait(x))) throw fail('step-ref', { step: i, ref: `{{${k}.cikti}}` });
+    if (refs.prev && !prevCandidates(steps, i).size) throw fail('step-ref', { step: i, ref: '{{onceki}}' });
   });
 
   // Yalnızca yerelde sunulan bağlantının verisi, yerel olmayan bir motora akışla taşınamaz. "Bulaşma" zincirlenir:
@@ -174,7 +348,7 @@ export function loadFlow(f) {
 }
 
 const RUN_STATES = ['running', 'waiting', 'done', 'error', 'stopped', 'interrupted'];
-const STEP_STATES = ['pending', 'running', 'done', 'error', 'stopped', 'interrupted'];
+const STEP_STATES = ['pending', 'running', 'done', 'error', 'stopped', 'interrupted', 'skipped'];
 
 /** Kayıttan okunan çalıştırmayı düzeltir; Atölye bir adımın ortasında kapandıysa o çalıştırma yarım kalmıştır */
 export function loadRun(r) {
@@ -193,6 +367,10 @@ export function loadRun(r) {
         ...s, status: st, sessionId: str(old.sessionId, 200) || null, liveId: null, file: str(old.file, 1000) || null,
         chars: Number(old.chars) || 0, error: str(old.error, 400), startedAt: Number(old.startedAt) || 0, endedAt: Number(old.endedAt) || 0,
         ...(old.edited ? { edited: true } : {}),
+        // Bekleme adımının bitiş anı: sürdürülünce yalnızca kalan süre beklenir
+        ...(isWait(s) && Number(old.until) > 0 ? { until: Number(old.until) } : {}),
+        // Dallı adımın kararı: seçilen dalın sırası, -1 (hiçbiri) ya da null (anlaşılamadı: kullanıcıya sorulur)
+        ...(s.routes?.length && st === 'done' ? { decision: Number.isInteger(old.decision) && old.decision >= -1 && old.decision < s.routes.length ? old.decision : null } : {}),
       };
     });
     return {
@@ -226,9 +404,11 @@ export function buildMessage(run, i, readOutput) {
   const step = run.steps[i];
   const total = run.steps.length;
   const used = new Set();
+  const before = prevWork(run.steps, i); // çalışmış son yapay zekâ adımı (bekleme ve atlanan adımlar geçilir)
+  const more = [...reachable(run.steps, i)].some((n) => n !== i && !isWait(run.steps[n])); // bu adımın çıktısını bekleyebilecek adım var mı
   let text = step.prompt.replace(/\{\{\s*([a-z][a-z0-9_]*)(\.cikti)?\s*\}\}/g, (all, k, out) => {
     if (out || k === 'onceki') {
-      const n = out ? run.steps.findIndex((s, x) => x < i && s.key === k) : i - 1;
+      const n = out ? run.steps.findIndex((s, x) => x < i && s.key === k && !isWait(s)) : before;
       if (n < 0) return all;
       used.add(n);
       return label(run.lang, n + 1);
@@ -236,14 +416,20 @@ export function buildMessage(run, i, readOutput) {
     return Object.hasOwn(run.inputs || {}, k) ? String(run.inputs[k]) : all;
   });
   const notes = [
-    `This message was sent by step ${i + 1} of ${total} ("${step.name}") of the flow "${run.name}" in Atölye. The steps of a flow run one after another, each in its own session, and the final answer of a step is handed to the next step as its input. ${i < total - 1
+    `This message was sent by step ${i + 1} of ${total} ("${step.name}") of the flow "${run.name}" in Atölye. The steps of a flow run one after another, each in its own session, and the final answer of a step is handed to the next step as its input. ${more
       ? 'End your turn with the result of this step as your final message, complete and self-contained: the next step sees only that message, not this conversation.'
       : 'This is the last step: end with the final result of the flow.'} The user may not be watching: do not end your turn with a question; work with the most reasonable assumptions and state them in your final message.`,
   ];
-  for (const n of [...sourcesOf(run.steps, i)].sort((a, b) => a - b)) {
+  if (step.routes?.length) notes.push(decisionNote(step, run.lang));
+  for (const n of [...sourcesOf(run.steps, i, before)].sort((a, b) => a - b)) {
     const src = run.steps[n];
+    // Akış başka dala gittiği için çalışmamış adımın çıktısı yoktur
+    if (src.status === 'skipped') {
+      if (used.has(n)) notes.push(`${label(run.lang, n + 1)} in the message refers to step ${n + 1} ("${src.name}"), which did not run this time because the flow took another branch: it has no output. Work without it.`);
+      continue;
+    }
     // Aynı oturumda süren adım önceki adımın cevabını zaten görür
-    if (step.session === 'same' && n === i - 1) {
+    if (step.session === 'same' && n === before) {
       if (used.has(n)) notes.push(`${label(run.lang, n + 1)} in the message is your previous answer in this conversation.`);
       continue;
     }
@@ -263,10 +449,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
  * Akış yürütücüsü. manager: SessionManager; store: akışların ve çalıştırmaların saklandığı StateStore;
  * canRun(step, run): adım o an çalışabilir mi (değilse hata metni döner); general(cwd): klasörsüz sohbet klasörü mü;
- * baseDir(): çalıştırma klasörlerinin duracağı yer (adım çıktıları buraya yazılır).
+ * baseDir(): çalıştırma klasörlerinin duracağı yer (adım çıktıları buraya yazılır); timer(fn, ms): fn'i ms sonra
+ * çağırır ve iptal işlevini döndürür (bekleme adımları; testler sahte saat verir).
  */
-export function createFlowRunner({ manager, store, canRun = async () => null, general = () => false, baseDir = defaultBase, now = () => Date.now(), log = console, localOnly = [] }) {
-  const active = new Map(); // çalışan adım: run id -> { entry, stopping, finish }
+export function createFlowRunner({
+  manager, store, canRun = async () => null, general = () => false, baseDir = defaultBase, now = () => Date.now(), log = console, localOnly = [],
+  timer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return () => clearTimeout(t); },
+}) {
+  const active = new Map(); // çalışan adım: run id -> { entry, stopping, finish, cancel }
   const waiting = new Map(); // onay bekleyen adımın açık oturumu: run id -> { entry, unsubscribe }
 
   const get = (id) => store.flowRuns().find((r) => r.id === id) || null;
@@ -300,6 +490,18 @@ export function createFlowRunner({ manager, store, canRun = async () => null, ge
     }
   }
 
+  /**
+   * Biten i. adımdan sonra çalıştırmayı (r) ilerletir: gidilecek adım sıradaki olur, aradaki (ya da akış bitiyorsa
+   * kalan) adımlar "atlandı" işaretlenir. decision: dallı adımda seçilen dalın sırası (-1: hiçbiri). Akış bittiyse true.
+   */
+  function advance(r, i, decision = -1) {
+    const j = nextIndex(r.steps, i, decision);
+    for (let n = i + 1; n < (j < 0 ? r.steps.length : j); n++) Object.assign(r.steps[n], { status: 'skipped', error: '', startedAt: 0, endedAt: 0 });
+    if (j < 0) { r.status = 'done'; r.endedAt = now(); return true; }
+    r.at = j;
+    return false;
+  }
+
   /** Sıradaki adımı (run.at) başlatır. Dönen: { ok, error? } (adım başladıysa ok; bitişi beklenmez) */
   async function launch(id) {
     const run = get(id);
@@ -307,11 +509,13 @@ export function createFlowRunner({ manager, store, canRun = async () => null, ge
     if (active.has(id)) return { ok: false, error: 'running' };
     const i = run.at;
     const step = run.steps[i];
-    const slot = { entry: null, stopping: false, finish: null };
+    const slot = { entry: null, stopping: false, finish: null, cancel: null };
     active.set(id, slot);
+    // Bekleme adımının bitiş anı ilk başlayışta belirlenir; durdurulup sürdürülen bekleme kalan süre kadar sürer
+    const until = isWait(step) ? Number(step.until) || now() + step.wait * 1000 : 0;
     patch(id, (r) => {
       r.status = 'running'; r.error = ''; r.endedAt = 0;
-      Object.assign(r.steps[i], { status: 'running', error: '', startedAt: now(), endedAt: 0, file: null, chars: 0, liveId: null });
+      Object.assign(r.steps[i], { status: 'running', error: '', startedAt: now(), endedAt: 0, file: null, chars: 0, liveId: null, ...(until ? { until } : {}) });
       delete r.steps[i].edited;
     });
     const end = (status, error = '') => {
@@ -324,10 +528,34 @@ export function createFlowRunner({ manager, store, canRun = async () => null, ge
       return { ok: false, error: status === 'stopped' ? 'stopped' : String(error) };
     };
 
+    // Bekleme adımı: oturum açılmaz; süre dolunca akış gideceği adımla sürer (gidilecek adım yoksa biter)
+    if (until) {
+      slot.cancel = timer(() => {
+        if (active.get(id) !== slot) return; // bu arada durduruldu
+        slot.cancel = null;
+        active.delete(id);
+        let last = false;
+        patch(id, (r) => {
+          Object.assign(r.steps[i], { status: 'done', endedAt: now(), error: '' });
+          last = advance(r, i);
+        });
+        log.log?.(`[akış] "${run.name}" ${i + 1}/${run.steps.length} bekleme bitti${last ? ': akış tamamlandı' : ''}`);
+        if (!last) setTimeout(() => { launch(id).catch((err) => log.error?.(`[akış] ${err?.message || err}`)); }, 0);
+      }, Math.max(0, until - now()));
+      slot.finish = () => {
+        if (!slot.cancel) return;
+        slot.cancel();
+        slot.cancel = null;
+        end('stopped');
+      };
+      log.log?.(`[akış] "${run.name}" ${i + 1}/${run.steps.length} bekliyor: ${step.name} (${Math.max(0, Math.round((until - now()) / 1000))} sn)`);
+      return { ok: true };
+    }
+
     const problem = await canRun(step, run).catch((err) => String(err?.message || err));
     if (problem) return end('error', problem);
     // Adım, önceki adımın oturumunda sürecekse o oturum (açıksa kendisi, değilse kaydından) kullanılır
-    const prev = run.steps[i - 1];
+    const prev = run.steps[prevWork(run.steps, i)];
     const cont = step.session === 'same' && prev?.sessionId ? prev.sessionId : null;
     let entry;
     try {
@@ -367,16 +595,23 @@ export function createFlowRunner({ manager, store, canRun = async () => null, ge
         patch(id, (r) => { r.steps[i].sessionId = sid; });
         return end(slot.stopping || kind === 'stopped' ? 'stopped' : 'error', kind === 'error' ? detail : '');
       }
+      // Dallı adım: son satırdaki karar okunur (sonraki adıma giden çıktıdan çıkarılır). decision: seçilen dalın
+      // sırası, -1 hiçbiri (dalsız yol), null yazılmamış ya da anlaşılmıyor
+      const routes = step.routes || [];
+      const picked = routes.length ? decisionOf(detail, routes.length) : null;
+      const body = picked ? picked.text : detail;
+      const decision = !picked ? -1 : picked.choice === null ? null : picked.choice - 1;
       const file = stepFile(run, i);
-      try { fs.writeFileSync(file, detail); } catch (err) { close(); return end('error', err?.message || err); }
-      const last = i === run.steps.length - 1;
-      const hold = !last && step.gate === 'approve';
+      try { fs.writeFileSync(file, body); } catch (err) { close(); return end('error', err?.message || err); }
+      // Karar anlaşılamadıysa kullanıcıya sorulur. "Onay bekle": ardından adım gelen ya da dallı adımda durulur
+      const hold = decision === null || (step.gate === 'approve' && (routes.length > 0 || nextIndex(run.steps, i, decision) >= 0));
       active.delete(id);
+      let last = false;
       patch(id, (r) => {
-        Object.assign(r.steps[i], { status: 'done', sessionId: sid, liveId: null, file, chars: detail.length, endedAt: now(), error: '' });
-        if (last) { r.status = 'done'; r.endedAt = now(); } else if (hold) r.status = 'waiting'; else r.at = i + 1;
+        Object.assign(r.steps[i], { status: 'done', sessionId: sid, liveId: null, file, chars: body.length, endedAt: now(), error: '', ...(routes.length ? { decision } : {}) });
+        if (hold) r.status = 'waiting'; else last = advance(r, i, decision);
       });
-      log.log?.(`[akış] "${run.name}" ${i + 1}/${run.steps.length} bitti (${detail.length} karakter)${last ? ': akış tamamlandı' : hold ? ': onay bekliyor' : ''}`);
+      log.log?.(`[akış] "${run.name}" ${i + 1}/${run.steps.length} bitti (${body.length} karakter)${routes.length ? `, karar: ${decision === null ? 'anlaşılamadı' : decision < 0 ? 'hiçbiri' : `${decision + 1}. dal (${routes[decision].when.slice(0, 60)})`}` : ''}${last ? ': akış tamamlandı' : hold ? ': onay bekliyor' : ''}`);
       if (hold) {
         // Oturum açık kalır: kullanıcı ek istek yazarsa adımın çıktısı o turun cevabıyla yenilenir
         phase = 'waiting';
@@ -407,7 +642,17 @@ export function createFlowRunner({ manager, store, canRun = async () => null, ge
           if (phase === 'waiting') {
             // Onay beklerken kullanıcının ek isteği: başarılı turun cevabı adımın yeni çıktısı olur
             if (out) {
-              try { fs.writeFileSync(stepFile(run, i), out); patch(id, (r) => { r.steps[i].chars = out.length; delete r.steps[i].edited; }); } catch { /* eski çıktı kalır */ }
+              // Dallı adımda yeni cevap yeni bir karar da içerebilir; içermiyorsa önceki karar kalır
+              const again = step.routes?.length ? decisionOf(out, step.routes.length) : null;
+              const fresh = again ? again.text : out;
+              try {
+                fs.writeFileSync(stepFile(run, i), fresh);
+                patch(id, (r) => {
+                  r.steps[i].chars = fresh.length;
+                  delete r.steps[i].edited;
+                  if (again && again.choice !== null) r.steps[i].decision = again.choice - 1;
+                });
+              } catch { /* eski çıktı kalır */ }
             }
             return;
           }
@@ -459,21 +704,34 @@ export function createFlowRunner({ manager, store, canRun = async () => null, ge
     return { ...r, run: view(get(id)) };
   }
 
-  /** Onay bekleyen adımı onaylar; output verilmişse adımın çıktısı onunla değiştirilir. Sıradaki adım başlar. */
-  async function approve(id, { output } = {}) {
+  /**
+   * Onay bekleyen adımı onaylar; output verilmişse adımın çıktısı onunla değiştirilir. Dallı adımda decision (dalın
+   * sırası; -1: hiçbiri) kullanıcının seçtiği yoldur; verilmezse yapay zekânın kararı geçerlidir, o da yoksa onay
+   * reddedilir. Gidilecek adım başlar (yoksa akış biter).
+   */
+  async function approve(id, { output, decision } = {}) {
     const run = get(id);
     if (!run) return { ok: false, error: 'not-found' };
     if (run.status !== 'waiting' || active.has(id)) return { ok: false, error: 'state' };
     if (waiting.get(id)?.entry.agent.busy) return { ok: false, error: 'busy' };
+    const routes = run.steps[run.at].routes || [];
+    const pick = !routes.length ? -1 : Number.isInteger(decision) ? decision : run.steps[run.at].decision;
+    if (!Number.isInteger(pick) || pick < -1 || pick >= routes.length) return { ok: false, error: 'decision' };
     dropWaiter(id);
     const edited = typeof output === 'string' ? output.trim() : '';
     if (edited) {
       try { fs.mkdirSync(run.dir, { recursive: true }); fs.writeFileSync(stepFile(run, run.at), edited); } catch (err) { return { ok: false, error: String(err?.message || err) }; }
     }
+    let last = false;
     patch(id, (r) => {
       if (edited) Object.assign(r.steps[r.at], { file: stepFile(run, run.at), chars: edited.length, edited: true });
-      r.at += 1;
+      if (routes.length) r.steps[r.at].decision = pick;
+      last = advance(r, r.at, pick);
     });
+    if (last) {
+      log.log?.(`[akış] "${run.name}" ${run.at + 1}. adımın onayıyla tamamlandı`);
+      return { ok: true, run: view(get(id)) };
+    }
     const r = await launch(id);
     return { ...r, run: view(get(id)) };
   }
@@ -488,6 +746,8 @@ export function createFlowRunner({ manager, store, canRun = async () => null, ge
       if (slot.entry) {
         await manager.stop(slot.entry).catch(() => {});
         slot.finish?.('stopped'); // tur sonucu geldiyse zaten işlenmiştir; gelmediyse akış yine de durmuş sayılır
+      } else if (slot.cancel) {
+        slot.finish(); // bekleme adımı: sayaç iptal edilir, kalan süre sürdürülünce beklenir
       }
     } else if (run.status === 'waiting' || run.status === 'running') {
       dropWaiter(id);
@@ -501,10 +761,15 @@ export function createFlowRunner({ manager, store, canRun = async () => null, ge
     const run = get(id);
     if (!run) return { ok: false, error: 'not-found' };
     if (active.has(id) || !['error', 'stopped', 'interrupted'].includes(run.status)) return { ok: false, error: 'state' };
-    // Adım bitmişti (onay beklerken durduruldu): sıradaki adımdan sürer
-    if (run.steps[run.at].status === 'done') {
-      if (run.at >= run.steps.length - 1) return { ok: true, run: view(patch(id, (r) => { r.status = 'done'; r.endedAt = now(); })) };
-      patch(id, (r) => { r.at += 1; });
+    // Adım bitmişti (onay beklerken durduruldu): gideceği adımdan sürer
+    const cur = run.steps[run.at];
+    if (cur.status === 'done') {
+      const routes = cur.routes || [];
+      // Dallı adımın kararı belli değilse yol seçilemez: akış yeniden kullanıcının kararını bekler
+      if (routes.length && !Number.isInteger(cur.decision)) return { ok: true, run: view(patch(id, (r) => { r.status = 'waiting'; r.endedAt = 0; })) };
+      let last = false;
+      patch(id, (r) => { last = advance(r, r.at, routes.length ? cur.decision : -1); });
+      if (last) return { ok: true, run: view(get(id)) };
     }
     const r = await launch(id);
     return { ...r, run: view(get(id)) };

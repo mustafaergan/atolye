@@ -162,9 +162,14 @@ test('arayüz: mesaj kutusunda "komut öğret" / "job tanımla" tanınır, soru 
     ['job tanımla', 'job', ''], ['JOB TANIMLA', 'job', ''], ['/job-tanımla', 'job', ''],
     ["job tanımla hafta içi her sabah 9'da", 'job', "hafta içi her sabah 9'da"], ['iş tanımla her gün 18:00', 'job', 'her gün 18:00'],
     ['bunu job yap', 'job', ''], ['bu konuşmadan zamanlanmış iş oluştur', 'job', ''], ['/define-job weekdays at 9am', 'job', 'weekdays at 9am'],
+    // "akışlara ekle": akışın tasarımı sorulur; arkasına yazılanlar ilk adımlar olur
+    ['akışlara ekle', 'flow', ''], ['AKIŞLARA EKLE', 'flow', ''], ['akislara ekle', 'flow', ''], ['/akışa-ekle', 'flow', ''], ['bunu akışlara ekle', 'flow', ''],
+    ['akış tanımla', 'flow', ''], ['yeni akış kur', 'flow', ''], ['bu oturumu akış yap', 'flow', ''],
+    ['akışlara ekle: jira task aç; 3 dk bekle', 'flow', 'jira task aç; 3 dk bekle'], ['/add-flow open a task', 'flow', 'open a task'], ['Add this to flows', 'flow', ''],
   ];
   for (const [text, kind, note] of yes) assert.deepEqual(sessionIntent(text), { kind, note }, text);
   const no = ['komut öğret nasıl çalışıyor?', 'job tanımla ne demek?', 'komut öğretme ekranı nerede', 'bu komut neden çalışmadı', 'komutu çalıştır',
-    'job tanımlarını listele', 'iş yap', 'komut yap', 'şu job tanımla özelliğini anlat', 'Dünkü loglardaki hataları özetle', ''];
+    'job tanımlarını listele', 'iş yap', 'komut yap', 'şu job tanımla özelliğini anlat', 'Dünkü loglardaki hataları özetle', '',
+    'akışlara ekle nasıl çalışıyor?', 'akışları listele', 'akış yap', 'akışlara eklediğim adımı sil', 'iş akışını anlat'];
   for (const text of no) assert.equal(sessionIntent(text), null, text);
 });

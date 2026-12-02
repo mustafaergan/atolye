@@ -6,6 +6,7 @@ export const EN = {
   'Bir fayda analizi zaten sürüyor.': 'A benefit analysis is already running.',
   'Özet için yerel model ya da oturum bulunamadı.': 'No local model or session was found for the summary.',
   'Konuşma kaydı okunamadı ya da boş.': 'The conversation record could not be read or is empty.',
+  'Akışın adımlarını yazın.': 'Write the steps of the flow.',
   'Yerel model özet yazmadı (cevap gelmedi).': 'The local model did not write a summary (no answer).',
   'Klasör bulunamadı: {dir}': 'Folder not found: {dir}',
   'GitHub Copilot CLI bulunamadı.': 'GitHub Copilot CLI was not found.',

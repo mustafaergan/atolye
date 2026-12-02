@@ -436,9 +436,10 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
 - Copilot oturumunda (her modda) bir bağlantı seçiliyken soru sorulduğunda akış şöyledir: yapay zekâ soruyu yorumlar
   ve hangi veriye ihtiyacı olduğunu yazar → Atölye isteği gösterir ve onayınızla kayıtlı bağlantı üzerinden REST ile
   getirir → veri yapay zekâya geri gönderilir ve soru yanıtlanır. İşlemlerin çoğu yalnızca okur; her istek için onay
-  sorulur (okuma için oturum boyunca izin verilebilir). Değişiklik yapan tek işlem Jira'da kayıt açmadır
-  (`jira_create_issue`): aynı yoldan istenir, ama açılacak kayıt her seferinde gösterilir ve siz onaylamadan hiçbir
-  şey yapılmaz; "sormadan" seçeneği yoktur. Claude Code'da aynı iş MCP araçlarıyla doğrudan yapılır.
+  sorulur (okuma için oturum boyunca izin verilebilir). Değişiklik yapan işlemler (Jira'da kayıt açma
+  `jira_create_issue`; Bitbucket'ta dal oluşturma ve silme `bitbucket_create_branch`, `bitbucket_delete_branch`) aynı
+  yoldan istenir, ama yapılacak işlem her seferinde gösterilir ve siz onaylamadan hiçbir şey yapılmaz; "sormadan"
+  seçeneği yoktur. Claude Code'da aynı iş MCP araçlarıyla doğrudan yapılır.
 - **Tarayıcı** sekmesi, yapay zekânın bir tarayıcıyı sürmesini sağlar (sayfa açma, tıklama, form doldurma, ekran
   görüntüsü). Hangi tarayıcının açılacağı seçilir: bilgisayarda kurulu Chrome ya da Edge, ya da Playwright'ın kendi
   Chromium / Firefox / WebKit tarayıcıları. Bunun için Microsoft'un Playwright MCP paketi (`@playwright/mcp`) gerekir:
@@ -531,6 +532,10 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   ya da adla, tür Türkçe ya da İngilizce adıyla verilebilir; projenin zorunlu tuttuğu ek alanlar eksikse Jira'nın
   söylediği alanlar aktarılır), `confluence_search`, `confluence_get_page`,
   `bitbucket_list_repos`, `bitbucket_my_review_prs` (reviewer olduğunuz açık PR'lar), `bitbucket_list_pull_requests`, `bitbucket_get_pull_request`, `bitbucket_pr_build_status`, `bitbucket_get_file`,
+  `bitbucket_list_branches` (dallar; `filter` ile adında bir metin, ör. Jira anahtarı geçenler), `bitbucket_create_branch`
+  (yeni dal; başlangıç verilmezse varsayılan daldan), `bitbucket_delete_branch` (dalı siler: ad birebir eşleşmeli,
+  varsayılan dal ve açık çekme isteği olan dal silinmez; sonuçta dalın son commit'i yazılır, aynı adla o commit'ten dal
+  oluşturmak silmeyi geri alır). Dal oluşturma ve silme için erişim belirtecinin depoda **yazma** izni olmalıdır,
   `graylog_search`, `graylog_list_streams` (Graylog Test; erişim belirteciyle log arama), `graylog_prod_search`,
   `graylog_prod_list_streams` (Graylog Prod: canlı ortam, ayrı adres ve belirteçle; yalnızca okuma).
 - **Test Otomasyonu** (bütün modlarda): test otomasyon deposunun klasörü ve çalıştırma komutu kaydedilir (depo buradan
@@ -586,7 +591,8 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   - **WebLogic** (REST yönetim arayüzü; kullanıcı adı + parola, yalnızca okuma): `weblogic_servers`,
     `weblogic_applications`, `weblogic_deployments`, `weblogic_datasources`. Parola düz metin saklandığı için
     yönetici hesabı yerine "Monitor" rolünde bir kullanıcı kullanın.
-  Atlassian araçlarından yalnızca `jira_add_comment` ve `jira_create_issue` yazar; diğer yazan araçlar gibi önce izin sorarlar.
+  Atlassian araçlarından yalnızca `jira_add_comment`, `jira_create_issue`, `bitbucket_create_branch` ve
+  `bitbucket_delete_branch` yazar; diğer yazan araçlar gibi önce izin sorarlar.
 - Bilgiler Atölye'de ayrıca saklanmaz; Claude Code ve Copilot CLI'ın MCP sunucularını tuttuğu kendi dosyalarına
   `atolye` adıyla yazılır (`~/.claude.json` ve `~/.copilot/mcp-config.json`). Böylece aynı araçlar terminaldeki
   `claude` ve `copilot` komutlarında da çalışır. API anahtarı bu dosyalarda düz metin olarak durur ve tarayıcıya
@@ -655,13 +661,59 @@ Her adım için seçilenler:
 - **Yapay zekâ**: GitHub Copilot ya da tanımlı bir yerel model. Adımlar farklı yapay zekâlarla çalışabilir.
 - **Çalışma kipi**: **Ask** yalnızca okur; **Agent** dosya düzenleyebilir ve komut çalıştırabilir. Akış elle başlatıldığı için
   izin kartları her zamanki gibi size gelir (kenar çubuğunda adımın yanında "onay" belirir).
-- **Oturum**: yeni oturum (temiz bağlam) ya da önceki adımın oturumunda sürmek (iki adımın yapay zekâsı aynıysa).
+- **Oturum**: yeni oturum (temiz bağlam) ya da önceki adımın oturumunda sürmek (iki adımın yapay zekâsı aynıysa; adıma
+  dallarla birden fazla adımdan gelinebiliyorsa hepsinin yapay zekâsı aynı olmalıdır).
 - **Bağlantılar**: kurulu bağlantılardan gerekenler (en fazla 4).
 - **İstem**: adımın yapacağı iş. İstemin altındaki düğmelerle yer tutucu eklenir: `{{girdi}}` akış başlatılırken sorulan
   değer, `{{onceki}}` bir önceki adımın çıktısı, `{{kisa_ad.cikti}}` adı verilen daha önceki bir adımın çıktısı. Hiçbir çıktıya
   başvurulmazsa bir önceki adımın çıktısı kendiliğinden eklenir.
 - **Adım bitince**: otomatik devam ya da **onay bekle**. Onay beklenirken çıktıyı elle düzeltebilir ya da o oturumda ek istek
   yazıp çıktıyı yeniletebilirsiniz; onaylayınca sıradaki adım o çıktıyla başlar.
+- **Sonra**: adım bitince gidilecek yer. Varsayılan sıradaki adımdır; daha sonraki bir adım (aradakiler atlanır) ya da
+  **Akışı bitir** seçilebilir.
+- **Koşullu dallar** (en fazla 4): akışın, adımın bulduklarına göre başka yoldan sürmesi için (aşağıda).
+
+**Koşullu dallanma:** bir adıma **Dal ekle** ile durumlar yazılır (kendi sözlerinizle: `koddan çözülemiyor, analist
+gerekli`) ve her durum için gidilecek yer seçilir: daha sonraki bir adım ya da **Akışı bitir**. Adım bitince yapay zekâ,
+bulduklarına göre bu durumlardan hangisinin geçerli olduğuna karar verir (Atölye durumları adıma gizli notla numaralı
+olarak verir ve son satırda `KARAR: <numara>` ister; bu satır sonraki adıma giden çıktıdan çıkarılır). Akış seçilen
+dalın hedefinden sürer; hiçbiri geçerli değilse **Sonra**'daki yoldan. Arada kalan adımlar **atlanır** (şeritte ve kenar
+çubuğunda soluk görünür, oturum açılmaz). Örnek: `Kaydı incele` adımına "analist gerekli → Analiste yaz" dalı, `Kodu
+düzelt` adımına **Sonra: Akışı bitir** verilirse akış ya kod yolundan ya da analist yolundan gider.
+
+- Karar **anlaşılamazsa** (yapay zekâ karar satırını yazmadıysa) akış durur ve yolu size sorar: adımın oturumundaki
+  şeritten yolu seçip onaylarsınız ya da o oturumda yapay zekâya sorarsınız (yeni cevabındaki karar şeride gelir).
+- Adımda **onay bekle** seçiliyse akış her seferinde durur: yapay zekânın kararı seçili gelir, isterseniz başka yolu
+  seçip onaylarsınız.
+- Hedef her zaman **ileridedir**: akış geri dönmez, döngü kurulmaz. Hiçbir yoldan gelinmeyen adım bırakılamaz
+  (düzenleyici "bu adıma gelinmiyor" der, akış kaydedilmez).
+- `{{onceki}}`, o çalıştırmada **gerçekten çalışmış** son adımın çıktısıdır. Adı verilen adım (`{{kisa_ad.cikti}}`) o
+  çalıştırmada atlandıysa çıktısı yoktur; adıma bu söylenir.
+- Dallanma **akışın içindedir**: bir daldan başka bir kayıtlı akış başlatılamaz. Ayrı yolun adımları aynı akışa, ortak
+  yolun adımlarından sonra yazılır.
+
+**Bekleme adımı:** adımın türü **Bekleme** seçilirse (ya da **Bekleme ekle** ile) akış o noktada seçilen süre kadar
+bekler (1 saniye ile 24 saat arası), sonra sıradaki adımla sürer; ör. açılan kaydın başka bir sisteme yansımasını
+beklemek için. Bekleme adımı yapay zekâya gitmez, oturum açmaz ve çıktı üretmez: sıradaki adım, beklemeden **önceki**
+adımın çıktısını alır (`{{onceki}}` ve "önceki adımın oturumunda sür" beklemeyi atlar). Beklerken adım şeridinde
+bitiş saati görünür. Akış durdurulur ya da Atölye kapanırsa, sürdürüldüğünde yalnızca kalan süre beklenir.
+Akış yalnızca bekleme adımlarından oluşamaz.
+
+**Tarif ederek kurma:** bir oturumda mesaj kutusuna **akışlara ekle** (ya da `/akışa-ekle`, `akış tanımla`) yazın. Mesaj
+yapay zekâya gönderilmez; Atölye akışın tasarımını sorar ve adımları sırayla, kendi sözlerinizle yazarsınız (her adımdan
+sonra Enter): `Jira'da task aç`, `3 dk bekle`, `Bitbucket'ta bu kayıtla ilgili dalı sil`, `ilk adımdaki kayıt numarasıyla
+feature dalı oluştur`. Adımları tek satırda da verebilirsiniz (`akışlara ekle: task aç; 3 dk bekle; dalı sil`).
+**Taslağı çıkar**'a basınca o oturumun yapay zekâsı her satırı kendi başına yeterli bir isteme çevirir, "bu kayıt",
+"bulduğun", "ilk adımdaki numara" gibi sözleri yer tutuculara bağlar, her başlatmada değişecek değerleri girdi yapar,
+bağlantıları seçer; `3 dk bekle`, `10 sn bekle`, `2 saat bekle` gibi satırlar bekleme adımı olur. Koşul da
+yazabilirsiniz (`koddan çözülemiyorsa analiste yaz ve bitir`): koşul, kararı verecek adımın koşullu dalı olur; dallar
+kurulamıyorsa adımlar sırayla çalışacak biçimde alınır ve formda bu söylenir. İsterseniz oturumdaki
+konuşma da dikkate alınır (kutu işaretliyse; yalnızca yazdıklarınızı anlamak için, adım eklemek için değil). Taslak akış
+formunda açılır; **hiçbir şey kendiliğinden kurulmaz**, akış siz **Kaydet**'e basınca oluşur. Yapay zekâ taslak
+çıkaramazsa ya da **Kendim kuracağım** derseniz yazdığınız satırlar olduğu gibi adım olur ve istemleri formda siz
+tamamlarsınız. Aynı pencere **Akışlar → Tarif ederek kur** ile de açılır. Bir adımın yapabileceği iş, seçilen
+bağlantının araçlarıyla sınırlıdır (ör. Bitbucket bağlantısı dalları listeler, oluşturur ve siler; yazan araçlar her
+seferinde izin ister).
 
 Açık oturum bir akışın adımıysa üst çubuğun altında **adım şeridi** görünür (biten, çalışan, bekleyen adımlar; tıklayınca o
 adımın oturumu açılır). Kenar çubuğunda adımlar akışın adı altında toplanır. Bir adım hata verirse ya da akışı durdurursanız
@@ -676,8 +728,8 @@ gider (20.000 karakterden uzunsa başı ve sonu; tamamı dosyadadır). Her çal�
 adımın çıktısı, doğrudan ya da başka adımlar üzerinden, yalnızca yerel modelle çalışan adıma gidebilir. Kuralı bozan akış
 kaydedilmez (ve başlatılmaz); düzenleyici sorunlu adımı gösterir.
 
-Akışlar ve son 20 çalıştırma `~/.atolye/durum.json` içinde saklanır (en fazla 30 akış, akış başına 12 adım). Akışlar elle
-başlatılır; zamanlanmış işlere bağlama, paralel adımlar ve koşullu dallanma henüz yoktur.
+Akışlar ve son 20 çalıştırma `~/.atolye/durum.json` içinde saklanır (en fazla 30 akış, akış başına 20 adım). Akışlar elle
+başlatılır; zamanlanmış işlere bağlama, paralel adımlar, döngü ve bir akıştan başka bir akışı başlatma henüz yoktur.
 
 ### Harcama göstergesi
 

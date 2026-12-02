@@ -22,7 +22,8 @@ import { StateStore } from './store.js';
 import { getSpend } from './spend.js';
 import { detectCopilot, startLogin, loginStatus, cancelLogin, startInstall, installStatus } from './copilot.js';
 import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js';
-import { cleanFlow, createFlowRunner, MAX_FLOWS } from './akis.js';
+import { cleanFlow, createFlowRunner, isWait, MAX_FLOWS } from './akis.js';
+import { flowDraft } from './akis-taslak.js';
 import { LOCAL_ONLY_SERVICES } from './atlassian.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
@@ -950,9 +951,27 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     console.log(`[akış] ${previous ? 'güncellendi' : 'eklendi'}: "${flow.name}" (${flow.steps.length} adım)`);
     res.json({ ok: true, flow });
   }));
+  // Tariften akış taslağı ("akışlara ekle" oturumda yazıldığında ya da Akışlar > Tarif ederek kur): kullanıcının kendi
+  // sözleriyle yazdığı adımlar (design) ve, istenirse, açık oturumun konuşması akış tanımına çevrilir. Hiçbir şey
+  // kaydedilmez; taslak akış formunda açılır. Konuşma yalnızca useSession açıksa okunur ve onu yürüten motora gider.
+  app.post('/api/flows/draft', wrap(async (req, res) => {
+    const lang = req.query.lang;
+    const { design, sessionId, useSession, links, title } = req.body || {};
+    try {
+      const draft = await flowDraft({
+        design: Array.isArray(design) || typeof design === 'string' ? design : [],
+        messages: sessionId && useSession !== false ? await sessionRecord(req.body) : [],
+        lang, linkIds: links, title: typeof title === 'string' ? title : '', ask: oneShot, target: askTarget(req.body),
+      });
+      console.log(`[akış] taslak çıkarıldı (${draft.ai ? 'yapay zekâ' : 'yedek: yazılan adımlar'}${draft.fromSession ? ', konuşmayla' : ''}): "${draft.name}" (${draft.steps.length} adım, ${draft.steps.filter(isWait).length} bekleme, ${draft.steps.reduce((n, s) => n + (s.routes?.length || 0), 0)} dal${draft.unbranched ? ' (dallar kullanılamadı, atıldı)' : ''})`);
+      res.json({ ok: true, flow: draft });
+    } catch (err) {
+      res.json({ ok: false, error: err.code === 'no-design' ? msg(lang, 'Akışın adımlarını yazın.') : String(err?.message || err) });
+    }
+  }));
   app.delete('/api/flows/:id', wrap(async (req, res) => { store.deleteFlow(req.params.id); res.json({ ok: true }); }));
   app.post('/api/flows/:id/run', wrap(async (req, res) => res.json(await flowRunner.start(req.params.id, req.body?.inputs, { lang: normalizeLang(req.query.lang) }))));
-  app.post('/api/flow-runs/:id/approve', wrap(async (req, res) => res.json(await flowRunner.approve(req.params.id, { output: req.body?.output }))));
+  app.post('/api/flow-runs/:id/approve', wrap(async (req, res) => res.json(await flowRunner.approve(req.params.id, { output: req.body?.output, decision: req.body?.decision }))));
   app.post('/api/flow-runs/:id/stop', wrap(async (req, res) => res.json(await flowRunner.stop(req.params.id))));
   app.post('/api/flow-runs/:id/resume', wrap(async (req, res) => res.json(await flowRunner.resume(req.params.id))));
   app.get('/api/flow-runs/:id/output/:step', wrap(async (req, res) => res.json(flowRunner.output(req.params.id, Number(req.params.step)))));
