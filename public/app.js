@@ -5799,6 +5799,15 @@ function flowRunStatus(r) {
 function renderFlowList() {
   $('#flowsTitle').textContent = T('Akışlar');
   const act = (text, onclick, attrs = {}) => el('button', { class: 'btn small', type: 'button', text, onclick, ...attrs });
+  // İndirilmiş akış dosyasını seçtirir (bkz. openFlowFile). onto: dosyanın üzerine yükleneceği kayıtlı akış; null ise
+  // dosya yeni bir akış olarak açılır
+  let onto = null;
+  const picker = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: () => {
+    const file = picker.files?.[0];
+    picker.value = ''; // aynı dosya yeniden seçilebilsin
+    if (file) openFlowFile(file, onto);
+  } });
+  const pick = (flow) => { onto = flow; picker.click(); };
   const flows = state.flows.map((f) => el('div', { class: 'job-row' },
     el('div', { class: 'job-main' },
       el('div', { class: 'job-name' }, el('b', { text: f.name })),
@@ -5809,6 +5818,7 @@ function renderFlowList() {
       act(T('Çalıştır'), () => askFlowInputs(f)),
       act(T('Düzenle'), () => editFlow(f)),
       act(T('İndir'), () => downloadFlow(f), { title: T('Akışı bütün ayarlarıyla (adımlar, istemler, yapay zekâ ve bağlantı seçimleri, beklemeler, onaylar, koşullu dallar) bir dosyaya indirir. Dosya, "Dosyadan yükle" ile bu ya da başka bir bilgisayarda yeniden açılır.') }),
+      act(T('Yükle'), () => pick(f), { title: T('"İndir" ile indirilmiş bir akış dosyasını bu akışın üzerine yükler: dosyadaki ayarlar formda açılır, akış Kaydet\'e basana kadar değişmez.') }),
       act(T('Sil'), async () => {
         if (!confirm(T('"{name}" akışı silinsin mi? Çalıştırmaları ve oturumları listede kalır.', { name: f.name }))) return;
         await sCall(`/api/flows/${f.id}`, null, 'DELETE');
@@ -5828,8 +5838,6 @@ function renderFlowList() {
         (r.status === 'running' || r.status === 'waiting') && act(T('Durdur'), () => stopFlow(r)),
         r.status !== 'running' && act(T('Sil'), () => removeFlowRun(r), { class: 'btn small danger' })));
   });
-  // İndirilmiş akış dosyasını seçtirir (bkz. openFlowFile)
-  const picker = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: () => { if (picker.files?.[0]) openFlowFile(picker.files[0]); } });
   $('#flowsBody').replaceChildren(...[
     el('p', { class: 'links-intro', text: T('Akış, sırayla çalışan adımlardan oluşur. Her adım kendi oturumunda, seçtiğiniz yapay zekâ ve bağlantılarla çalışır; bitince son cevabı sıradaki adıma gider. İsterseniz bir adımdan sonra akış durup onayınızı bekler; bir adım, bulduklarına göre akışı başka bir yola da sokabilir (koşullu dal).') }),
     flowsUi.error ? sNote(flowsUi.error, 'err') : null,
@@ -5839,7 +5847,7 @@ function renderFlowList() {
       el('button', { class: 'btn primary', type: 'button', text: T('Yeni akış'), onclick: () => editFlow(null) }),
       // Adımları formda tek tek kurmak yerine kendi sözleriyle tarif etmek (mesaj kutusuna "akışlara ekle" yazmakla aynı)
       el('button', { class: 'btn', type: 'button', text: T('Tarif ederek kur'), title: T('Adımları sırayla, kendi sözlerinizle yazarsınız; yapay zekâ bunları istemlere, bağlantılara ve bekleme adımlarına çevirir. Mesaj kutusuna "akışlara ekle" yazmakla aynıdır.'), onclick: () => flowFromSession('', true) }),
-      el('button', { class: 'btn', type: 'button', text: T('Dosyadan yükle'), title: T('"İndir" ile indirilmiş bir akış dosyasını yeni bir akış olarak formda açar. Akış, Kaydet\'e basana kadar eklenmez.'), onclick: () => picker.click() }),
+      el('button', { class: 'btn', type: 'button', text: T('Dosyadan yükle'), title: T('"İndir" ile indirilmiş bir akış dosyasını yeni bir akış olarak formda açar. Akış, Kaydet\'e basana kadar eklenmez.'), onclick: () => pick(null) }),
       picker),
     runs.length ? el('h3', { class: 'flow-section', text: T('Son çalıştırmalar') }) : null,
     ...runs,
@@ -6170,8 +6178,11 @@ function downloadFlow(flow) {
   renderFlows();
 }
 
-/** Seçilen akış dosyasını yeni bir akış olarak formda açar (kaydedilmez); dosya akış dosyası değilse listede söylenir */
-async function openFlowFile(file) {
+/**
+ * Seçilen akış dosyasını formda açar (kaydedilmez); dosya akış dosyası değilse listede söylenir. onto verilmişse dosya o
+ * kayıtlı akışın üzerine yüklenir (Kaydet o akışı günceller), verilmemişse yeni bir akış olarak açılır.
+ */
+async function openFlowFile(file, onto = null) {
   let flow = null;
   try { if (file.size <= 1024 * 1024) flow = flowFromFile(JSON.parse(await file.text())); } catch { /* aşağıda bildirilir */ }
   if (!flow) {
@@ -6184,10 +6195,12 @@ async function openFlowFile(file) {
   const plan = flowFilePlan(flow, { models: localModels(), linksOf: jobLinkChoices });
   editFlow(null);
   const f = flowsUi.form;
+  if (onto) f.id = onto.id;
   f.name = flow.name;
   f.summary = flow.summary;
   if (!flow.cwd) f.cwd = state.config.generalDir;
   else if (dir) f.cwd = dir;
+  else if (onto) f.cwd = onto.cwd; // dosyadaki klasör yoksa akışın kendi klasörü kalır
   const taken = new Set([...flow.inputs, ...flow.steps].map((x) => x.key).filter(Boolean));
   f.inputs = flow.inputs.map((x) => {
     const key = x.key || flowKey(x.label, taken);
@@ -6200,8 +6213,12 @@ async function openFlowFile(file) {
   flowsUi.open = f.steps.length === 1 ? 0 : -1;
   const stepNos = (list) => [...new Set(list.map((x) => x.step + 1))].join(', ');
   flowsUi.note = [
-    T('{file} dosyasından yüklendi. Akış, Kaydet\'e basana kadar eklenmez.', { file: file.name }),
-    flow.cwd && !dir ? T('Dosyadaki klasör bu bilgisayarda bulunamadı ({dir}); klasörü yeniden seçin.', { dir: flow.cwd }) : '',
+    onto
+      ? T('{file} dosyası "{name}" akışının üzerine yüklendi. Akış, Kaydet\'e basana kadar değişmez.', { file: file.name, name: onto.name })
+      : T('{file} dosyasından yüklendi. Akış, Kaydet\'e basana kadar eklenmez.', { file: file.name }),
+    flow.cwd && !dir ? (onto
+      ? T('Dosyadaki klasör bu bilgisayarda bulunamadı ({dir}); akışın kendi klasörü bırakıldı.', { dir: flow.cwd })
+      : T('Dosyadaki klasör bu bilgisayarda bulunamadı ({dir}); klasörü yeniden seçin.', { dir: flow.cwd })) : '',
     plan.lost.models.length ? T('Şu adımların yerel modeli bu bilgisayarda yok: {steps} ({models}). Yerlerine başka bir yapay zekâ seçildi; adımları açıp denetleyin.', { steps: stepNos(plan.lost.models), models: [...new Set(plan.lost.models.map((x) => x.model).filter(Boolean))].join(', ') || '?' }) : '',
     plan.lost.links.length ? T('Bu bilgisayarda kurulu olmayan bağlantılar adımlardan çıkarıldı: {links} (adım: {steps}).', { links: [...new Set(plan.lost.links.map((x) => LINKS[x.link]?.name || x.link))].join(', '), steps: stepNos(plan.lost.links) }) : '',
   ].filter(Boolean).join(' ');

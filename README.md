@@ -800,7 +800,9 @@ yeni bir akış olarak formda açar; **Kaydet**'e basana kadar hiçbir şey ekle
 yerel bağlantı kuralı dahil) aynen uygulanır. Başka bir bilgisayarda açarken: yerel model önce kimliğiyle, sonra adıyla
 eşlenir; bulunamazsa o bilgisayardaki ilk yerel model (hiç yoksa GitHub Copilot) seçilir, orada kurulu olmayan bağlantılar
 adımlardan çıkarılır, klasör yoksa yeniden seçmeniz istenir. Bunların hepsi formun başında yazar. Aynı adla bir akış olsa da
-üzerine yazılmaz; yüklenen akış ayrı bir akış olarak eklenir.
+üzerine yazılmaz; yüklenen akış ayrı bir akış olarak eklenir. Var olan bir akışı dosyadakiyle değiştirmek için o akışın
+yanındaki **Yükle** kullanılır: dosyadaki ayarlar (adı dahil) o akışın formunda açılır ve **Kaydet**'e basınca akış güncellenir;
+vazgeçerseniz akış olduğu gibi kalır. Dosyadaki klasör bu bilgisayarda yoksa akışın kendi klasörü bırakılır.
 
 Akışlar ve son 20 çalıştırma `~/.atolye/durum.json` içinde saklanır (en fazla 30 akış, akış başına 20 adım). Akışlar elle
 başlatılır; zamanlanmış işlere bağlama, paralel adımlar, döngü ve bir akıştan başka bir akışı başlatma henüz yoktur.
