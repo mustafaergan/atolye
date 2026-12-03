@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanFlow, loadFlow, loadRun, keyOf, refsOf, sourcesOf, buildMessage, clip, createFlowRunner, OUTPUT_MAX, MAX_RUNS, WAIT_MAX, waitOf, waitName, waitSeconds, prevWork, END, MAX_ROUTES, MAX_STEPS, nextIndex, successors, prevCandidates, decisionOf, SUMMARY_MAX, taintedSteps, summaryDue, summarySources, summaryEngine, summaryTitle, buildSummaryMessage } from '../src/akis.js';
+import { cleanFlow, flowProblem, taintTrail, loadFlow, loadRun, keyOf, refsOf, sourcesOf, buildMessage, clip, createFlowRunner, OUTPUT_MAX, MAX_RUNS, WAIT_MAX, waitOf, waitName, waitSeconds, prevWork, END, MAX_ROUTES, MAX_STEPS, nextIndex, successors, prevCandidates, decisionOf, SUMMARY_MAX, taintedSteps, summaryDue, summarySources, summaryEngine, summaryTitle, buildSummaryMessage } from '../src/akis.js';
 import { designSteps, flowDraft, flowDraftRequest, flowRevise, flowReviseRequest, parseFlowDraft, parseFlowRevision } from '../src/akis-taslak.js';
 import { StateStore } from '../src/store.js';
 
@@ -392,7 +392,7 @@ test('yerel bağlantı kuralı başlatırken de denetlenir (kayıt elle değişt
   try {
     // Kayıtta ikinci adım olarak yerel olmayan bir adım eklenmiş
     t.store.setFlow({ ...t.flow, steps: [...t.flow.steps, { ...t.flow.steps[0], key: 'yaz', name: 'Yaz', engine: 'copilot', local: null, links: [] }] });
-    assert.deepEqual(await t.runner.start(t.flow.id), { ok: false, error: 'local-leak', step: 1 });
+    assert.deepEqual(await t.runner.start(t.flow.id), { ok: false, error: 'local-leak', step: 1, from: 0, origin: 0, via: [0], link: 'teams' });
     assert.equal(t.store.flowRuns().length, 0);
   } finally {
     t.clean();
@@ -1490,4 +1490,65 @@ test('arayüz: akışın ucuna bakılırken akış ilerlerse ekran sıradaki ad�
   assert.equal(flowFollowIndex(gate, gate, 0), -1);
   assert.equal(flowFollowIndex(inWait, undefined, 0), -1);
   assert.equal(flowFollowIndex(first, uiRun('done', 0, [uiStep('a')]), 0), -1);
+});
+
+// ----- Yerel bağlantı kuralı: hata, bağlantının seçildiği adımı ve verinin yolunu söyler -----
+test('yerel bağlantı kuralı: hata bağlantının seçildiği adımı, verinin yolunu ve zincirin kesilebileceği adımı verir', () => {
+  const opt = { localOnly: LOCAL_ONLY };
+  const y = { engine: 'yerel', local: 'm1' };
+  const leak = (steps) => {
+    try { cleanFlow(base(steps), null, opt); } catch (e) { return flowProblem(e); }
+    return null;
+  };
+  // Bağlantı 3. adımda seçili; sonraki adımlar (arada bekleme de var) öncekinin çıktısını kendiliğinden görür ve veri
+  // 8. adımın çıktısıyla yerel olmayan 9. adıma gelir. Sorun 8. adımda değil, 3. adımda başlar
+  const chain = [
+    step({ key: 'bir', name: 'Bir' }), step({ ...y, key: 'iki', name: 'İki' }),
+    step({ ...y, key: 'uc', name: 'Üç', links: ['teams'] }),
+    step({ ...y, key: 'dort', name: 'Dört' }), step({ ...y, key: 'bes', name: 'Beş' }), { wait: 60 },
+    step({ ...y, key: 'yedi', name: 'Yedi' }), step({ ...y, key: 'sekiz', name: 'Sekiz' }),
+    step({ key: 'dokuz', name: 'Dokuz' }),
+  ];
+  assert.deepEqual(leak(chain), { error: 'local-leak', step: 8, from: 7, origin: 2, via: [2, 3, 4, 6, 7], link: 'teams', cut: 3 });
+  assert.deepEqual(taintTrail(chain, 7, LOCAL_ONLY), { via: [2, 3, 4, 6, 7], link: 'teams' });
+  // Zincir söylenen adımda kesilir: 4. adım başka bir adımın çıktısına adıyla başvurunca 3. adımın çıktısını görmez
+  const cut = chain.map((s, i) => (i === 3 ? { ...s, prompt: 'Dalı aç: {{iki.cikti}}' } : s));
+  assert.equal(leak(cut), null);
+  assert.deepEqual(taintedSteps(cut, LOCAL_ONLY), [false, false, true, false, false, false, false, false, false]);
+  // Kesen adım {{onceki}} de yazarsa ya da önceki oturumda sürerse veri yine gelir
+  assert.equal(leak(chain.map((s, i) => (i === 3 ? { ...s, prompt: '{{iki.cikti}} ve {{onceki}}' } : s)))?.error, 'local-leak');
+  assert.equal(leak(chain.map((s, i) => (i === 3 ? { ...s, prompt: '{{iki.cikti}}', session: 'same' } : s)))?.error, 'local-leak');
+
+  // Doğrudan gören adım: zincir yok; kesilecek yer adımın kendi istemidir
+  assert.deepEqual(leak([step({ key: 'bir' }), step({ ...y, key: 'oku', name: 'Oku', links: ['outlook'] }), step({ key: 'yaz', name: 'Yaz' })]),
+    { error: 'local-leak', step: 2, from: 1, origin: 1, via: [1], link: 'outlook', cut: 2 });
+  // Başvurulabilecek temiz bir adım yoksa ya da adım önceki oturumda sürüyorsa kesme önerilmez
+  assert.deepEqual(leak([step({ ...y, links: ['teams'] }), step({ name: 'Yaz' })]), { error: 'local-leak', step: 1, from: 0, origin: 0, via: [0], link: 'teams' });
+  assert.deepEqual(leak([step({ ...y, key: 'bir' }), step({ ...y, name: 'Oku', links: ['teams'] }), step({ ...y, name: 'Sür', session: 'same' }), step({ name: 'Yaz' })]),
+    { error: 'local-leak', step: 3, from: 2, origin: 1, via: [1, 2], link: 'teams' });
+  // Adı verilerek görülen kaynak: yol o kaynaktan geçer
+  assert.deepEqual(leak([step({ key: 'bir' }), step({ ...y, key: 'oku', name: 'Oku', links: ['outlook'] }), step({ ...y, key: 'ara', name: 'Ara', prompt: 'x {{bir.cikti}}' }), step({ ...y, key: 'ozet', name: 'Özet', prompt: '{{oku.cikti}} {{ara.cikti}}' }), step({ name: 'Yaz' })]),
+    { error: 'local-leak', step: 4, from: 3, origin: 1, via: [1, 3], link: 'outlook', cut: 3 });
+  // Diğer hatalarda yalnızca ilgili alanlar gider
+  assert.deepEqual(leak([step({ prompt: '{{yok.cikti}}' })]), { error: 'step-ref', step: 0, ref: '{{yok.cikti}}' });
+});
+
+test('arayüz: yerel bağlantı hatası bağlantının seçildiği adımı ve yolu yazar', () => {
+  const src = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const from = src.indexOf('function flowLeakText');
+  const to = src.indexOf('function flowError');
+  assert.ok(from > 0 && to > from, 'flowLeakText bulunamadı');
+  const T = (s, v = {}) => s.replace(/\{(\w+)\}/g, (_, k) => v[k]);
+  const text = new Function('T', 'LINKS', `${src.slice(from, to)}\nreturn flowLeakText;`)(T, { teams: { name: 'Teams' } });
+  const chained = text({ error: 'local-leak', step: 8, from: 7, origin: 2, via: [2, 3, 4, 6, 7], link: 'teams', cut: 3 });
+  assert.match(chained, /^3\. adımda yalnızca yerel modelle kullanılabilen bir bağlantı \(Teams\) seçili\./);
+  assert.match(chained, /\(3 → 4 → 5 → 7 → 8\) bu veri 8\. adımın çıktısıyla bu adıma da geliyor/);
+  assert.match(chained, /zinciri kesin: 4\. adımın isteminde 3\. adımın çıktısı yerine başka bir adımın çıktısına başvurun\.$/);
+  const direct = text({ error: 'local-leak', step: 2, from: 1, origin: 1, via: [1], link: 'teams', cut: 2 });
+  assert.match(direct, /^2\. adımda .*\(Teams\) seçili ve bu adım o adımın çıktısını görüyor/);
+  assert.match(direct, /ya da isteminde 2\. adımın çıktısı yerine başka bir adımın çıktısına başvurun\.$/);
+  // Kesilemiyorsa yalnızca yerel model önerilir; tanınmayan bağlantının kimliği yazılır
+  const plain = text({ error: 'local-leak', step: 1, from: 0, origin: 0, via: [0], link: 'ozel' });
+  assert.match(plain, /^1\. adımda .*\(ozel\) seçili/);
+  assert.match(plain, /gönderilemez\. Bu adım için yerel bir model seçin\.$/);
 });

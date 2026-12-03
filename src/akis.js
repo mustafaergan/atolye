@@ -63,6 +63,13 @@ const defaultBase = (env = process.env) => path.join(env.ATOLYE_STATE_FILE ? pat
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const fail =(code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
+/**
+ * Doğrulama hatasının arayüze giden ayrıntısı. step: sorunlu adımın sırası; ref: tanınmayan yer tutucu; local-leak'te
+ * from: verisi taşınamayan adım, origin: bağlantının seçildiği adım, via: verinin yolu, link: bağlantı, cut: zincirin
+ * kesilebileceği adım (bkz. cleanFlow)
+ */
+export const flowProblem = (err) => Object.fromEntries(Object.entries({ error: err.code || err.message, step: err.step, from: err.from, ref: err.ref, origin: err.origin, via: err.via, link: err.link, cut: err.cut })
+  .filter(([, v]) => v !== undefined));
 
 /** Adım bekleme adımı mı? (wait: beklenecek saniye) */
 export const isWait = (s) => Number(s?.wait) > 0;
@@ -241,6 +248,25 @@ export function taintedSteps(steps, localOnly = []) {
 }
 
 /**
+ * Yalnızca yerelde sunulan bağlantının verisi "from" adımına hangi yoldan geliyor (hata mesajında gösterilir: kullanıcı
+ * bağlantıyı seçtiği adımı görür, verinin son uğradığı adımı değil). Dönen: via: [kaynak, …, from] sıra numaraları
+ * (kaynak: bağlantıyı kendisi kullanan adım; her adım bir öncekinin çıktısını görür), link: kaynaktaki bağlantının kimliği.
+ */
+export function taintTrail(steps, from, localOnly = []) {
+  const only = new Set(localOnly);
+  const tainted = taintedSteps(steps, localOnly);
+  const own = (n) => (steps[n].links || []).find((l) => only.has(l));
+  const via = [from];
+  while (!own(via[0])) {
+    const seen = [...sourcesOf(steps, via[0])];
+    const next = seen.find((n) => own(n)) ?? seen.find((n) => tainted[n]);
+    if (next === undefined) break; // olmaz: veriyi taşıyan adım ya bağlantıyı kullanır ya da taşıyan bir adımı görür
+    via.unshift(next);
+  }
+  return { via, link: own(via[0]) || '' };
+}
+
+/**
  * Kullanıcının gönderdiği akışı doğrular ve temizler; geçersizse Error fırlatır (code: sebep, step: adımın sırası,
  * ref: sorunlu yer tutucu). localOnly: yalnızca yerel oturumlarda sunulan bağlantıların kimlikleri.
  */
@@ -348,7 +374,13 @@ export function cleanFlow(input = {}, previous = null, { localOnly = [] } = {}) 
   steps.forEach((s, i) => {
     if (s.links.some((l) => only.has(l)) && s.engine !== 'yerel') throw fail('local-link', { step: i });
     const from = [...sourcesOf(steps, i)].find((n) => tainted[n]);
-    if (from !== undefined && s.engine !== 'yerel') throw fail('local-leak', { step: i, from });
+    if (from === undefined || s.engine === 'yerel') return;
+    // origin: bağlantının seçildiği adım; via: verinin geldiği yol. cut: zincirin kesilebileceği adım (kaynağın çıktısını
+    // gören ilk adım): isteminde, veriyi taşımayan başka bir adımın çıktısına adıyla başvurursa kaynağın çıktısını görmez
+    const { via, link } = taintTrail(steps, from, localOnly);
+    const hop = via[1] ?? i;
+    const can = steps[hop].session !== 'same' && steps.some((x, n) => n < hop && !isWait(x) && !tainted[n]);
+    throw fail('local-leak', { step: i, from, origin: via[0], via, link, ...(can ? { cut: hop } : {}) });
   });
 
   // summary: adımlar bitince çıktılar bir sonuç oturumunda derlenir (kapatılmadıysa açıktır; eski kayıtlarda da açık sayılır)
@@ -904,7 +936,7 @@ export function createFlowRunner({
     const saved = store.flows().find((f) => f.id === flowId);
     if (!saved) return { ok: false, error: 'not-found' };
     let flow;
-    try { flow = cleanFlow(saved, saved, { localOnly }); } catch (err) { return { ok: false, error: err.code || err.message, step: err.step }; }
+    try { flow = cleanFlow(saved, saved, { localOnly }); } catch (err) { return { ok: false, ...flowProblem(err) }; }
     const values = {};
     for (const inp of flow.inputs) {
       const v = str(inputs?.[inp.key], INPUT_MAX);

@@ -5518,6 +5518,24 @@ function applyFlowRun(run) {
   renderSessions();
 }
 
+/**
+ * "Yerel bağlantının verisi yerel olmayan yapay zekâya gidemez" hatasının açıklaması. Bağlantının seçildiği adım
+ * (origin) ve verinin geldiği yol (via) söylenir: kullanıcı bağlantıyı orada seçmiştir, verinin son uğradığı adımda
+ * (from) değil. cut: zincirin kesilebileceği adım (sunucu, kesilebiliyorsa verir)
+ */
+function flowLeakText(r) {
+  const no = (i) => (i ?? 0) + 1;
+  const origin = no(r.origin ?? r.from);
+  const link = LINKS[r.link]?.name || r.link || '?';
+  const why = (r.via?.length || 1) < 2
+    ? T('{origin}. adımda yalnızca yerel modelle kullanılabilen bir bağlantı ({link}) seçili ve bu adım o adımın çıktısını görüyor; bu veri yerel olmayan bir yapay zekâya gönderilemez.', { origin, link })
+    : T('{origin}. adımda yalnızca yerel modelle kullanılabilen bir bağlantı ({link}) seçili. O adımın çıktısı sonraki adımlara aktarıldığı için ({path}) bu veri {from}. adımın çıktısıyla bu adıma da geliyor; yerel olmayan bir yapay zekâya gönderilemez.', { origin, link, path: r.via.map(no).join(' → '), from: no(r.from) });
+  const fix = !Number.isInteger(r.cut) ? T('Bu adım için yerel bir model seçin.')
+    : r.cut === r.step ? T('Bu adım için yerel bir model seçin ya da isteminde {origin}. adımın çıktısı yerine başka bir adımın çıktısına başvurun.', { origin })
+      : T('Bu adım için yerel bir model seçin ya da zinciri kesin: {cut}. adımın isteminde {origin}. adımın çıktısı yerine başka bir adımın çıktısına başvurun.', { cut: no(r.cut), origin });
+  return `${why} ${fix}`;
+}
+
 function flowError(r) {
   const at = Number.isInteger(r.step) ? T('{n}. adım: ', { n: r.step + 1 }) : '';
   const ref = r.ref || '';
@@ -5540,7 +5558,7 @@ function flowError(r) {
     'step-session': T('Önceki adımın oturumunda sürmek için iki adımın yapay zekâsı aynı olmalı.'),
     'step-ref': T('Tanınmayan yer tutucu: {ref}. Girdileri ve önceki adımların çıktılarını istemin altındaki düğmelerle ekleyebilirsiniz.', { ref }),
     'local-link': T('Seçilen bağlantılardan biri yalnızca yerel modelle kullanılabilir.'),
-    'local-leak': T('{from}. adım yalnızca yerel modelle kullanılabilen bir bağlantının verisini taşıyor; bu veri yerel olmayan bir yapay zekâya gönderilemez. Bu adım için yerel bir model seçin.', { from: (r.from ?? 0) + 1 }),
+    'local-leak': flowLeakText(r),
     input: T('Bütün girdileri doldurun.'),
     'not-found': T('Akış bulunamadı.'),
     state: T('Akış şu an bu işleme uygun değil.'),

@@ -22,7 +22,7 @@ import { StateStore } from './store.js';
 import { getSpend } from './spend.js';
 import { detectCopilot, startLogin, loginStatus, cancelLogin, startInstall, installStatus } from './copilot.js';
 import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js';
-import { cleanFlow, createFlowRunner, isWait, MAX_FLOWS } from './akis.js';
+import { cleanFlow, createFlowRunner, flowProblem, isWait, MAX_FLOWS } from './akis.js';
 import { flowDraft, flowRevise } from './akis-taslak.js';
 import { LOCAL_ONLY_SERVICES } from './atlassian.js';
 import * as integrations from './integrations.js';
@@ -943,8 +943,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     try {
       flow = cleanFlow(req.body || {}, previous, { localOnly: LOCAL_ONLY_SERVICES });
     } catch (err) {
-      // step: sorunlu adımın sırası, from: verisi taşınamayan adım, ref: tanınmayan yer tutucu
-      return res.status(400).json({ ok: false, error: err.code || err.message, step: err.step, from: err.from, ref: err.ref });
+      return res.status(400).json({ ok: false, ...flowProblem(err) });
     }
     store.setFlow(flow);
     if (notGeneral(flow.cwd)) store.addProject(flow.cwd);

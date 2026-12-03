@@ -784,6 +784,12 @@ gider (20.000 karakterden uzunsa başı ve sonu; tamamı dosyadadır). Her çal�
 **Yalnızca yerel modelle kullanılabilen bağlantılar** (Outlook, Teams, Tempo, Oracle, PostgreSQL): böyle bir bağlantıyı kullanan
 adımın çıktısı, doğrudan ya da başka adımlar üzerinden, yalnızca yerel modelle çalışan adıma gidebilir. Kuralı bozan akış
 kaydedilmez (ve başlatılmaz); düzenleyici sorunlu adımı gösterir. Sonuç oturumu da bu kurala uyar (yukarıda).
+"Başka adımlar üzerinden" şu demektir: isteminde bir çıktıya başvurmayan her adım bir öncekinin çıktısını kendiliğinden
+gördüğü için veri adımdan adıma taşınır; bağlantı 3. adımda seçiliyse ve sonraki adımlar hiçbir çıktıya başvurmuyorsa
+9. adım da o veriyi görmüş sayılır ve yerel model ister. Hata bu yüzden bağlantının **seçildiği adımı** ve verinin yolunu
+(ör. 3 → 4 → 5 → 7 → 8) söyler. İki çıkış vardır: sorunlu adım için yerel model seçmek ya da zinciri kesmek. Zincir,
+bağlantıyı kullanan adımdan hemen sonraki adımın isteminde başka bir adımın çıktısına adıyla (`{{anahtar.cikti}}`)
+başvurarak kesilir: o adım artık bağlantılı adımın çıktısını görmez, ondan sonrakiler de veriyi taşımaz.
 
 Akışlar ve son 20 çalıştırma `~/.atolye/durum.json` içinde saklanır (en fazla 30 akış, akış başına 20 adım). Akışlar elle
 başlatılır; zamanlanmış işlere bağlama, paralel adımlar, döngü ve bir akıştan başka bir akışı başlatma henüz yoktur.
