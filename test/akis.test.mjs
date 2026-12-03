@@ -1107,7 +1107,6 @@ test('sonuç oturumu yürütülür: adımlar bitince çıktılar yeni bir oturum
     assert.ok(t.m.sent[2].text.endsWith('\n\n1. Kayıtları topla\n2. Notu yaz'));
     assert.match(t.m.sent[2].note, /surum = 2\.4[\s\S]*<step-output step="1">\nABC-1 ve ABC-2 açık\.\n<\/step-output>[\s\S]*<step-output step="2">\nSürüm notu hazır\.\n<\/step-output>/);
     assert.deepEqual(t.runner.remove(id), { ok: false, error: 'running' });
-    assert.ok(!t.store.get().collapsed.includes(`akis:${id}`));
 
     t.m.answer(t.m.entries[2], 'Sonuç: iki kayıt için sürüm notu yazıldı.', { sessionId: 'oturum-s' });
     await tick();
@@ -1117,13 +1116,11 @@ test('sonuç oturumu yürütülür: adımlar bitince çıktılar yeni bir oturum
     assert.equal(t.runner.isActive(), false);
     assert.equal(t.m.entries[2].subs.size, 0, 'sonuç yazılınca abonelik bırakılır: kullanıcı o oturumda sürer');
     assert.equal(t.m.titles.at(-1), 'Sürüm notu 2.4 · Sonuç');
-    assert.ok(t.store.get().collapsed.includes(`akis:${id}`), 'akış artık tek oturumdur: kenar çubuğundaki grubu kapanır');
     assert.equal(t.m.opened.length, 3);
     // Kullanıcının sonuç oturumundaki sonraki mesajları akışı etkilemez
     t.m.emit(t.m.entries[2], { type: 'sdk', msg: { type: 'result', is_error: true, result: 'sonradan' } });
     assert.equal(t.run(id).status, 'done');
     assert.equal(t.runner.remove(id).ok, true);
-    assert.ok(!t.store.get().collapsed.includes(`akis:${id}`));
   } finally {
     t.clean();
   }
@@ -1136,7 +1133,6 @@ test('sonuç oturumu: tek adım çalıştıysa açılmaz; dallanmada yalnızca �
     one.m.answer(one.m.entries[0], 'Tamam', { sessionId: 's1' });
     await tick();
     assert.deepEqual([one.run(id).status, one.run(id).summary.status, one.m.opened.length, one.runner.isActive()], ['done', 'skipped', 1, false]);
-    assert.ok(!one.store.get().collapsed.includes(`akis:${id}`));
   } finally {
     one.clean();
   }
@@ -1239,7 +1235,6 @@ test('sonuç oturumu yazılamazsa akış orada durur; yeni oturumda yeniden dene
     m.answer(m.entries[0], 'Sonuç', { sessionId: 'son' });
     await tick();
     assert.deepEqual(store.flowRuns().map((x) => [x.status, x.summary.status, x.summary.sessionId]), [['done', 'done', 'son']]);
-    assert.ok(store.get().collapsed.includes(`akis:${id}`));
   } finally {
     t.clean();
   }
@@ -1387,4 +1382,112 @@ test('düzenleme: istek seçilen yapay zekâya gider; kullanılamayan yanıt bir
   // Yanıttaki adımlar anahtarla eşleştirilir: anahtarsız ya da aynı anahtarlı adım taşıyan akış güncellenemez
   await assert.rejects(flowRevise({ flow: { steps: [{ name: 'A', prompt: 'a' }] }, instruction: 'x', ask: async () => good }), { code: 'bad-flow' });
   await assert.rejects(flowRevise({ flow: { inputs: [{ key: 'a', label: 'A' }], steps: [{ key: 'a', name: 'A', prompt: 'a' }] }, instruction: 'x', ask: async () => good }), { code: 'bad-flow' });
+});
+
+// ----- Arayüz: akış oturumlarının listedeki yeri ve ekranın akışı izlemesi -----
+// public/app.js tarayıcı betiğidir (içe aktarılamaz): saf bölümü kaynak metinden alınır
+function flowListUi() {
+  const src = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const from = src.indexOf('const flowSumAt =');
+  const to = src.indexOf('function flowKeepsRow');
+  assert.ok(from > 0 && to > from, 'akış oturumlarının listedeki yerini belirleyen bölüm bulunamadı');
+  return new Function(`${src.slice(from, to)}\nreturn { flowRowPlan, flowFollowIndex, flowCurrentStep, FLOW_TOUCH_MS };`)();
+}
+// Adım: oturumu varsa bitmiş sayılır (1000'de başladı, 2000'de bitti); bekleme adımının oturumu olmaz
+const uiStep = (sessionId, over = {}) => ({ name: 'Adım', status: sessionId ? 'done' : 'pending', sessionId: sessionId || null, liveId: null, startedAt: sessionId ? 1000 : 0, endedAt: sessionId ? 2000 : 0, ...over });
+const uiWait = (status = 'done') => ({ name: '1 dk bekle', wait: 60, status, sessionId: null, liveId: null, startedAt: 2000, endedAt: status === 'done' ? 3000 : 0 });
+const uiRun = (status, at, steps, over = {}) => ({ id: `r${at}${status}`, name: 'Akış', status, at, steps, ...over });
+const uiRow = (id, over = {}) => ({ id, liveId: null, lastModified: 2000, ...over });
+const ids = (set) => [...set].map((r) => r.id || r.liveId).sort();
+
+test('arayüz: kenar çubuğunda yalnızca süren akış gruplanır; biten ya da duran akış kaldığı oturumla sıradan satırdır', () => {
+  const { flowRowPlan, flowCurrentStep, FLOW_TOUCH_MS } = flowListUi();
+  const plan = (runs, rows, keep) => {
+    const p = flowRowPlan(runs, rows, keep);
+    return { grouped: ids(p.grouped), lead: [...p.lead].map(([r, run]) => [r.id, run.id]), hidden: ids(p.hidden) };
+  };
+  const other = uiRow('baska');
+
+  // Çalışan akış: adımlarının oturumları (henüz kimliği olmayan canlı oturum dahil) akışın altında toplanır
+  const running = uiRun('running', 1, [uiStep('a'), uiStep(null, { status: 'running', liveId: 'L2', startedAt: 2500 }), uiStep(null)]);
+  assert.deepEqual(plan([running], [uiRow('a'), uiRow(null, { liveId: 'L2' }), other]), { grouped: ['L2', 'a'], lead: [], hidden: [] });
+  assert.equal(flowRowPlan([running], [uiRow(null, { liveId: 'L2' }), uiRow(null, { run: { liveId: 'L2' } })]).grouped.size, 2, 'canlı oturum satırı iki biçimde de tanınır');
+  // Onay bekleyen akış da sürüyordur
+  const waiting = uiRun('waiting', 0, [uiStep('a'), uiStep(null)]);
+  assert.deepEqual(plan([waiting], [uiRow('a'), other]), { grouped: ['a'], lead: [], hidden: [] });
+
+  // Sonuç oturumuyla biten akış: sonuç oturumu sıradan satırdır, adımların oturumları gizlenir; başka oturuma dokunulmaz
+  const summed = uiRun('done', 1, [uiStep('a'), uiStep('b')], { summary: { status: 'done', sessionId: 's', liveId: null, startedAt: 2100, endedAt: 2900 } });
+  assert.equal(flowCurrentStep(summed), 2);
+  assert.deepEqual(plan([summed], [uiRow('s', { lastModified: 2900 }), uiRow('b'), uiRow('a'), other]), { grouped: [], lead: [['s', summed.id]], hidden: ['a', 'b'] });
+  // Sonuç oturumu yoksa (kapalı ya da tek adım çalıştı) akışın kaldığı yer, oturumu olan son adımdır
+  const plain = uiRun('done', 1, [uiStep('a'), uiStep('b')], { summary: { status: 'skipped', sessionId: null, liveId: null } });
+  assert.deepEqual(plan([plain], [uiRow('b'), uiRow('a')]), { grouped: [], lead: [['b', plain.id]], hidden: ['a'] });
+  assert.deepEqual(plan([uiRun('done', 1, [uiStep('a'), uiStep('b')])], [uiRow('b'), uiRow('a')]).hidden, ['a']);
+  // Bekleme adımıyla biten akış: beklemenin oturumu yoktur, kalınan yer ondan önceki adımdır
+  const endsWaiting = uiRun('done', 2, [uiStep('a'), uiStep('b'), uiWait()]);
+  assert.deepEqual(plan([endsWaiting], [uiRow('b'), uiRow('a')]), { grouped: [], lead: [['b', endsWaiting.id]], hidden: ['a'] });
+
+  // Duran akış (durduruldu / hata / yarım kaldı) da grup değildir: kaldığı adımın oturumu sıradan satırdır
+  for (const status of ['stopped', 'error', 'interrupted']) {
+    const paused = uiRun(status, 1, [uiStep('a'), uiStep('b', { status, endedAt: status === 'interrupted' ? 0 : 2600 }), uiStep(null)]);
+    assert.deepEqual(plan([paused], [uiRow('b', { lastModified: 2600 }), uiRow('a')]), { grouped: [], lead: [['b', paused.id]], hidden: ['a'] }, status);
+  }
+  // Adım hiç başlayamadan durduysa (oturumu yok) kalınan yer bir önceki adımdır
+  const failed = uiRun('error', 1, [uiStep('a'), uiStep(null, { status: 'error' })]);
+  assert.deepEqual(plan([failed], [uiRow('a')]), { grouped: [], lead: [['a', failed.id]], hidden: [] });
+
+  // Gizlenmeyen adım oturumları: açık / çalışan / favori (keep) ve adımı bittikten sonra kullanıcının sürdürdüğü
+  assert.deepEqual(plan([summed], [uiRow('s'), uiRow('a'), uiRow('b')], (r) => r.id === 'a').hidden, ['b']);
+  assert.deepEqual(plan([summed], [uiRow('s'), uiRow('a', { lastModified: 2000 + FLOW_TOUCH_MS + 1 }), uiRow('b', { lastModified: 2000 + FLOW_TOUCH_MS })]).hidden, ['b']);
+  // Aynı oturumda süren adımlar: son adımın bitişine bakılır; kalınan oturum paylaşılıyorsa gizlenmez
+  const shared = uiRun('done', 2, [uiStep('a'), uiStep('a', { startedAt: 30_000, endedAt: 40_000 }), uiStep('b', { startedAt: 40_000, endedAt: 50_000 })]);
+  assert.deepEqual(plan([shared], [uiRow('b', { lastModified: 50_000 }), uiRow('a', { lastModified: 40_000 })]), { grouped: [], lead: [['b', shared.id]], hidden: ['a'] });
+  const sharedEnd = uiRun('done', 2, [uiStep('a'), uiStep('b'), uiStep('b', { startedAt: 2000, endedAt: 3000 })]);
+  assert.deepEqual(plan([sharedEnd], [uiRow('b', { lastModified: 3000 }), uiRow('a')]), { grouped: [], lead: [['b', sharedEnd.id]], hidden: ['a'] });
+
+  // Birden çok çalıştırma: süren gruplanır, bitenler birer satır olur
+  const older = uiRun('done', 0, [uiStep('x1')], { id: 'eski' });
+  const newer = uiRun('done', 1, [uiStep('y1'), uiStep('y2')], { id: 'yeni' });
+  const live = uiRun('running', 1, [uiStep('z1'), uiStep('z2', { status: 'running', endedAt: 0 })], { id: 'suren' });
+  assert.deepEqual(plan([older, newer, live], ['x1', 'y1', 'y2', 'z1', 'z2', 'baska'].map((id) => uiRow(id))), { grouped: ['z1', 'z2'], lead: [['y2', 'yeni'], ['x1', 'eski']], hidden: ['y1'] });
+  // Oturumu hiç olmayan çalıştırma (ilk adımı bekleme) listeyi etkilemez
+  assert.deepEqual(plan([uiRun('stopped', 0, [uiWait('stopped'), uiStep(null)])], [other]), { grouped: [], lead: [], hidden: [] });
+});
+
+test('arayüz: akışın ucuna bakılırken akış ilerlerse ekran sıradaki adımı izler (bekleme adımından sonra da)', () => {
+  const { flowFollowIndex, flowCurrentStep } = flowListUi();
+  const runningStep = (over = {}) => uiStep(null, { status: 'running', startedAt: 3000, ...over });
+
+  // Bakılan adım bitti, akış sıradaki adıma geçti
+  const first = uiRun('running', 0, [uiStep('a', { status: 'running', endedAt: 0 }), uiStep(null)]);
+  assert.equal(flowFollowIndex(first, uiRun('running', 1, [uiStep('a'), runningStep()]), 0), 1);
+  // Akış bekliyor: ucu beklemeden önceki adımdır. Oraya bekleme sürerken gelinmiş olsa da bekleme dolunca izlenir
+  const inWait = uiRun('running', 1, [uiStep('a'), uiWait('running'), uiStep(null)]);
+  assert.equal(flowCurrentStep(inWait), 0);
+  assert.equal(flowFollowIndex(inWait, uiRun('running', 2, [uiStep('a'), uiWait(), runningStep()]), 0), 2);
+  // Sıradaki adım başladı ama henüz oturum açmadı: uç hâlâ önceki adımdır, izleme sürer
+  const launching = uiRun('running', 2, [uiStep('a'), uiWait(), runningStep()]);
+  assert.equal(flowFollowIndex(launching, uiRun('running', 2, [uiStep('a'), uiWait(), runningStep({ liveId: 'L3' })]), 0), 2);
+  // Daha eski bir adıma bilerek bakılıyorsa (akışın ucu başka bir oturumdur) ekran yerinde kalır
+  const later = uiRun('running', 2, [uiStep('a'), uiWait(), runningStep({ liveId: 'L3' }), uiStep(null)]);
+  assert.equal(flowFollowIndex(later, uiRun('running', 3, [uiStep('a'), uiWait(), uiStep('c'), runningStep()]), 0), -1);
+  assert.equal(flowFollowIndex(later, uiRun('running', 3, [uiStep('a'), uiWait(), uiStep('c'), runningStep()]), 2), 3);
+  // Atlanan adımlar (dallanma) da ucu değiştirmez
+  const branched = uiRun('running', 3, [uiStep('a'), uiStep(null, { status: 'skipped' }), uiStep(null, { status: 'skipped' }), runningStep()]);
+  assert.equal(flowFollowIndex(uiRun('running', 0, [uiStep('a', { status: 'running', endedAt: 0 }), uiStep(null), uiStep(null), uiStep(null)]), branched, 0), 3);
+  // Adımlar bitti, sonuç oturumu yazılıyor: son adıma bakılıyorsa sonuç oturumu izlenir
+  const pendingSum = { status: 'pending', sessionId: null, liveId: null };
+  const lastDone = uiRun('running', 1, [uiStep('a'), uiStep('b', { status: 'running', endedAt: 0 })], { summary: pendingSum });
+  const inSum = uiRun('running', 1, [uiStep('a'), uiStep('b')], { summary: { status: 'running', sessionId: null, liveId: 'LS' } });
+  assert.equal(flowFollowIndex(lastDone, inSum, 1), 2);
+  assert.equal(flowFollowIndex(lastDone, inSum, 0), -1);
+  // Bekleme sürerken de izleme kurulur (bekleme adımının oturumu açılamaz; dolunca izleme sıradaki adıma kayar)
+  assert.equal(flowFollowIndex(inWait, inWait, 0), 1);
+  // Akışın sırası bakılan adımdaysa (çalışıyor, onay bekliyor ya da orada bitti) ya da çalıştırma artık yoksa izleme başlamaz
+  assert.equal(flowFollowIndex(first, first, 0), -1);
+  const gate = uiRun('waiting', 0, [uiStep('a'), uiStep(null)]);
+  assert.equal(flowFollowIndex(gate, gate, 0), -1);
+  assert.equal(flowFollowIndex(inWait, undefined, 0), -1);
+  assert.equal(flowFollowIndex(first, uiRun('done', 0, [uiStep('a')]), 0), -1);
 });

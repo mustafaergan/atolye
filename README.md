@@ -743,18 +743,27 @@ karşılığı olmayan bir şey istendiyse) akışı değiştirmez ve nedenini y
 kesilirse ya da yazdığı adımlar akışın kurallarına uymazsa da form olduğu gibi kalır ve neden söylenir.
 
 Açık oturum bir akışın adımıysa üst çubuğun altında **adım şeridi** görünür (biten, çalışan, bekleyen adımlar; tıklayınca o
-adımın oturumu açılır). Kenar çubuğunda adımlar akışın adı altında toplanır; akış adının solundaki okla grup kapatılıp
-açılır (kapalıyken başlıkta kaç adımın bittiği, çalışıp çalışmadığı ve onay bekleyip beklemediği görünür; seçiminiz
-hatırlanır). Bir adım hata verirse ya da akışı durdurursanız
-akış o adımda kalır; **Yeniden dene / Sürdür** ile kaldığı adımdan devam eder. Atölye bir adımın ortasında kapanırsa akış
-"yarım kaldı" olarak görünür ve aynı şekilde sürdürülür.
+adımın oturumu açılır). Akışın o an çalışan adımına bakıyorsanız ekran akışı izler: adım bitince sıradaki adımın oturumu
+açılır. Akış bir bekleme adımındayken de böyledir (beklemeden önceki adımın oturumuna sonradan gelmiş olsanız da bekleme
+dolunca ekran çalışan adıma geçer); daha eski bir adıma bilerek bakıyorsanız ekran yerinde kalır.
+
+Kenar çubuğunda yalnızca **süren** (çalışan ya da onay bekleyen) akış ayrı durur: adımları akışın adı altında toplanır;
+akış adının solundaki okla grup kapatılıp açılır (kapalıyken başlıkta kaç adımın bittiği, çalışıp çalışmadığı ve onay
+bekleyip beklemediği görünür; seçiminiz hatırlanır). Akış bitince ya da durunca grup kalkar ve akış **sıradan bir oturum**
+olur: listede kaldığı oturum (sonuç oturumu; yoksa oturumu olan son adım) durur, başındaki küçük akış simgesinden akıştan
+geldiği anlaşılır; diğer oturumlar gibi yıldızlanır, yeniden adlandırılır, silinir ve soru sorduğunuzda onlar gibi
+çalışır. Akışın diğer adımlarının oturumları listeyi doldurmasın diye gizlenir; oturumun üstündeki adım şeridinden
+açılırlar (açık olan, favorilere eklenen ya da adımı bittikten sonra soru sorduğunuz adım oturumu listede görünür).
+
+Bir adım hata verirse ya da akışı durdurursanız
+akış o adımda kalır; **Yeniden dene / Sürdür** (adım şeridinde ve Akışlar penceresinde) ile kaldığı adımdan devam eder.
+Atölye bir adımın ortasında kapanırsa akış "yarım kaldı" olarak görünür ve aynı şekilde sürdürülür.
 
 **Sonuç oturumu:** adımlar bitince Atölye bir oturum daha açar (`<akışın adı> · Sonuç`) ve çalışan adımların çıktılarını
 orada derletir: varılan sonuç, her adımda ne yapıldığı, oluşturulan ya da değiştirilen şeyler, varsayımlar ve açıkta
 kalanlar. Adımlar ayrı oturumlarda kaldığı için akışın tamamı tek yerden okunamaz; sonuç oturumu o yerdir ve işi orada
-sürdürürsünüz (sorularınızı o oturumda sorarsınız). Akış onunla biter ve kenar çubuğundaki grubu kendiliğinden kapanır:
-akış tek satır olur, başlığına tıklayınca sonuç oturumu açılır; adımlar okla yine görünür. Şeritte adımlardan sonraki
-**Sonuç** parçasıdır.
+sürdürürsünüz (sorularınızı o oturumda sorarsınız). Akış onunla biter ve kenar çubuğunda tek bir sıradan oturuma dönüşür:
+listede sonuç oturumu kalır, adımlar şeritten açılır. Şeritte adımlardan sonraki **Sonuç** parçasıdır.
 
 - Sonucu **çalışan son adımın yapay zekâsı** yazar (bir istek daha); **Ask** kipinde çalışır: yalnızca okur, adımları
   yeniden çalıştırmaz, yeni iş yapmaz. Derlenen çıktılardan biri yalnızca yerel modelle kullanılabilen bir bağlantının

@@ -1977,12 +1977,12 @@ function sessionRows(dir) {
   }
   for (const s of disk) rows.push({ ...s, run: runningBySession.get(s.id), cwd: dir });
   // Liste, motor seçicisinde işaretli motorların oturumlarını gösterir (bkz. shownEngines); listelenmeyen bir motorda
-  // hâlâ çalışan/onay bekleyen oturum gizlenmez
+  // hâlâ çalışan/onay bekleyen oturum, zamanlanmış işin oturumu ve akışın oturumu (bkz. flowKeepsRow) gizlenmez
   const shown = shownEngines();
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i];
     const other = !engineShown(r.engine || r.run?.engine || 'claude', r.local || r.run?.local, shown);
-    if (other && !(r.run && (r.run.busy || r.run.waiting || r.run.tasks)) && !jobOf(r.id)) rows.splice(i, 1);
+    if (other && !(r.run && (r.run.busy || r.run.waiting || r.run.tasks)) && !jobOf(r.id) && !flowKeepsRow(dir, r)) rows.splice(i, 1);
   }
   // Kararlı sıralama: çalışanlar en üste, ardından favoriler; kalanlar sunucudan gelen sırada
   const rank = (r) => (r.run ? 2 : 0) + (isFavorite(r.id) ? 1 : 0);
@@ -2014,11 +2014,15 @@ function sessionRow(s) {
   const multi = shown.size > 1;
   const job = jobOf(s.id);
   const fav = isFavorite(s.id);
-  const item = el('button', { class: `session-item ${active ? 'active' : ''} ${job ? 'job' : ''}`, type: 'button', title: job ? `${s.title}\n${T('Zamanlanmış iş: {name}', { name: job.name })}` : s.title },
+  // Biten ya da duran bir akışın kaldığı oturum (bkz. flowSidebar): sıradan satırdır, akıştan geldiği simgeyle belli olur
+  const flow = s.flow ? { name: T('Akış: {name}', { name: s.flow.name }), ...flowRunStatus(s.flow) } : null;
+  const item = el('button', { class: `session-item ${active ? 'active' : ''} ${job ? 'job' : ''}`, type: 'button',
+    title: job ? `${s.title}\n${T('Zamanlanmış iş: {name}', { name: job.name })}` : flow ? `${s.title}\n${flow.name}\n${flow.text}` : s.title },
     // Birden çok motor listeleniyorsa hangisinin oturumu olduğu baştaki simgeden anlaşılır; tek motorda simge çıkmaz
     multi ? engineIcon(engine, local) : null,
     status,
     job ? el('span', { class: 's-job', title: T('Zamanlanmış iş: {name} ({when})', { name: job.name, when: jobSchedule(job) }) }, icon(ICONS.clock)) : null,
+    flow ? el('span', { class: `s-job ${flow.kind === 'err' ? 'err' : ''}`, title: `${flow.name}\n${flow.text}` }, icon(ICONS.route)) : null,
     el('span', { class: 's-title', text: s.title }),
     // Tek motor listelenirken etiket yalnızca diğer motorda hâlâ çalışan oturumda çıkar
     !multi && !s.draft && !engineShown(engine, local, shown)
@@ -5286,6 +5290,74 @@ const flowStateLabel = (st, s) => (st === 'running' && flowIsWait(s) ? T('Bekliy
 // Bekleme adımı (wait: saniye): yapay zekâya gitmez, oturum açmaz; süre dolunca akış sıradaki adımla sürer
 const flowIsWait = (s) => Number(s?.wait) > 0;
 
+// Akış oturumlarının listedeki yeri ve ekranın akışı izlemesi. Buradan flowKeepsRow'a kadar olan bölüm saftır (yalnızca
+// verilen çalıştırmalara ve satırlara bakar): test/akis.test.mjs kaynak metinden alıp çalıştırır.
+/** Süren çalıştırma: çalışıyor ya da onay bekliyor (kenar çubuğunda yalnızca bunlar akış grubu olarak görünür) */
+const flowIsLive = (run) => run.status === 'running' || run.status === 'waiting';
+/** Çalıştırmanın parçaları: adımlar ve (varsa) sonuç oturumu */
+const flowParts = (run) => (flowHasSum(run) ? [...run.steps, run.summary] : run.steps);
+/** Parça (adım ya da sonuç oturumu) bu oturum satırının oturumu mu? */
+const flowRowIs = (s, r) => Boolean(s) && Boolean((s.sessionId && r.id === s.sessionId) || (s.liveId && (r.liveId === s.liveId || r.run?.liveId === s.liveId)));
+/**
+ * Akışın ucu, yani çalıştırmanın gösterilecek parçası: sonuç oturumu açıldıysa o (akışın tamamı oradadır); değilse
+ * sıradaki adım oturum açtıysa o, o da yoksa oturumu olan son adım (bekleme adımının oturumu olmaz: akış beklerken uç,
+ * beklemeden önceki adımdır). Oturum yoksa -1
+ */
+function flowCurrentStep(run) {
+  if (flowHasSum(run) && (run.summary.sessionId || run.summary.liveId)) return flowSumAt(run);
+  for (let i = run.at; i >= 0; i--) if (run.steps[i].sessionId || run.steps[i].liveId) return i;
+  return -1;
+}
+/**
+ * Ekran akışı izlemeli mi? before: çalıştırmanın önceki hâli, now: şimdiki hâli, index: bakılan parçanın sırası.
+ * Akışın ucuna bakılıyorduysa ve akışın sırası ondan ilerideyse (adım bitti, akış bekliyor ya da bekleme doldu) izlenecek
+ * parçanın sırası döner; değilse -1. Uca adım biterken değil sonradan gelinmiş olabilir (ör. bekleme sürerken akışa
+ * tıklandı ya da sayfa yenilendi); daha eski bir adıma bilerek bakılıyorsa ekran yerinde kalır. İzlenen parça oturumunu
+ * açınca ekran ona geçer (bkz. followFlow).
+ */
+const flowFollowIndex = (before, now, index) => (before && now && flowAt(now) > index && flowCurrentStep(before) === index ? flowAt(now) : -1);
+// Adımı bittikten bu kadar sonra hâlâ değişen oturumu kullanıcı sürdürmüştür (adım biterken yazılan başlık vb. sayılmaz)
+const FLOW_TOUCH_MS = 10_000;
+/**
+ * Klasörün oturum satırlarında akışların yeri. runs: klasörün çalıştırmaları (eskiden yeniye); rows: oturum satırları
+ * ({ id, liveId, run, lastModified }); keep(satır): gizlenmemesi gereken satır mı (açık, çalışan ya da favori oturum).
+ * - grouped: süren akışların oturumları. Bunlar akışın adı altında toplanır.
+ * - lead (satır -> çalıştırma): biten ya da duran akışın kaldığı oturum (ucu). Sıradan bir oturum satırıdır: akış
+ *   bittikten sonra iş orada, diğer oturumlardaki gibi sürer.
+ * - hidden: biten ya da duran akışın diğer adımlarının oturumları. Listeyi doldurmasın diye gizlenir (oturumun
+ *   üstündeki adım şeridinden açılırlar); adımı bittikten sonra kullanıcının sürdürdüğü oturum gizlenmez.
+ */
+function flowRowPlan(runs, rows, keep = () => false) {
+  const grouped = new Set();
+  const lead = new Map();
+  const hidden = new Set();
+  for (const run of runs) {
+    if (flowIsLive(run)) for (const s of flowParts(run)) for (const r of rows) if (flowRowIs(s, r)) grouped.add(r);
+  }
+  for (const run of [...runs].reverse()) {
+    if (flowIsLive(run)) continue;
+    const head = flowPart(run, flowCurrentStep(run));
+    for (const r of rows) if (flowRowIs(head, r) && !grouped.has(r) && !lead.has(r)) lead.set(r, run);
+    const ended = new Map(); // satır -> o oturumu kullanan parçaların en son bitişi
+    for (const s of flowParts(run)) for (const r of rows) if (flowRowIs(s, r)) ended.set(r, Math.max(ended.get(r) || 0, s.endedAt || s.startedAt || 0));
+    for (const [r, end] of ended) {
+      const continued = end > 0 && Number(r.lastModified) > end + FLOW_TOUCH_MS;
+      if (!grouped.has(r) && !keep(r) && !continued) hidden.add(r);
+    }
+  }
+  for (const r of lead.keys()) hidden.delete(r);
+  return { grouped, lead, hidden };
+}
+
+/**
+ * Satır, listede motor süzgecinden bağımsız görünen bir akış oturumu mu: süren akışın adımı ya da biten / duran akışın
+ * kaldığı oturum (akış, adımlarının motoru listelenmiyor diye kenar çubuğundan kaybolmasın)
+ */
+function flowKeepsRow(dir, r) {
+  return (state.flowRuns || []).some((run) => samePath(run.cwd, dir)
+    && (flowIsLive(run) ? flowParts(run) : [flowPart(run, flowCurrentStep(run))]).some((s) => flowRowIs(s, r)));
+}
+
 // Dallanma (sunucudaki nextIndex / successors / prevCandidates ile aynı kural; bkz. src/akis.js). Adım bitince gidilecek
 // yer: next ('' sıradaki adım, FLOW_END akışın bitmesi, anahtar daha sonraki o adım); yapay zekâ adımında ayrıca koşullu
 // dallar (routes: [{ when: durum, to: hedef }]). Hedef hep ileridedir: akışta döngü olmaz.
@@ -5407,28 +5479,17 @@ function openFlowStep(run, i) {
   openSession({ sessionId: s.sessionId || live?.sessionId || null, liveId: live?.liveId || s.liveId || null, cwd: run.cwd, engine: s.engine, local: s.local });
   return true;
 }
-/**
- * Çalıştırmanın gösterilecek parçası: sonuç oturumu açıldıysa o (akışın tamamı oradadır); değilse sıradaki adım oturum
- * açtıysa o, o da yoksa oturumu olan son adım
- */
-function flowCurrentStep(run) {
-  if (flowHasSum(run) && (run.summary.sessionId || run.summary.liveId)) return flowSumAt(run);
-  for (let i = run.at; i >= 0; i--) if (run.steps[i].sessionId || run.steps[i].liveId) return i;
-  return -1;
-}
-
 function setFlows(flows, runs) {
-  const before = new Map(state.flowRuns.map((r) => [r.id, flowAt(r)]));
-  const here = flowStepOf(state.sessionId, state.liveId);
+  const here = flowStepOf(state.sessionId, state.liveId); // bakılan parça, çalıştırmanın önceki hâliyle
   state.flows = Array.isArray(flows) ? flows : [];
   state.flowRuns = Array.isArray(runs) ? runs : [];
-  const n = state.flowRuns.filter((r) => r.status === 'running' || r.status === 'waiting').length;
+  const n = state.flowRuns.filter(flowIsLive).length;
   $('#flowsCount').hidden = !n;
   $('#flowsCount').textContent = String(n);
-  // Bakılan adım bitti ve akış sıradaki adıma (ya da sonuç oturumuna) geçti: o, oturumunu açınca ekran onu izler
+  // Akışın ucuna bakılıyordu ve akış ilerledi: sıradaki adım (ya da sonuç oturumu) oturumunu açınca ekran onu izler
   if (here) {
-    const now = state.flowRuns.find((r) => r.id === here.run.id);
-    if (now && flowAt(now) > here.index && before.get(now.id) === here.index) flowsUi.follow = { runId: now.id, index: flowAt(now) };
+    const index = flowFollowIndex(here.run, state.flowRuns.find((r) => r.id === here.run.id), here.index);
+    if (index >= 0) flowsUi.follow = { runId: here.run.id, index };
   }
   followFlow();
   renderFlowStrip();
@@ -5627,39 +5688,41 @@ function renderFlowStrip() {
   if (current && steps.scrollWidth > steps.clientWidth) steps.scrollLeft = Math.max(0, current.offsetLeft - steps.offsetLeft - 12);
 }
 
-// ----- Kenar çubuğu: adımlar akışın altında toplanır -----
-/** Klasörün oturum satırlarından akış adımlarını ayırır. nodes: akış grupları; rest: sıradan satırlar */
+// ----- Kenar çubuğu: süren akışın adımları akışın altında toplanır; biten akış sıradan bir oturumdur -----
+/**
+ * Klasörün oturum satırlarından akış oturumlarını ayırır (kural: flowRowPlan). nodes: süren akışların grupları; rest:
+ * sıradan satırlar. Biten ya da duran akışın kaldığı oturum sıradan bir satırdır (yıldız, süre, yeniden adlandırma,
+ * silme; soru sorulunca diğer oturumlar gibi çalışır) ve akıştan geldiği küçük bir simgeyle belli olur: satırında "flow"
+ * o çalıştırmadır (bkz. sessionRow).
+ */
 function flowSidebar(dir, rows) {
   if (!state.flowRuns?.length) return { nodes: [], rest: rows };
   const here = flowStepOf(state.sessionId, state.liveId);
   const mine = state.flowRuns.filter((r) => samePath(r.cwd, dir));
-  // En yeni üç çalıştırma, sürenler ve açık oturumun çalıştırması gruplanır; daha eskilerin oturumları sıradan satırdır
-  const recent = new Set(mine.slice(-3).map((r) => r.id));
-  const shown = mine.filter((r) => recent.has(r.id) || r.status === 'running' || r.status === 'waiting' || here?.run.id === r.id).reverse();
-  const used = new Set();
+  const open = (r) => Boolean((r.id && r.id === state.sessionId) || (state.liveId && (r.liveId === state.liveId || r.run?.liveId === state.liveId)));
+  const plan = flowRowPlan(mine, rows, (r) => open(r) || Boolean(r.run && (r.run.busy || r.run.waiting || r.run.tasks)) || isFavorite(r.id));
+  for (const [r, run] of plan.lead) r.flow = run;
   const nodes = [];
-  for (const run of shown) {
+  // Yalnızca süren (çalışan ya da onay bekleyen) akış gruplanır: adımları akışın adı altında toplanır
+  for (const run of mine.filter(flowIsLive).reverse()) {
     const done = run.steps.filter((s) => s.status === 'done').length;
     const total = run.steps.filter((s) => s.status !== 'skipped').length; // akış başka yoldan sürdüğü için atlananlar sayılmaz
     const liveOf = (s) => state.running.find((r) => (s.sessionId && r.sessionId === s.sessionId) || (s.liveId && r.liveId === s.liveId));
-    // Sonuç oturumu adımlardan sonraki satırdır. Akış onunla bitince grup kendiliğinden kapanır (sunucu kapatır): akış
-    // tek satır olur, başlığı sonuç oturumunu açar; adımlar okla yine görünür
+    // Sonuç oturumu adımlardan sonraki satırdır
     const sumAt = flowSumAt(run);
-    const parts = flowHasSum(run) ? [...run.steps, run.summary] : run.steps;
+    const parts = flowParts(run);
     // Grup klasörler gibi açılıp kapanır (ok simgesi); kapalıyken adımlar gizlenir, durum başlıkta özetlenir
     const key = `akis:${run.id}`;
     const closed = state.collapsed.has(key);
     const asking = closed && parts.some((s, i) => liveOf(s)?.waiting && flowStepState(run, i) === 'running');
     const badge = run.status === 'waiting' || asking ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') })
-      : run.status === 'error' ? el('span', { class: 'flow-dot error', title: run.error || T('Hata') }, '!')
-        : closed && run.status === 'running' ? el('span', { class: 's-badge run', title: T('Çalışıyor') }, el('span', { class: 'spin' })) : null;
+      : closed ? el('span', { class: 's-badge run', title: T('Çalışıyor') }, el('span', { class: 'spin' })) : null;
     const toggle = (e) => { e.stopPropagation(); setCollapsed(key, !closed); renderSessions(); };
     // Kapalı grupta açık oturum bu akışın adımıysa başlık işaretlenir (nerede olunduğu görünsün)
     nodes.push(el('button', { class: `session-item flow-head ${closed && here?.run.id === run.id ? 'active' : ''}`, type: 'button', title: run.name, onclick: () => openFlowStep(run, flowCurrentStep(run)) },
       el('span', { class: `p-chevron flow-chevron ${closed ? '' : 'open'}`, role: 'button', title: T(closed ? 'Aç' : 'Kapat'), 'aria-expanded': String(!closed), onclick: toggle }, icon(ICONS.chevron)),
       el('span', { class: 's-job' }, icon(ICONS.route)), el('span', { class: 's-title', text: run.name }), badge, el('span', { class: 's-time', text: `${done}/${total}` })));
     parts.forEach((s, i) => {
-      for (const r of rows) if ((s.sessionId && r.id === s.sessionId) || (s.liveId && (r.liveId === s.liveId || r.run?.liveId === s.liveId))) used.add(r);
       if (closed) return; // adımların oturumları yine akışa aittir (sıradan satır olarak görünmez)
       const live = liveOf(s);
       const active = here?.run.id === run.id && here.index === i;
@@ -5673,7 +5736,7 @@ function flowSidebar(dir, rows) {
         live?.waiting && flowStepState(run, i) === 'running' ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') }) : null));
     });
   }
-  return { nodes, rest: rows.filter((r) => !used.has(r)) };
+  return { nodes, rest: rows.filter((r) => !plan.grouped.has(r) && !plan.hidden.has(r)) };
 }
 
 // ----- Pencere: liste, düzenleyici, girdiler, çıktı düzenleme -----

@@ -1471,6 +1471,7 @@ export const EN = {
   'Akışı durdur': 'Stop flow',
   'Akışı başlat': 'Start flow',
   'Akış tamamlandı': 'Flow finished',
+  'Akış: {name}': 'Flow: {name}',
   '{n}. adım bitti, onayınızı bekliyor': 'Step {n} is done and waits for your approval',
   'Onaylarsanız {next}. adım bu çıktıyla başlar. Önce bu oturumda ek istek yazarak çıktıyı yenileyebilirsiniz.': 'If you approve, step {next} starts with this output. You can first write a follow-up request in this session to renew the output.',
   'Onayla ve devam et': 'Approve and continue',

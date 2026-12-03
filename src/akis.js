@@ -685,8 +685,7 @@ export function createFlowRunner({
         return end(slot.stopping || kind === 'stopped' ? 'stopped' : 'error', kind === 'error' ? detail : '');
       }
       active.delete(id);
-      // Akış artık tek oturumdur: kenar çubuğundaki grubu kapanır (başlığı sonuç oturumunu açar; adımlar okla görünür)
-      store.setFlowRunCollapsed?.(id, true);
+      // Akış artık tek oturumdur: arayüz biten akışı gruplamaz, sonuç oturumu listede sıradan bir oturum satırı olur
       patch(id, (r) => {
         Object.assign(r.summary, { status: 'done', sessionId: sid, liveId: null, error: '', endedAt: now() });
         r.status = 'done'; r.error = ''; r.endedAt = now();
