@@ -1552,3 +1552,98 @@ test('arayüz: yerel bağlantı hatası bağlantının seçildiği adımı ve yo
   assert.match(plain, /^1\. adımda .*\(ozel\) seçili/);
   assert.match(plain, /gönderilemez\. Bu adım için yerel bir model seçin\.$/);
 });
+
+// ----- Akışı dosyaya indirme ve dosyadan yükleme (public/app.js; saf bölüm kaynak metinden alınır) -----
+function flowFileUi() {
+  const src = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const from = src.indexOf('const FLOW_FILE =');
+  const to = src.indexOf('function downloadFlow');
+  assert.ok(from > 0 && to > from, 'akış dosyası bölümü bulunamadı');
+  const flowIsWait = (s) => Number(s?.wait) > 0;
+  const ascii = { ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u' };
+  return new Function('flowIsWait', 'FLOW_ASCII', 'FLOW_MAX_STEPS', 'FLOW_MAX_ROUTES', `${src.slice(from, to)}\nreturn { flowFile, flowFileName, flowFromFile, flowFilePlan };`)(flowIsWait, ascii, MAX_STEPS, MAX_ROUTES);
+}
+
+test('arayüz: akış bütün ayarlarıyla dosyaya yazılır ve dosyadan aynı akış okunur', () => {
+  const { flowFile, flowFileName, flowFromFile } = flowFileUi();
+  const y = { engine: 'yerel', local: 'm1' };
+  const saved = cleanFlow(base([
+    step({ key: 'topla', name: 'Kayıtları topla', links: ['jira'], linkHint: 'Jira notu', prompt: '{{surum}} kayıtlarını listele', routes: [{ when: 'kayıt yoksa', to: END }, { when: 'acil ise', to: 'bekle' }] }),
+    step({ ...y, key: 'oku', name: 'Mesajları oku', links: ['teams'], work: 'agent', gate: 'approve', prompt: 'Mesajları oku: {{topla.cikti}}' }),
+    step({ ...y, key: 'surdur', name: 'Sürdür', session: 'same', prompt: 'Devam et', next: 'ozet' }),
+    { key: 'bekle', wait: 180 },
+    step({ ...y, key: 'ozet', name: 'Özet', prompt: 'Özetle: {{onceki}}' }),
+  ], { inputs: [{ key: 'surum', label: 'Sürüm' }], summary: true }), null, { localOnly: LOCAL_ONLY });
+
+  const file = flowFile(saved, { models: [{ id: 'm1', name: 'Kurum modeli' }] });
+  assert.deepEqual({ app: file.app, type: file.type, version: file.version }, { app: 'atolye', type: 'akis', version: 1 });
+  // Kimlik, tarihler ve bağlantı notları dosyaya yazılmaz
+  const text = JSON.stringify(file);
+  for (const gone of [saved.id, 'createdAt', 'updatedAt', 'linkHint', 'Jira notu']) assert.ok(!text.includes(gone), gone);
+  assert.deepEqual(file.flow.inputs, [{ key: 'surum', label: 'Sürüm' }]);
+  assert.equal(file.flow.summary, true);
+  assert.deepEqual(file.flow.steps[0].routes, [{ when: 'kayıt yoksa', to: END }, { when: 'acil ise', to: 'bekle' }]);
+  assert.deepEqual(file.flow.steps[1], { key: 'oku', name: 'Mesajları oku', engine: 'yerel', local: 'm1', model: 'Kurum modeli', work: 'agent', session: 'new', gate: 'approve', links: ['teams'], prompt: 'Mesajları oku: {{topla.cikti}}' });
+  assert.deepEqual([file.flow.steps[2].session, file.flow.steps[2].next], ['same', 'ozet']);
+  assert.deepEqual(file.flow.steps[3], { key: 'bekle', name: waitName(180), wait: 180 });
+  assert.equal(file.flow.cwd, 'C:/proje');
+  assert.equal(flowFile(saved, { general: true }).flow.cwd, '', 'klasörsüz akışta bilgisayara özgü yol yazılmaz');
+  assert.equal(flowFile(saved).flow.steps[1].model, '', 'model adı bilinmiyorsa boş kalır');
+
+  // Dosyadan okunan akış kaydedilince aynı akış çıkar (kimlik, tarihler ve kayıt anında üretilen bağlantı notları dışında)
+  const read = flowFromFile(JSON.parse(JSON.stringify(file)));
+  const again = cleanFlow(read, null, { localOnly: LOCAL_ONLY });
+  const def = (f) => ({ ...f, id: '', createdAt: 0, updatedAt: 0, steps: f.steps.map(({ linkHint, ...s }) => s) });
+  assert.deepEqual(def(again), def(saved));
+
+  assert.equal(flowFileName('Sürüm notu'), 'atolye-akis-surum-notu.json');
+  assert.equal(flowFileName('  İŞ / Özet: çıktı?  '), 'atolye-akis-is-ozet-cikti.json');
+  assert.equal(flowFileName('***'), 'atolye-akis.json');
+  assert.ok(flowFileName('a'.repeat(100)).length <= 'atolye-akis-.json'.length + 40);
+});
+
+test('arayüz: akış dosyası olmayan dosya reddedilir; elle düzenlenmiş dosyanın alanları düzeltilir', () => {
+  const { flowFromFile } = flowFileUi();
+  const head = { app: 'atolye', type: 'akis', version: 1 };
+  for (const bad of [null, 'metin', [], {}, { app: 'atolye', type: 'yerel-llm', models: [] }, head, { ...head, flow: { steps: 'yok' } }, { ...head, flow: { steps: [] } },
+    { ...head, flow: { steps: [null, 4] } }, { ...head, app: 'baska', flow: { steps: [{ name: 'a' }] } }]) assert.equal(flowFromFile(bad), null, JSON.stringify(bad));
+  const loose = flowFromFile({ ...head, version: 7, flow: {
+    name: 5, cwd: null, inputs: [{ label: 'Sürüm' }, 'x', { key: 'k' }, {}],
+    steps: [null, { name: 'A', engine: 'claude', work: 'x', session: 1, gate: {}, links: ['jira', 4], prompt: 'p', routes: [{ when: 'w' }, 3], next: 9 }, { wait: '120' }, { wait: 9e9, name: 'Uzun' }],
+  } });
+  assert.deepEqual(loose, {
+    name: '', cwd: '', summary: true, inputs: [{ key: '', label: 'Sürüm' }, { key: 'k', label: 'k' }],
+    steps: [
+      { key: '', name: 'A', engine: 'copilot', local: '', model: '', work: 'ask', session: 'new', gate: 'auto', links: ['jira'], prompt: 'p', next: '', routes: [{ when: 'w', to: '' }] },
+      { key: '', name: '', wait: 120, next: '' }, { key: '', name: 'Uzun', wait: 86400, next: '' },
+    ],
+  });
+  assert.equal(flowFromFile({ ...head, flow: { summary: false, steps: [{ name: 'a' }] } }).summary, false);
+  // Adım sayısı sınırı dosyada da geçerlidir
+  assert.equal(flowFromFile({ ...head, flow: { steps: Array.from({ length: MAX_STEPS + 5 }, () => ({ name: 'a' })) } }).steps.length, MAX_STEPS);
+});
+
+test('arayüz: dosyadaki adımlar bu bilgisayardaki yapay zekâ ve bağlantılarla eşlenir, eşlenemeyenler bildirilir', () => {
+  const { flowFromFile, flowFilePlan } = flowFileUi();
+  const flow = flowFromFile({ app: 'atolye', type: 'akis', version: 1, flow: { name: 'A', cwd: '', steps: [
+    { key: 'bir', name: 'Bir', engine: 'copilot', links: ['jira', 'graylog'], prompt: 'p' },
+    { key: 'iki', name: 'İki', engine: 'yerel', local: 'eski1', model: 'Kurum modeli', links: ['teams', 'jira'], prompt: 'p', session: 'same', routes: [{ when: 'w', to: 'dort' }] },
+    { key: 'bekle', name: 'Bekle', wait: 60 },
+    { key: 'dort', name: 'Dört', engine: 'yerel', local: 'm2', model: 'Başka ad', prompt: 'p' },
+    { key: 'bes', name: 'Beş', engine: 'yerel', local: 'yok', model: 'Bilinmeyen', prompt: 'p' },
+  ] } });
+  const linksOf = (engine) => (engine === 'yerel' ? ['jira', 'teams'] : ['jira']);
+  // Yerel model önce kimliğiyle (dort), bulunamazsa adıyla (iki) eşlenir; ikisi de yoksa ilk yerel model seçilir ve söylenir (bes)
+  const plan = flowFilePlan(flow, { models: [{ id: 'm1', name: 'Kurum modeli' }, { id: 'm2', name: 'İkinci' }], linksOf });
+  assert.deepEqual(plan.steps.map((s) => s.ekey), ['copilot', 'yerel:m1', undefined, 'yerel:m2', 'yerel:m1']);
+  assert.deepEqual(plan.lost, { models: [{ step: 4, model: 'Bilinmeyen' }], links: [{ step: 0, link: 'graylog' }] });
+  assert.deepEqual(plan.steps[0].links, ['jira']);
+  assert.deepEqual(plan.steps[1], { key: 'iki', name: 'İki', ekey: 'yerel:m1', work: 'ask', session: 'same', gate: 'auto', links: ['teams', 'jira'], prompt: 'p', wait: 0, next: '', routes: [{ when: 'w', to: 'dort' }] });
+  assert.deepEqual(plan.steps[2], { key: 'bekle', name: 'Bekle', wait: 60, next: '' });
+  // Hiç yerel model yoksa yerel adımlar GitHub Copilot'a döner; yalnızca yerelde sunulan bağlantıları çıkarılır ve bu söylenir
+  const none = flowFilePlan(flow, { models: [], linksOf });
+  assert.deepEqual(none.steps.filter((s) => !s.wait).map((s) => s.ekey), ['copilot', 'copilot', 'copilot', 'copilot']);
+  assert.deepEqual(none.steps[1].links, ['jira']);
+  assert.deepEqual(none.lost.models.map((x) => x.step), [1, 3, 4]);
+  assert.deepEqual(none.lost.links, [{ step: 0, link: 'graylog' }, { step: 1, link: 'teams' }]);
+});

@@ -791,6 +791,17 @@ gördüğü için veri adımdan adıma taşınır; bağlantı 3. adımda seçili
 bağlantıyı kullanan adımdan hemen sonraki adımın isteminde başka bir adımın çıktısına adıyla (`{{anahtar.cikti}}`)
 başvurarak kesilir: o adım artık bağlantılı adımın çıktısını görmez, ondan sonrakiler de veriyi taşımaz.
 
+**Akışı indirme ve dosyadan yükleme.** Akışlar penceresinde her akışın yanındaki **İndir**, akışı bütün ayarlarıyla tek
+bir dosyaya (`atolye-akis-<ad>.json`) yazar: adı, klasörü, başlatırken sorulan girdiler, sonuç oturumu seçimi ve her adımın
+yapay zekâsı, kipi (Ask / Agent), oturum ve onay seçimi, bağlantıları, istemi, bekleme süresi, "sonra" hedefi ve koşullu
+dalları. Dosyada akışın çalıştırmaları, oturumları ve bağlantıların adres ya da anahtarları **yoktur**; klasör yolu ve
+istemler ise olduğu gibi yazılır (dosyayı paylaşmadan önce bunu göz önünde bulundurun). **Dosyadan yükle**, böyle bir dosyayı
+yeni bir akış olarak formda açar; **Kaydet**'e basana kadar hiçbir şey eklenmez ve kayıttaki bütün denetimler (yukarıdaki
+yerel bağlantı kuralı dahil) aynen uygulanır. Başka bir bilgisayarda açarken: yerel model önce kimliğiyle, sonra adıyla
+eşlenir; bulunamazsa o bilgisayardaki ilk yerel model (hiç yoksa GitHub Copilot) seçilir, orada kurulu olmayan bağlantılar
+adımlardan çıkarılır, klasör yoksa yeniden seçmeniz istenir. Bunların hepsi formun başında yazar. Aynı adla bir akış olsa da
+üzerine yazılmaz; yüklenen akış ayrı bir akış olarak eklenir.
+
 Akışlar ve son 20 çalıştırma `~/.atolye/durum.json` içinde saklanır (en fazla 30 akış, akış başına 20 adım). Akışlar elle
 başlatılır; zamanlanmış işlere bağlama, paralel adımlar, döngü ve bir akıştan başka bir akışı başlatma henüz yoktur.
 

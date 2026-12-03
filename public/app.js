@@ -5265,7 +5265,8 @@ state.flowRuns = [];
 const flowsDlg = $('#flowsDialog');
 // follow: bakılan adım bitince sıradaki adımın oturumuna geçmek için beklenen { runId, index }
 // design: "akışlara ekle" ile açılan tarif ekranı (bkz. flowFromSession); note: taslaktan açılan formun üstündeki açıklama
-const flowsUi = { view: 'list', form: null, open: -1, error: '', start: null, out: null, follow: null, addInput: '', design: null, note: '', ai: null };
+// note: formun üstündeki açıklama; listNote: listedeki bilgi satırı (ör. indirilen dosyanın adı)
+const flowsUi = { view: 'list', form: null, open: -1, error: '', start: null, out: null, follow: null, addInput: '', design: null, note: '', listNote: '', ai: null };
 
 const flowEngineOptions = () => engineOptions().filter((o) => o.engine === 'copilot' || o.engine === 'yerel');
 const flowEngineKey = (s) => (s.engine === 'yerel' ? `yerel:${s.local}` : s.engine);
@@ -5762,6 +5763,7 @@ async function openFlows() {
   if (!links.status) await loadLinks();
   flowsUi.view = 'list';
   flowsUi.error = '';
+  flowsUi.listNote = '';
   renderFlows();
   if (!flowsDlg.open) flowsDlg.showModal();
 }
@@ -5806,6 +5808,7 @@ function renderFlowList() {
     el('div', { class: 'job-actions' },
       act(T('Çalıştır'), () => askFlowInputs(f)),
       act(T('Düzenle'), () => editFlow(f)),
+      act(T('İndir'), () => downloadFlow(f), { title: T('Akışı bütün ayarlarıyla (adımlar, istemler, yapay zekâ ve bağlantı seçimleri, beklemeler, onaylar, koşullu dallar) bir dosyaya indirir. Dosya, "Dosyadan yükle" ile bu ya da başka bir bilgisayarda yeniden açılır.') }),
       act(T('Sil'), async () => {
         if (!confirm(T('"{name}" akışı silinsin mi? Çalıştırmaları ve oturumları listede kalır.', { name: f.name }))) return;
         await sCall(`/api/flows/${f.id}`, null, 'DELETE');
@@ -5825,14 +5828,19 @@ function renderFlowList() {
         (r.status === 'running' || r.status === 'waiting') && act(T('Durdur'), () => stopFlow(r)),
         r.status !== 'running' && act(T('Sil'), () => removeFlowRun(r), { class: 'btn small danger' })));
   });
+  // İndirilmiş akış dosyasını seçtirir (bkz. openFlowFile)
+  const picker = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: () => { if (picker.files?.[0]) openFlowFile(picker.files[0]); } });
   $('#flowsBody').replaceChildren(...[
     el('p', { class: 'links-intro', text: T('Akış, sırayla çalışan adımlardan oluşur. Her adım kendi oturumunda, seçtiğiniz yapay zekâ ve bağlantılarla çalışır; bitince son cevabı sıradaki adıma gider. İsterseniz bir adımdan sonra akış durup onayınızı bekler; bir adım, bulduklarına göre akışı başka bir yola da sokabilir (koşullu dal).') }),
     flowsUi.error ? sNote(flowsUi.error, 'err') : null,
+    flowsUi.listNote ? sNote(flowsUi.listNote, 'ok') : null,
     ...(flows.length ? flows : [sNote(T('Henüz akış yok.'))]),
     el('div', { class: 'links-actions' },
       el('button', { class: 'btn primary', type: 'button', text: T('Yeni akış'), onclick: () => editFlow(null) }),
       // Adımları formda tek tek kurmak yerine kendi sözleriyle tarif etmek (mesaj kutusuna "akışlara ekle" yazmakla aynı)
-      el('button', { class: 'btn', type: 'button', text: T('Tarif ederek kur'), title: T('Adımları sırayla, kendi sözlerinizle yazarsınız; yapay zekâ bunları istemlere, bağlantılara ve bekleme adımlarına çevirir. Mesaj kutusuna "akışlara ekle" yazmakla aynıdır.'), onclick: () => flowFromSession('', true) })),
+      el('button', { class: 'btn', type: 'button', text: T('Tarif ederek kur'), title: T('Adımları sırayla, kendi sözlerinizle yazarsınız; yapay zekâ bunları istemlere, bağlantılara ve bekleme adımlarına çevirir. Mesaj kutusuna "akışlara ekle" yazmakla aynıdır.'), onclick: () => flowFromSession('', true) }),
+      el('button', { class: 'btn', type: 'button', text: T('Dosyadan yükle'), title: T('"İndir" ile indirilmiş bir akış dosyasını yeni bir akış olarak formda açar. Akış, Kaydet\'e basana kadar eklenmez.'), onclick: () => picker.click() }),
+      picker),
     runs.length ? el('h3', { class: 'flow-section', text: T('Son çalıştırmalar') }) : null,
     ...runs,
   ].filter(Boolean));
@@ -6068,6 +6076,138 @@ function flowReach(steps) {
   return seen;
 }
 
+// ----- Akışı dosyaya indirme ve dosyadan yükleme -----
+// "İndir" akışın tanımını tek bir JSON dosyasına yazar: adı, klasörü, girdileri, sonuç oturumu seçimi ve her adımın bütün
+// ayarları (yapay zekâsı, kipi, oturum ve onay seçimi, bağlantıları, istemi, bekleme süresi, "sonra" hedefi, koşullu
+// dalları). "Dosyadan yükle" o dosyayı yeni bir akış olarak formda açar: Kaydet'e basılana kadar hiçbir şey eklenmez ve
+// kayıttaki doğrulama (yerel bağlantı kuralı dahil) aynen uygulanır. Dosyaya yazılmayanlar: akışın kimliği ve tarihleri,
+// çalıştırmaları ve bağlantı notları (linkHint: kayıt anında, o bilgisayardaki bağlantılara göre yeniden üretilir).
+// Buradan downloadFlow'a kadar olan bölüm saftır: test/akis.test.mjs kaynak metinden alıp çalıştırır.
+const FLOW_FILE = { app: 'atolye', type: 'akis', version: 1 };
+
+/** Akışın dosyaya yazılan hâli. general: akış klasörsüz sohbette mi; models: yerel modeller (adları da dosyaya yazılır) */
+function flowFile(flow, { general = false, models = [] } = {}) {
+  const jump = (s) => (s.next ? { next: s.next } : {});
+  return {
+    ...FLOW_FILE,
+    flow: {
+      name: flow.name, cwd: general ? '' : flow.cwd, summary: flow.summary !== false,
+      inputs: flow.inputs.map((x) => ({ key: x.key, label: x.label })),
+      steps: flow.steps.map((s) => (flowIsWait(s)
+        ? { key: s.key, name: s.name, wait: s.wait, ...jump(s) }
+        : {
+          key: s.key, name: s.name, engine: s.engine,
+          // Yerel modelin kimliği bilgisayara özgüdür; başka bilgisayarda adıyla eşlenir (bkz. flowFilePlan)
+          ...(s.engine === 'yerel' ? { local: s.local, model: models.find((m) => m.id === s.local)?.name || '' } : {}),
+          work: s.work, session: s.session, gate: s.gate, links: [...s.links], prompt: s.prompt, ...jump(s),
+          ...(s.routes?.length ? { routes: s.routes.map((r) => ({ when: r.when, to: r.to || '' })) } : {}),
+        })),
+    },
+  };
+}
+
+/** İndirilen dosyanın adı: "Sürüm notu" → atolye-akis-surum-notu.json */
+function flowFileName(name) {
+  const slug = String(name || '').toLocaleLowerCase('tr-TR').replace(/[çğıöşü]/g, (c) => FLOW_ASCII[c])
+    .normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
+  return `atolye-akis${slug ? `-${slug}` : ''}.json`;
+}
+
+/** Dosyadan okunan nesne bir akış dosyasıysa akışı verir (alanlar türlerine göre düzeltilir; elle düzenlenmiş olabilir); değilse null */
+function flowFromFile(data) {
+  const d = data?.flow;
+  if (!data || data.app !== FLOW_FILE.app || data.type !== FLOW_FILE.type || !d || typeof d !== 'object' || !Array.isArray(d.steps)) return null;
+  const text = (v) => (typeof v === 'string' ? v : '');
+  const steps = d.steps.filter((s) => s && typeof s === 'object').slice(0, FLOW_MAX_STEPS).map((s) => (flowIsWait(s)
+    ? { key: text(s.key), name: text(s.name), wait: Math.min(86400, Math.max(1, Math.round(Number(s.wait)))), next: text(s.next) }
+    : {
+      key: text(s.key), name: text(s.name), engine: s.engine === 'yerel' ? 'yerel' : 'copilot', local: text(s.local), model: text(s.model),
+      work: s.work === 'agent' ? 'agent' : 'ask', session: s.session === 'same' ? 'same' : 'new', gate: s.gate === 'approve' ? 'approve' : 'auto',
+      links: (Array.isArray(s.links) ? s.links : []).filter((id) => typeof id === 'string'), prompt: text(s.prompt), next: text(s.next),
+      routes: (Array.isArray(s.routes) ? s.routes : []).filter((r) => r && typeof r === 'object').slice(0, FLOW_MAX_ROUTES).map((r) => ({ when: text(r.when), to: text(r.to) })),
+    }));
+  if (!steps.length) return null;
+  return {
+    name: text(d.name), cwd: text(d.cwd), summary: d.summary !== false,
+    inputs: (Array.isArray(d.inputs) ? d.inputs : []).filter((x) => x && typeof x === 'object')
+      .map((x) => ({ key: text(x.key), label: text(x.label) || text(x.key) })).filter((x) => x.label),
+    steps,
+  };
+}
+
+/**
+ * Dosyadaki adımların bu bilgisayardaki karşılığı (form adımları). Yerel model önce kimliğiyle, bulunamazsa adıyla eşlenir;
+ * o da yoksa bu bilgisayardaki ilk yerel model seçilir (yerel adım yerel kalsın), hiç yerel model yoksa GitHub Copilot.
+ * Seçilen yapay zekâ için bu bilgisayarda kurulu olmayan bağlantılar adımdan çıkarılır. lost: kullanıcıya söylenecekler
+ * (step: adımın sırası). models: yerel modeller ({ id, name }); linksOf(motor): o motorda seçilebilen bağlantılar.
+ */
+function flowFilePlan(flow, { models = [], linksOf = () => [] } = {}) {
+  const lost = { models: [], links: [] };
+  const steps = flow.steps.map((s, i) => {
+    if (flowIsWait(s)) return { key: s.key, name: s.name, wait: s.wait, next: s.next };
+    let ekey = 'copilot';
+    if (s.engine === 'yerel') {
+      const m = models.find((x) => x.id === s.local) || (s.model ? models.find((x) => x.name === s.model) : null);
+      ekey = m || models.length ? `yerel:${(m || models[0]).id}` : 'copilot';
+      if (!m) lost.models.push({ step: i, model: s.model || s.local });
+    }
+    const choices = linksOf(ekey === 'copilot' ? 'copilot' : 'yerel');
+    for (const id of s.links) if (!choices.includes(id)) lost.links.push({ step: i, link: id });
+    return {
+      key: s.key, name: s.name, ekey, work: s.work, session: s.session, gate: s.gate, links: s.links.filter((id) => choices.includes(id)).slice(0, 4),
+      prompt: s.prompt, wait: 0, next: s.next, routes: s.routes.map((r) => ({ ...r })),
+    };
+  });
+  return { steps, lost };
+}
+
+/** Kayıtlı akışı dosya olarak indirir */
+function downloadFlow(flow) {
+  const file = flowFileName(flow.name);
+  downloadJson(file, flowFile(flow, { general: isGeneral(flow.cwd), models: localModels() }));
+  flowsUi.error = '';
+  flowsUi.listNote = T('"{name}" akışı indirildi: {file}', { name: flow.name, file });
+  renderFlows();
+}
+
+/** Seçilen akış dosyasını yeni bir akış olarak formda açar (kaydedilmez); dosya akış dosyası değilse listede söylenir */
+async function openFlowFile(file) {
+  let flow = null;
+  try { if (file.size <= 1024 * 1024) flow = flowFromFile(JSON.parse(await file.text())); } catch { /* aşağıda bildirilir */ }
+  if (!flow) {
+    flowsUi.listNote = '';
+    flowsUi.error = T('Bu dosya bir Atölye akış dosyası değil ya da bozuk: {file}', { file: file.name });
+    return renderFlows();
+  }
+  // Klasör bu bilgisayarda yoksa yeni akışın varsayılan klasörü kalır ve bu söylenir
+  const dir = flow.cwd ? await fetch(`/api/fs/list?path=${encodeURIComponent(flow.cwd)}`).then((r) => r.json()).then((r) => (r.error ? '' : r.path || '')).catch(() => '') : '';
+  const plan = flowFilePlan(flow, { models: localModels(), linksOf: jobLinkChoices });
+  editFlow(null);
+  const f = flowsUi.form;
+  f.name = flow.name;
+  f.summary = flow.summary;
+  if (!flow.cwd) f.cwd = state.config.generalDir;
+  else if (dir) f.cwd = dir;
+  const taken = new Set([...flow.inputs, ...flow.steps].map((x) => x.key).filter(Boolean));
+  f.inputs = flow.inputs.map((x) => {
+    const key = x.key || flowKey(x.label, taken);
+    taken.add(key);
+    return { key, label: x.label };
+  });
+  f.steps = plan.steps.map((s) => ({ ...f.blank(), ...s, name: s.name || (s.wait ? flowWaitName(s.wait) : '') }));
+  ensureFlowKeys(f);
+  fixFlowSteps(f);
+  flowsUi.open = f.steps.length === 1 ? 0 : -1;
+  const stepNos = (list) => [...new Set(list.map((x) => x.step + 1))].join(', ');
+  flowsUi.note = [
+    T('{file} dosyasından yüklendi. Akış, Kaydet\'e basana kadar eklenmez.', { file: file.name }),
+    flow.cwd && !dir ? T('Dosyadaki klasör bu bilgisayarda bulunamadı ({dir}); klasörü yeniden seçin.', { dir: flow.cwd }) : '',
+    plan.lost.models.length ? T('Şu adımların yerel modeli bu bilgisayarda yok: {steps} ({models}). Yerlerine başka bir yapay zekâ seçildi; adımları açıp denetleyin.', { steps: stepNos(plan.lost.models), models: [...new Set(plan.lost.models.map((x) => x.model).filter(Boolean))].join(', ') || '?' }) : '',
+    plan.lost.links.length ? T('Bu bilgisayarda kurulu olmayan bağlantılar adımlardan çıkarıldı: {links} (adım: {steps}).', { links: [...new Set(plan.lost.links.map((x) => LINKS[x.link]?.name || x.link))].join(', '), steps: stepNos(plan.lost.links) }) : '',
+  ].filter(Boolean).join(' ');
+  renderFlows();
+}
+
 // ----- Yapay zekâyla düzenleme -----
 // Akış formundaki kutu: kullanıcı değişikliği kendi sözleriyle yazar ("Jira adımından sonra 5 dk bekle", "son adım
 // onayımı beklesin"); formdaki akış ve istek yapay zekâya gider (bkz. src/akis-taslak.js flowRevise), dönen tanım forma
@@ -6243,7 +6383,8 @@ function editFlow(flow) {
   flowsUi.ai = newFlowAi();
   flowsUi.open = flow ? -1 : 0;
   flowsUi.error = '';
-  flowsUi.note = ''; // tariften çıkarılan taslağın açıklaması (bkz. openFlowDraft)
+  flowsUi.listNote = '';
+  flowsUi.note = ''; // tariften çıkarılan taslağın ya da dosyadan yüklenen akışın açıklaması (bkz. openFlowDraft, openFlowFile)
   flowsUi.addInput = '';
   flowsUi.view = 'form';
   renderFlows();
