@@ -160,6 +160,18 @@ test('atlama kipinde de yıkıcı komut için onay istenir', async () => {
   } finally { model.close(); }
 });
 
+test('atlama kipinde de veritabanında değişiklik (oracle_execute) için onay istenir; soracak kimse yoksa reddedilir', async () => {
+  const call = { blocks: [{ type: 'tool_use', id: 'v', name: 'mcp__atolye__oracle_execute', input: { sql: 'delete from t where id = 1' } }] };
+  const model = await fakeModel([call, { text: 'tamam' }, call, { text: 'tamam' }]);
+  try {
+    const asked = [];
+    await conversation(['sil'], { cwd: proje(), env: env(model.url), permissionMode: 'bypassPermissions', canUseTool: async (n, i, ctx) => { asked.push([n, i.sql, ctx.decisionReason]); return { behavior: 'deny', message: 'hayır' }; } });
+    assert.deepEqual(asked, [['mcp__atolye__oracle_execute', 'delete from t where id = 1', 'Veritabanında değişiklik yapar; çalışan ifade kalıcıdır, geri alınamaz']]);
+    await conversation(['sil'], { cwd: proje(), env: env(model.url), permissionMode: 'bypassPermissions' });
+    assert.match(JSON.stringify(model.requests[3].body.messages), /Veritabanında değişiklik onaysız yapılmaz/);
+  } finally { model.close(); }
+});
+
 test('motor.json denetim komutu düzenlemeden sonra çalışır, hatası modele döner', async () => {
   const cwd = proje();
   const check = path.join(HOME, 'denetim.cjs');

@@ -1264,6 +1264,9 @@ function toolInputBody(name, input) {
     const p = el('div', { class: 'msg-text' });
     renderMarkdown(p, input.plan || '');
     parts.push(p);
+  } else if (/__oracle_execute$/.test(name)) {
+    // Veritabanında değişiklik: onaylanacak ifade olduğu gibi, satır sonlarıyla gösterilir
+    parts.push(el('pre', { class: 'out', text: String(input.sql ?? '') }));
   } else {
     const d = diffBlock(name, input);
     if (d) parts.push(d.node);
@@ -4012,7 +4015,7 @@ LINKS.oracle = {
   userLabel: () => T('Kullanıcı adı'),
   userHint: () => T('Mümkünse yalnızca okuma (SELECT) yetkisi olan bir veritabanı kullanıcısı kullanın.'),
   tokenLabel: () => T('Parola'),
-  steps: () => [T('Oracle veritabanının adresini sunucu:port/servis-adı biçiminde yazın (ör. db.sirket.com:1521/ORCLPDB1). Uzun TNS tanımı, (DESCRIPTION=...) olarak da yapıştırılabilir. Oracle istemcisi kurmak gerekmez; Oracle 12.1 ve üstü desteklenir.'), T('Atölye yalnızca okuma yapar: yalnızca SELECT sorguları kabul edilir, sorgular salt okunur işlem içinde çalışır, en çok 1000 satır ve 30 saniye. Yine de en güvenlisi yalnızca okuma yetkisi olan bir kullanıcıdır; yönetici hesabı kullanmayın.'), T('Yalnızca yerel LLM oturumlarında kullanılır: sorgu sonuçları yalnızca seçtiğiniz yerel modele gider; GitHub Copilot oturumlarında veritabanı araçları bulunmaz. Parola bilgisayarınızda, ayar dosyalarında düz metin olarak saklanır.'), T('"Kaydet ve sına" deyin.')],
+  steps: () => [T('Oracle veritabanının adresini sunucu:port/servis-adı biçiminde yazın (ör. db.sirket.com:1521/ORCLPDB1). Uzun TNS tanımı, (DESCRIPTION=...) olarak da yapıştırılabilir. Oracle istemcisi kurmak gerekmez; Oracle 12.1 ve üstü desteklenir.'), T('Atölye yalnızca okuma yapar: yalnızca SELECT sorguları kabul edilir, sorgular salt okunur işlem içinde çalışır, en çok 1000 satır ve 30 saniye. Yine de en güvenlisi yalnızca okuma yetkisi olan bir kullanıcıdır; yönetici hesabı kullanmayın.'), T('Oracle\'da değişiklik de gerekiyorsa (ör. test şemasında tablo geri getirme, veri düzeltme) aşağıdaki "Değişiklik yapan ifadelere izin ver" seçeneğini açın. O zaman yukarıdaki salt okunur kural yalnızca sorgular için geçerlidir; değişiklik yapan her ifade çalışmadan önce onayınıza sunulur.'), T('Yalnızca yerel LLM oturumlarında kullanılır: sorgu sonuçları yalnızca seçtiğiniz yerel modele gider; GitHub Copilot oturumlarında veritabanı araçları bulunmaz. Parola bilgisayarınızda, ayar dosyalarında düz metin olarak saklanır.'), T('"Kaydet ve sına" deyin.')],
   examples: () => T('Örnek: "Oracle\'da REZERVASYON tablosunu açıkla ve durumu İPTAL olan son 10 kaydı getir".'),
 };
 LINKS.jenkins = {
@@ -4426,6 +4429,8 @@ function renderLinks() {
   const url = el('input', { type: 'url', value: cur.url || '', placeholder: def.urlHint, spellcheck: 'false', autocomplete: 'off' });
   const email = el('input', { type: def.userLabel ? 'text' : 'email', value: cur.email || '', placeholder: def.userLabel ? '' : T('yalnızca Cloud (atlassian.net / bitbucket.org) için'), autocomplete: 'off', spellcheck: 'false' });
   const token = secretInput(cur.hasToken, T('API anahtarını yapıştırın'));
+  // Oracle: değişiklik yapan ifadelere izin (oracle_execute); kapalıyken bağlantı yalnızca okur
+  const dbWrite = id === 'oracle' ? el('input', { type: 'checkbox', checked: Boolean(cur.write) }) : null;
   const result = el('div', { class: 'links-result' });
   const show = (r) => {
     links.result[id] = r;
@@ -4446,7 +4451,7 @@ function renderLinks() {
   const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet ve sına'), onclick: async () => {
     saveBtn.disabled = true;
     try {
-      const res = await fetch(`/api/integrations/${id}?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: url.value, email: email.value, token: secretValue(token) }) });
+      const res = await fetch(`/api/integrations/${id}?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: url.value, email: email.value, token: secretValue(token), ...(dbWrite ? { write: dbWrite.checked } : {}) }) });
       const data = await res.json();
       if (!res.ok) return show({ ok: false, error: data.error });
       await loadLinks();
@@ -4470,6 +4475,9 @@ function renderLinks() {
     def.noEmail ? null : el('label', { class: 'links-field' }, el('span', { text: def.userLabel ? def.userLabel() : T('E-posta') }), email, el('small', { text: def.userHint ? def.userHint() : T('Şirket içi kurulumda (kişisel erişim belirteci) boş bırakın.') })),
     el('label', { class: 'links-field' }, el('span', { text: def.tokenLabel ? def.tokenLabel() : T('API anahtarı') }), token,
       links.status?.files ? savedWhere(T('Kayıt yeri: {claude} ve {copilot}', links.status.files)) : null),
+    dbWrite ? el('label', { class: 'links-field' },
+      el('span', {}, dbWrite, el('span', { text: ` ${T('Değişiklik yapan ifadelere izin ver')}` })),
+      el('small', { text: T('Açıkken yapay zekâ INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, FLASHBACK gibi ifadeleri ve PL/SQL bloklarını da çalıştırabilir. Her ifade çalışmadan önce size gösterilir ve onayınız istenir ("hep izin ver" yoktur; izinleri atlama kipinde de sorulur); yalnızca Agent kipinde çalışır, zamanlanmış işlerde çalışmaz. Onayladığınız ifade kalıcıdır (commit edilir), geri alınamaz. Canlı (üretim) veritabanında açmayın. Seçenek "Kaydet ve sına" ile kaydedilir.') })) : null,
     el('div', { class: 'links-actions' }, saveBtn,
       cur.connected ? el('button', { class: 'btn', type: 'button', text: T('Bağlantıyı sına'), onclick: runTest }) : null,
       cur.hasToken || cur.url ? removeBtn : null,

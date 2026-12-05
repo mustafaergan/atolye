@@ -1,7 +1,7 @@
 // Tek bir sohbet oturumu: Agent SDK'nın query() akışını "streaming input" modunda
 // açık tutar, böylece aynı oturuma art arda mesaj gönderebilir, çalışmayı
 // durdurabilir, izin modunu ve modeli anında değiştirebiliriz.
-import { EDIT_TOOLS, denyMessage, validWork } from './workmode.js';
+import { DB_WRITE_TOOL, EDIT_TOOLS, dbWriteDenyMessage, denyMessage, validWork } from './workmode.js';
 import { localEnv, skillCommands } from './settings.js';
 import { randomUUID } from 'node:crypto';
 import { query } from './motor/index.js';
@@ -17,7 +17,8 @@ const sessionAllowances = new Map(); // sessionId -> Set<grup>
 // Claude Code'un önerdiği kurallar komutun tamamına özel olduğundan, Claude her
 // seferinde farklı bir komut yazınca yeniden sorulur. Bu yüzden onayı araç
 // grubu düzeyinde tutuyoruz.
-const NEVER_ALWAYS = new Set(['AskUserQuestion', 'ExitPlanMode']);
+// Veritabanında değişiklik (oracle_execute) de her seferinde sorulur: "hep izin ver" sunulmaz
+const NEVER_ALWAYS = { has: (toolName) => toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode' || DB_WRITE_TOOL.test(toolName) };
 function allowanceGroup(toolName) {
   if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(toolName)) return 'edits';
   if (/^(Bash|PowerShell)$/.test(toolName)) return 'shell';
@@ -376,6 +377,8 @@ export class AgentSession {
   #askPermission(toolName, input, { signal, blockedPath, decisionReason, title }) {
     // Ask / Plan kipinde dosya değiştiren araçlar sorulmadan reddedilir
     if (this.work !== 'agent' && EDIT_TOOLS.has(toolName)) return Promise.resolve({ behavior: 'deny', message: denyMessage(this.work) });
+    // Veritabanında değişiklik de yalnızca Agent kipinde yapılır
+    if (this.work !== 'agent' && DB_WRITE_TOOL.test(toolName)) return Promise.resolve({ behavior: 'deny', message: dbWriteDenyMessage(this.work) });
     if (!NEVER_ALWAYS.has(toolName) && this.allowed.has(allowanceGroup(toolName)))
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
 

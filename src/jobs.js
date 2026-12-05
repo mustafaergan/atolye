@@ -13,6 +13,7 @@
 // draftFromSession). Taslak kaydedilmez: iş formunda açılır, kullanıcı görür, düzeltir ve kendisi kaydeder.
 import { randomUUID } from 'node:crypto';
 import { transcriptText, usedLinks, userTexts } from './handoff.js';
+import { DB_WRITE_TOOL } from './workmode.js';
 
 export const DAYS = [1, 2, 3, 4, 5, 6, 0]; // Pzt…Paz (Date#getDay değerleri)
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -245,7 +246,8 @@ export async function draftFromSession({ messages = [], note = '', lang = 'tr', 
 }
 
 const JOB_NOTE = (name, codeDir) => `This message was sent by the scheduled job "${name}" in Atölye. The user is not at the computer: do not ask questions or wait for confirmation. Do the task with the most reasonable assumptions, then finish with a short summary of what you did and what you found.${codeDir ? ` The code this job is about is in the folder ${codeDir} (use absolute paths there).` : ''}`;
-const QUESTION_ANSWER = 'This is a scheduled job and the user is not here to answer. Continue with the most reasonable assumption and mention it in your summary.';
+const DB_WRITE_ANSWER = 'This is a scheduled job and the user is not here to approve it: the database is not changed. Do not retry; say in your summary which statement would have to be run.';
+const QUESTION_ANSWER ='This is a scheduled job and the user is not here to answer. Continue with the most reasonable assumption and mention it in your summary.';
 
 /**
  * Zamanlayıcı. manager: SessionManager; store: işlerin saklandığı StateStore (jobs, setJob, …);
@@ -307,7 +309,9 @@ export function createScheduler({ manager, store, canRun = async () => null, gen
     unsubscribe = manager.subscribe(entry, (ev) => {
       // Cevap bir sonraki turda verilir: olay önce diğer abonelere (açık sekmelere) ulaşsın; yoksa arayüze "çözüldü"
       // bilgisi izin kartından önce gider ve kart cevap bekliyor gibi açık kalır
-      if (ev.type === 'permission') setTimeout(() => entry.agent.answer(ev.id, { behavior: 'allow', auto: 'job' }), 0);
+      // Veritabanında değişiklik (oracle_execute) kullanıcı başında değilken yapılmaz: zamanlanmış iş bunu kendiliğinden onaylamaz
+      if (ev.type === 'permission' && DB_WRITE_TOOL.test(ev.toolName)) setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: DB_WRITE_ANSWER, auto: 'job' }), 0);
+      else if (ev.type === 'permission') setTimeout(() => entry.agent.answer(ev.id, { behavior: 'allow', auto: 'job' }), 0);
       else if (ev.type === 'question') setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: QUESTION_ANSWER, auto: 'job' }), 0);
       else if (ev.type === 'sdk' && ev.msg?.type === 'system' && ev.msg.subtype === 'init' && ev.msg.session_id && !job.sessionId) {
         job.sessionId = ev.msg.session_id;

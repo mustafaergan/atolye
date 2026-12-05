@@ -1,4 +1,6 @@
-// Veritabanı bağlantıları (Geliştirici modu): Oracle ve PostgreSQL. YALNIZCA OKUMA:
+// Veritabanı bağlantıları (Geliştirici modu): Oracle ve PostgreSQL. Varsayılan YALNIZCA OKUMA; Oracle'da kullanıcı
+// bağlantıda ayrıca açarsa değişiklik yapan ifadeler de çalıştırılabilir (oracle.execute; her ifade kullanıcıya onaylatılır).
+// Okuma tarafı:
 //   1. Sorgu metni denetlenir: tek ifade, SELECT ya da WITH ile başlamalı; değişiklik yapan anahtar sözcükler reddedilir.
 //   2. Sorgu salt okunur bir işlem (READ ONLY transaction) içinde çalışır ve sonunda geri alınır.
 //   3. Satır sayısı ve süre sınırlıdır.
@@ -14,6 +16,7 @@ const DEFAULT_ROWS = 100;
 const CELL_MAX = 300;
 const TEXT_MAX = 60_000;
 const QUERY_TIMEOUT_MS = 30_000;
+const WRITE_TIMEOUT_MS = 120_000;
 
 const FORBIDDEN = /\b(insert|update|delete|merge|upsert|drop|alter|create|truncate|rename|grant|revoke|commit|rollback|savepoint|call|exec|execute|begin|declare|lock|copy|vacuum|reindex|refresh|set|into|do|listen|notify|purge|flashback|shutdown|startup)\b/i;
 
@@ -56,6 +59,29 @@ export function checkReadOnly(sql) {
   if (/\bfor\s+(update|share|no\s+key\s+update|key\s+share)\b/i.test(sk)) throw new Error('FOR UPDATE / FOR SHARE kilitleri kullanılamaz; bu bağlantı yalnızca okuma yapar');
   const bad = FORBIDDEN.exec(sk);
   if (bad) throw new Error(`Sorguda değişiklik yapabilecek bir ifade var ("${bad[1].toUpperCase()}"); bu bağlantı yalnızca okuma yapar`);
+  return text;
+}
+
+// ---------- Oracle'da değişiklik (yalnızca kullanıcı bağlantıda açtıysa; bkz. oracle.execute) ----------
+// Program birimleri ve PL/SQL blokları kendi içinde noktalı virgül taşır; onlarda "tek ifade" denetimi yapılmaz
+const PROGRAM_UNIT = /^(begin|declare)\b|^create\s+(or\s+replace\s+)?((non)?editionable\s+)?(trigger|procedure|function|package|type)\b/i;
+// Veritabanının bütününü ya da başka kullanıcıları etkileyen ifadeler onayla bile çalıştırılmaz
+const INSTANCE_LEVEL = /^(shutdown|startup)\b|^alter\s+(system|database|pluggable)\b|^(create|drop|alter)\s+(user|role|profile|database|pluggable\s+database|tablespace)\b/i;
+
+/**
+ * Değişiklik yapan tek bir Oracle ifadesi mi (DML, DDL ya da tek bir PL/SQL bloğu)? Değilse anlaşılır bir hata fırlatır;
+ * çalıştırılacak metni döndürür. Okuma sorguları buradan geçmez (oracle_query kullanılır).
+ */
+export function checkWrite(sql) {
+  // SQL*Plus'ın blok sonlandırıcısı ("/" satırı) ifadenin parçası değildir
+  let text = String(sql || '').trim().replace(/\r?\n\s*\/\s*$/, '').trim();
+  if (!text) throw new Error('İfade boş');
+  const sk = skeleton(text).trim();
+  if (/^\(*\s*(select|with)\b/i.test(sk)) throw new Error('Okuma sorguları oracle_query ile çalıştırılır; oracle_execute yalnızca değişiklik yapan ifadeler içindir');
+  if (INSTANCE_LEVEL.test(sk)) throw new Error('Veritabanının bütününü ya da kullanıcıları/yetki rollerini etkileyen ifadeler (ALTER SYSTEM, CREATE/DROP USER, tablespace…) Atölye ile çalıştırılamaz');
+  if (PROGRAM_UNIT.test(sk)) return text;
+  text = text.replace(/;\s*$/, '');
+  if (skeleton(text).includes(';')) throw new Error('Tek seferde yalnızca bir ifade çalıştırılabilir (noktalı virgülle ayrılmış birden fazla ifade var); ifadeleri ayrı ayrı çalıştırın ya da tek bir BEGIN ... END; bloğuna alın');
   return text;
 }
 
@@ -218,7 +244,8 @@ export function oracleConnectError(message, mode = 'thin', loadError = '') {
 
 const SYSTEM_OWNERS = "'SYS','SYSTEM','XDB','MDSYS','CTXSYS','ORDSYS','ORDDATA','OLAPSYS','WMSYS','EXFSYS','DBSNMP','APPQOSSYS','OUTLN','LBACSYS','DVSYS','GSMADMIN_INTERNAL','AUDSYS','OJVMSYS','DVF','GSMCATUSER','SYSBACKUP','SYSDG','SYSKM','SYSRAC','REMOTE_SCHEDULER_AGENT','DBSFWUSER','ORACLE_OCM','SI_INFORMTN_SCHEMA','ORDPLUGINS','MDDATA','APEX_PUBLIC_USER','FLOWS_FILES','ANONYMOUS','XS$NULL'";
 
-async function oraRun(cfg, fn) {
+/** write: değişiklik yapan ifade çalışacak; salt okunur işlem açılmaz, süre sınırı daha uzundur (bkz. oracle.execute) */
+async function oraRun(cfg, fn, { write = false } = {}) {
   const oracledb = await oracleDriver();
   oracledb.fetchAsString = [oracledb.CLOB, oracledb.NCLOB].filter(Boolean);
   let conn;
@@ -228,8 +255,8 @@ async function oraRun(cfg, fn) {
     throw new Error(`Oracle'a bağlanılamadı: ${oracleConnectError(err.message || err, oracleMode, clientLoadError)}`);
   }
   try {
-    try { conn.callTimeout = QUERY_TIMEOUT_MS; } catch { /* Oracle istemcisi 18'den eskiyse süre sınırı ayarlanamaz */ }
-    await conn.execute('SET TRANSACTION READ ONLY');
+    try { conn.callTimeout = write ? WRITE_TIMEOUT_MS : QUERY_TIMEOUT_MS; } catch { /* Oracle istemcisi 18'den eskiyse süre sınırı ayarlanamaz */ }
+    if (!write) await conn.execute('SET TRANSACTION READ ONLY');
     try { return await fn(conn, oracledb); } finally { await conn.rollback().catch(() => {}); }
   } finally {
     await conn.close().catch(() => {});
@@ -253,6 +280,25 @@ export const oracle = {
       const { columns, rows } = oraRows(r);
       return formatRows(columns, rows, n);
     });
+  },
+  /**
+   * Değişiklik yapan tek bir ifade (DML, DDL ya da PL/SQL bloğu). Yalnızca kullanıcı bu bağlantıda değişikliğe izin
+   * verdiyse (cfg.write) çalışır; her çağrı ayrıca oturumda kullanıcıya onaylatılır (bkz. motor/index.js ALWAYS_ASK).
+   * Başarılıysa kalıcıdır (commit); hata olursa işlem geri alınır.
+   */
+  async execute(cfg, { sql }) {
+    if (!cfg.write) throw new Error('Bu Oracle bağlantısında değişiklik yapmaya izin verilmemiş. Kullanıcı, Bağlantılar > Oracle sekmesinde "Değişiklik yapan ifadelere izin ver" seçeneğini açarsa çalışır.');
+    const text = checkWrite(sql);
+    return oraRun(cfg, async (c) => {
+      let r;
+      try {
+        r = await c.execute(text, [], { autoCommit: true });
+      } catch (err) {
+        throw new Error(`${String(err.message || err).split('\n')[0]} (ifade çalışmadı; hiçbir şey kaydedilmedi)`);
+      }
+      const dml = /^(insert|update|delete|merge)\b/i.test(skeleton(text).trim());
+      return dml && Number.isInteger(r?.rowsAffected) ? `${r.rowsAffected} satır etkilendi; değişiklik kaydedildi (commit).` : 'İfade çalıştı; değişiklik kalıcıdır.';
+    }, { write: true });
   },
   async listTables(cfg, { schema, name, limit } = {}) {
     const n = limitOf(limit || 200);

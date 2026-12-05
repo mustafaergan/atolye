@@ -71,7 +71,9 @@ export function configFromEnv(service, env = process.env) {
   const url = (env[envKey(service, 'url')] || '').trim().replace(/\/+$/, '');
   const token = (env[envKey(service, 'token')] || '').trim();
   if (!url || !token) return null;
-  return { url, token, email: (env[envKey(service, 'email')] || '').trim() };
+  // Oracle: kullanıcı bağlantıda değişiklik yapan ifadelere izin verdiyse (ORACLE_WRITE=1) oracle_execute de sunulur
+  const write = service === 'oracle' && env[envKey(service, 'write')] === '1';
+  return { url, token, email: (env[envKey(service, 'email')] || '').trim(), ...(write ? { write: true } : {}) };
 }
 
 export const isCloud = (url) => /(^|\.)(atlassian\.net|bitbucket\.org)$/i.test(new URL(url).hostname);

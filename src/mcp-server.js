@@ -11,7 +11,7 @@ const num = (description) => ({ type: 'number', description });
 const PROJECT = 'Proje anahtarı (şirket içi Bitbucket) ya da çalışma alanı (Bitbucket Cloud)';
 const FK_SITE = 'Site kimliği, adı ya da adresinin bir parçası (tek site varsa boş bırakılabilir)';
 
-// name -> { service, fn, write, byRequest, description, properties, required }
+// name -> { service, fn, write, byRequest, needs, description, properties, required }
 // byRequest: yazan araç, araçların kapalı olduğu Copilot oturumunda da Atölye'nin istek yoluyla çalıştırılabilir;
 // her seferinde kullanıcıya onaylatılır, "sormadan" seçeneği yoktur (bkz. integrations.js readTools / runReadTool).
 export const TOOLS = {
@@ -61,6 +61,7 @@ export const TOOLS = {
   bitbucket_my_review_prs: { service: 'bitbucket', fn: 'myReviewPrs', description: 'Kullanıcının gözden geçiren (reviewer) olarak atandığı AÇIK çekme isteklerini listeler: depo, başlık, yazar, dallar ve kullanıcının kendi onay durumu. Şirket içi Bitbucket\'ta bütün depolardan gelir; proje/depo verilirse onlarla sınırlanır.', properties: { project: str(PROJECT + ' (isteğe bağlı)'), repo: str('Depo adı (isteğe bağlı; Bitbucket Cloud\'da gerekli)'), limit: num('En fazla kaç kayıt (varsayılan 50)') }, required: [] },
   bitbucket_pr_build_status: { service: 'bitbucket', fn: 'prBuildStatus', description: 'Bir çekme isteğinin (PR) son commit\'i için derleme (CI, ör. Jenkins) sonuçlarını getirir: başarılı, başarısız ya da sürüyor.', properties: { project: str(PROJECT), repo: str('Depo adı (slug)'), id: str('Çekme isteği numarası') }, required: ['repo', 'id'] },
   oracle_query: { service: 'oracle', fn: 'query', description: 'Oracle veritabanında YALNIZCA OKUMA sorgusu çalıştırır (salt okunur işlem içinde, 30 sn sınırı). Önce oracle_list_tables / oracle_describe_table ile tablo ve kolonları öğrenin. Canlı veri kişisel bilgi içerebilir; gerekmedikçe kişisel kolonları seçmeyin ve yanıtta yalnızca gerekeni aktarın.', properties: { sql: str('Yalnızca SELECT ya da WITH ... SELECT sorgusu (tek ifade). Değişiklik yapan ifadeler reddedilir.'), limit: num('En fazla kaç satır (varsayılan 100, en çok 1000)') }, required: ['sql'] },
+  oracle_execute: { service: 'oracle', fn: 'execute', write: true, needs: 'write', description: 'Oracle veritabanında DEĞİŞİKLİK yapan tek bir ifade çalıştırır: DML (INSERT, UPDATE, DELETE, MERGE), DDL (CREATE, ALTER, DROP, FLASHBACK TABLE, RENAME…) ya da tek bir PL/SQL bloğu (BEGIN ... END;). Başarılı ifade KALICIDIR (commit edilir, geri alınamaz); her çağrı önce kullanıcıya onaylatılır. Yalnızca kullanıcının açıkça istediği değişikliği yapın; önce oracle_query ile neyin etkileneceğini (ör. satır sayısını) denetleyin, UPDATE ve DELETE ifadelerini WHERE ile daraltın. Okuma sorguları için oracle_query kullanılır.', properties: { sql: str('Tek bir ifade (sonda noktalı virgül olmadan) ya da tek bir PL/SQL bloğu. Birden fazla ifade ayrı çağrılarla ya da tek bir BEGIN ... END; bloğunda çalıştırılır.') }, required: ['sql'] },
   oracle_list_tables: { service: 'oracle', fn: 'listTables', description: 'Oracle veritabanında erişilebilen tablo ve görünümleri (sistem şemaları hariç) listeler.', properties: { schema: str('Şema (kullanıcı) adı (isteğe bağlı)'), name: str('Adında aranacak metin (isteğe bağlı)'), limit: num('En fazla kaç kayıt (varsayılan 200)') }, required: [] },
   oracle_describe_table: { service: 'oracle', fn: 'describeTable', description: 'Oracle tablosunun kolonlarını tür, zorunluluk ve kolon açıklamalarıyla (comment) getirir.', properties: { table: str('Tablo adı'), schema: str('Şema adı (isteğe bağlı)') }, required: ['table'] },
   postgres_query: { service: 'postgres', fn: 'query', description: 'PostgreSQL veritabanında YALNIZCA OKUMA sorgusu çalıştırır (salt okunur işlem içinde, 30 sn sınırı). Önce postgres_list_tables / postgres_describe_table ile tablo ve kolonları öğrenin. Canlı veri kişisel bilgi içerebilir; gerekmedikçe kişisel kolonları seçmeyin ve yanıtta yalnızca gerekeni aktarın.', properties: { sql: str('Yalnızca SELECT ya da WITH ... SELECT sorgusu (tek ifade). Değişiklik yapan ifadeler reddedilir.'), limit: num('En fazla kaç satır (varsayılan 100, en çok 1000)') }, required: ['sql'] },
@@ -102,7 +103,8 @@ export const TOOLS = {
 /** Yalnızca bağlantısı kurulmuş servislerin araçları sunulur */
 export function availableTools(env = process.env) {
   const configured = Object.fromEntries(SERVICES.map((s) => [s, configFromEnv(s, env)]));
-  return Object.entries(TOOLS).filter(([, t]) => configured[t.service]).map(([name, t]) => ({
+  // needs: araç yalnızca bağlantının o seçeneği açıksa sunulur (ör. oracle_execute için "write")
+  return Object.entries(TOOLS).filter(([, t]) => configured[t.service] && (!t.needs || configured[t.service][t.needs])).map(([name, t]) => ({
     name,
     description: t.description,
     inputSchema: { type: 'object', properties: t.properties, required: t.required },
@@ -113,7 +115,7 @@ export function availableTools(env = process.env) {
 export async function callTool(name, args = {}, env = process.env) {
   const tool = TOOLS[name];
   const cfg = tool && configFromEnv(tool.service, env);
-  if (!cfg) return { isError: true, content: [{ type: 'text', text: `Araç kullanılamıyor: ${name}` }] };
+  if (!cfg || (tool.needs && !cfg[tool.needs])) return { isError: true, content: [{ type: 'text', text: `Araç kullanılamıyor: ${name}` }] };
   try {
     for (const r of tool.required) if (args[r] === undefined || args[r] === '') throw new Error(`"${r}" gerekli`);
     const out = await clients[tool.service][tool.fn](cfg, args);

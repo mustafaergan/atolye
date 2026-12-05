@@ -579,7 +579,7 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   - **OpenText Fortify SSC** (erişim belirteci, ya da kullanıcı adı + parola; ikincisinde her oturumda geçici belirteç alınır): `fortify_list_versions`, `fortify_list_issues`, `fortify_get_issue`.
   - **SonarQube** (kullanıcı belirteci; yalnızca okuma): `sonarqube_list_projects`, `sonarqube_quality_gate`,
     `sonarqube_measures`, `sonarqube_list_issues`, `sonarqube_list_hotspots`.
-  - **Oracle** ve **PostgreSQL** (adres + kullanıcı adı + parola; yalnızca okuma): `oracle_query`, `oracle_list_tables`,
+  - **Oracle** ve **PostgreSQL** (adres + kullanıcı adı + parola; varsayılan yalnızca okuma): `oracle_query`, `oracle_list_tables`,
     `oracle_describe_table`, `postgres_query`, `postgres_list_tables`, `postgres_describe_table`. Yalnızca tek bir
     SELECT / WITH sorgusu kabul edilir, salt okunur işlem içinde çalışır (en çok 1000 satır, 30 sn). Oracle "thin"
     kipte çalışır, Oracle istemcisi gerekmez (12.1+). Bilgisayarda 64 bit Oracle istemcisi (Oracle Client ya da Instant
@@ -590,6 +590,14 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
     SHA-256 özeti doğrulanır) ve `~/.atolye/oracle-client` altına açar; Microsoft Visual C++ Redistributable (2017+)
     kurulu olmalıdır. Atölye paketi kendisi dağıtmaz. Kitaplık ayrıca `ORACLE_HOME` ve `PATH` içinde aranır; başka yerdeyse
     `.env` içinde `ORACLE_CLIENT_LIB_DIR=<klasör>` ile gösterilir, `ORACLE_THIN=1` her durumda thin kipi zorlar. Yalnızca okuma yetkisi olan bir veritabanı kullanıcısı önerilir.
+    **Oracle'da değişiklik (isteğe bağlı, varsayılan kapalı):** Bağlantılar > Oracle sekmesinde **Değişiklik yapan ifadelere
+    izin ver** açılırsa `oracle_execute` aracı da sunulur: tek bir DML (INSERT, UPDATE, DELETE, MERGE), DDL (CREATE, ALTER,
+    DROP, FLASHBACK TABLE, RENAME…) ifadesi ya da tek bir PL/SQL bloğu çalıştırır (2 dakika sınırı). Her ifade çalışmadan önce
+    izin kartında olduğu gibi gösterilir ve onaylanır: "hep izin ver" sunulmaz, izin kuralları ve izinleri atlama kipi bunu
+    sormadan geçirmez; yalnızca Agent kipinde çalışır, zamanlanmış işler onaylamaz. Onaylanan ifade kalıcıdır (commit
+    edilir); hata verirse hiçbir şey kaydedilmez. Veritabanının bütününü ya da kullanıcıları etkileyen ifadeler (ALTER
+    SYSTEM/DATABASE, CREATE/DROP/ALTER USER, ROLE, PROFILE, TABLESPACE, SHUTDOWN) onayla bile çalıştırılmaz. `oracle_query`
+    her durumda salt okunur kalır; PostgreSQL bağlantısında değişiklik yoktur. Canlı (üretim) veritabanında açmayın.
     Veritabanları, Outlook ve Teams gibi **yalnızca yerel LLM oturumlarında** (bütün modlarda) sunulur: sorgu sonuçları canlı
     veri ve kişisel bilgi içerebileceği için yalnızca yerel modele okutulur; Claude Code ve Copilot oturumlarında veritabanı
     araçları yoktur, "veri getir" de yalnızca yerel oturumda veritabanından okur.

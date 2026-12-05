@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkReadOnly, skeleton, formatRows, validDbUrl, setDriver, oracle, postgres, oracleConnectError, resetOracleMode } from '../src/database.js';
-import { availableTools, callTool } from '../src/mcp-server.js';
+import { checkReadOnly, checkWrite, skeleton, formatRows, validDbUrl, setDriver, oracle, postgres, oracleConnectError, resetOracleMode } from '../src/database.js';
+import { availableTools, callTool, TOOLS } from '../src/mcp-server.js';
+import { DB_WRITE_TOOL } from '../src/workmode.js';
 
 test('yalnızca tek bir SELECT / WITH sorgusu kabul edilir', () => {
   for (const ok of [
@@ -173,4 +174,73 @@ test('Oracle: istemci kitaplığı varsa onunla (thick), yoksa ya da yüklenemez
   assert.equal(oracleConnectError('ORA-01017: invalid username/password; logon denied'), 'kullanıcı adı ya da parola hatalı');
   assert.match(oracleConnectError('NJS-138: connections to this database server version are not supported by node-oracledb in Thin mode'), /12\.1 ve üstü gerekir.*Oracle istemcisi/s);
   assert.equal(oracleConnectError('ORA-12170: TNS:Connect timeout occurred\nHelp: x', 'thick'), 'ORA-12170: TNS:Connect timeout occurred (Oracle istemcisiyle bağlanıldı)');
+});
+
+test('Oracle değişiklik denetimi: tek ifade ya da tek PL/SQL bloğu; okuma ve veritabanı düzeyi ifadeler reddedilir', () => {
+  assert.equal(checkWrite(' update siparis set durum = \'X\' where id = 1; '), "update siparis set durum = 'X' where id = 1");
+  assert.equal(checkWrite('flashback table siparis to before drop'), 'flashback table siparis to before drop');
+  assert.equal(checkWrite('alter index "BIN$abc==$0" rename to siparis_pk'), 'alter index "BIN$abc==$0" rename to siparis_pk');
+  // Metin içindeki noktalı virgül ifade ayırıcı sayılmaz
+  assert.equal(checkWrite("insert into t (a) values ('x; y')"), "insert into t (a) values ('x; y')");
+  // PL/SQL bloğu ve program birimi kendi noktalı virgülleriyle kalır; SQL*Plus'ın "/" satırı atılır
+  assert.equal(checkWrite('begin\n  delete from t where id = 1;\n  update u set a = 2;\nend;\n/'), 'begin\n  delete from t where id = 1;\n  update u set a = 2;\nend;');
+  assert.equal(checkWrite('create or replace trigger trg before insert on t for each row begin :new.id := 1; end;'), 'create or replace trigger trg before insert on t for each row begin :new.id := 1; end;');
+  assert.throws(() => checkWrite(''), /boş/);
+  assert.throws(() => checkWrite('delete from t; delete from u'), /yalnızca bir ifade/);
+  assert.throws(() => checkWrite('select * from t'), /oracle_query/);
+  assert.throws(() => checkWrite('with x as (select 1 from dual) select * from x'), /oracle_query/);
+  for (const sql of ['alter system set open_cursors = 1', 'drop user baska cascade', 'create user yeni identified by x', 'ALTER DATABASE open', 'drop tablespace veri', 'shutdown immediate', '/* not */ alter system kill session \'1,2\''])
+    assert.throws(() => checkWrite(sql), /Atölye ile çalıştırılamaz/, sql);
+});
+
+test('Oracle değişiklik: yalnızca bağlantıda izin açıksa çalışır, salt okunur işlem açılmaz, commit edilir', async () => {
+  const log = [];
+  let fail = false;
+  setDriver('oracle', async () => ({
+    OUT_FORMAT_ARRAY: 4001, CLOB: 2017, NCLOB: 2019,
+    async getConnection() {
+      return {
+        async execute(sql, binds, opts = {}) {
+          log.push(['ifade', sql, opts.autoCommit === true]);
+          if (fail) throw new Error('ORA-00942: table or view does not exist\nHelp: x');
+          return /^update/.test(sql) ? { rowsAffected: 3 } : { rowsAffected: 0 };
+        },
+        async rollback() { log.push(['geri al']); },
+        async close() { log.push(['kapat']); },
+      };
+    },
+  }));
+  const cfg = { url: 'db.example.com:1521/ORCLPDB1', email: 'uygulama', token: 'gizli' };
+  // İzin kapalıyken (varsayılan) veritabanına hiç bağlanılmaz
+  await assert.rejects(oracle.execute(cfg, { sql: 'delete from t' }), /izin verilmemiş/);
+  assert.deepEqual(log, []);
+  const yazan = { ...cfg, write: true };
+  assert.equal(await oracle.execute(yazan, { sql: 'update t set a = 1 where b = 2;' }), '3 satır etkilendi; değişiklik kaydedildi (commit).');
+  assert.deepEqual(log, [['ifade', 'update t set a = 1 where b = 2', true], ['geri al'], ['kapat']]);
+  assert.equal(await oracle.execute(yazan, { sql: 'flashback table t to before drop' }), 'İfade çalıştı; değişiklik kalıcıdır.');
+  // Okuma sorgusu izin açıkken de salt okunur işlemde çalışır
+  log.length = 0;
+  await oracle.query(yazan, { sql: 'select 1 from dual' });
+  assert.equal(log[0][1], 'SET TRANSACTION READ ONLY');
+  await assert.rejects(oracle.query(yazan, { sql: 'delete from t' }), /Yalnızca SELECT/);
+  fail = true;
+  await assert.rejects(oracle.execute(yazan, { sql: 'drop table yok' }), /^Error: ORA-00942: table or view does not exist \(ifade çalışmadı; hiçbir şey kaydedilmedi\)$/);
+});
+
+test('oracle_execute yalnızca izin açıksa sunulur; "değişiklik yapar" işaretlidir ve "veri getir" ile çalıştırılamaz', async () => {
+  const env = { ORACLE_URL: 'db.example.com:1521/X', ORACLE_EMAIL: 'u', ORACLE_TOKEN: 'p', ATOLYE_YEREL_OTURUM: '1' };
+  assert.ok(!availableTools(env).some((t) => t.name === 'oracle_execute'));
+  assert.match((await callTool('oracle_execute', { sql: 'delete from t' }, env)).content[0].text, /Araç kullanılamıyor/);
+  const acik = { ...env, ORACLE_WRITE: '1' };
+  const tool = availableTools(acik).find((t) => t.name === 'oracle_execute');
+  assert.equal(tool.annotations.readOnlyHint, false);
+  assert.deepEqual(availableTools(acik).filter((t) => !t.annotations.readOnlyHint).map((t) => t.name), ['oracle_execute']);
+  // Yerel oturum işareti yoksa (Copilot oturumu) izin açık olsa da sunulmaz
+  assert.ok(!availableTools({ ...acik, ATOLYE_YEREL_OTURUM: '' }).some((t) => t.name.startsWith('oracle_')));
+  // Kullanıcı onayı yalnızca oturumdaki izin kartından alınır; istek yoluyla (byRequest) çalıştırılamaz
+  assert.equal(TOOLS.oracle_execute.write, true);
+  assert.ok(!TOOLS.oracle_execute.byRequest);
+  // Her seferinde sorulan araç: Atölye'nin MCP sunucusundaki ad
+  assert.ok(DB_WRITE_TOOL.test('mcp__atolye__oracle_execute'));
+  assert.ok(!DB_WRITE_TOOL.test('mcp__atolye__oracle_query'));
 });

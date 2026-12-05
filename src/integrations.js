@@ -143,6 +143,7 @@ export function status() {
       url: env[envKey(s, 'url')] || '',
       email: env[envKey(s, 'email')] || '',
       hasToken: Boolean(env[envKey(s, 'token')]),
+      ...(s === 'oracle' ? { write: env[envKey(s, 'write')] === '1' } : {}),
       // Outlook'ta "bağlı" = kullanıcı etkinleştirmiş; araçları yine de yalnızca yerel LLM oturumlarında sunulur
       // Teams de öyle; erişim anahtarının durumu sunucuda eklenir (bkz. server.js, teams.js)
       // Chrome'da iç kapının adresi ayar dosyasında değil sunucunun ortamındadır; "bağlı" = kullanıcı etkinleştirmiş
@@ -163,7 +164,7 @@ export const config = (service) => configFromEnv(service, readEnv());
 
 const check = (service) => { if (!SERVICES.includes(service)) throw new Error('Bilinmeyen servis'); };
 
-export function save(service, { url, email, token }) {
+export function save(service, { url, email, token, write }) {
   check(service);
   if (['outlook', 'teams', 'tomcat', 'tempo'].includes(service)) throw new Error('Bu bağlantı buradan kaydedilmez'); // kendi uçları var
   const env = readEnv();
@@ -183,6 +184,9 @@ export function save(service, { url, email, token }) {
   const mail = String(email || '').trim();
   if (mail) env[envKey(service, 'email')] = mail;
   else delete env[envKey(service, 'email')];
+  // Oracle: değişiklik yapan ifadelere izin (oracle_execute). Yalnızca açıkça true gelirse açılır; her kayıtta yeniden belirlenir.
+  if (service === 'oracle' && write === true) env[envKey(service, 'write')] = '1';
+  else delete env[envKey(service, 'write')];
   writeEnv(env);
   return status();
 }
@@ -208,7 +212,7 @@ export function setTeams(enabled) {
 export function remove(service) {
   check(service);
   const env = readEnv();
-  for (const f of ['url', 'email', 'token', 'enabled']) delete env[envKey(service, f)];
+  for (const f of ['url', 'email', 'token', 'enabled', 'write']) delete env[envKey(service, f)];
   writeEnv(env);
   return status();
 }

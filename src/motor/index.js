@@ -29,9 +29,11 @@ import { Checkpoints } from './noktalar.js';
 import { extractTextToolCalls, normalizeCall } from './onarim.js';
 import { atolyeDir, engineConfig, mcpServers, permissionRules, ruleMatches, shortSystemPrompt, systemPrompt } from './sistem.js';
 import { searchConfig } from './web.js';
+import { DB_WRITE_TOOL } from '../workmode.js';
 
 export { deleteSession, getSessionMessages, listSessions, renameSession } from './kayit.js';
 
+const ALWAYS_ASK = DB_WRITE_TOOL;
 const MAX_TOKENS = Number(process.env.ATOLYE_MOTOR_CIKTI) || 16_384;
 const MAX_TURNS = 200;
 // Yeniden deneme: 1, 2, 4, 8, 16, 30 sn beklemeyle 6 deneme (≈1 dk). Kısa süreli hız sınırı ya da ağ geçidinin yeniden
@@ -1067,7 +1069,9 @@ class Query {
     const outside = this.#outside(name, input);
     // Yıkıcı olabilecek komut (kök/ev klasörünü silme, zorla push…): atlama kipinde ve izin kurallarında bile sorulur
     const danger = this.config.dangerGuard && (name === 'Bash') && isDangerous(input.command);
-    const mustAsk = name === 'AskUserQuestion' || name === 'ExitPlanMode' || danger;
+    // Veritabanında değişiklik (oracle_execute): kalıcıdır; atlama kipinde ve izin kurallarında bile her ifade sorulur
+    const dbWrite = ALWAYS_ASK.test(name);
+    const mustAsk = name === 'AskUserQuestion' || name === 'ExitPlanMode' || danger || dbWrite;
     if (!mustAsk) {
       if (this.mode === 'bypassPermissions') return allow;
       if (name === 'Task' || name === 'ListMcpResources' || name === 'ReadMcpResource') return allow; // alt ajanın araçları ayrıca izne tabidir
@@ -1077,9 +1081,9 @@ class Query {
       }
       if (this.rules.allow.some((r) => ruleMatches(r, name, input))) return allow;
     }
-    if (typeof this.options.canUseTool !== 'function') return mustAsk || outside ? { behavior: 'deny', message: danger ? 'Yıkıcı olabilecek komut onaysız çalıştırılmaz.' : mustAsk ? 'Soru sorulamıyor.' : `Çalışma klasörü dışında: ${outside}` } : allow;
+    if (typeof this.options.canUseTool !== 'function') return mustAsk || outside ? { behavior: 'deny', message: danger ? 'Yıkıcı olabilecek komut onaysız çalıştırılmaz.' : dbWrite ? 'Veritabanında değişiklik onaysız yapılmaz.' : mustAsk ? 'Soru sorulamıyor.' : `Çalışma klasörü dışında: ${outside}` } : allow;
     try {
-      const reason = danger ? { decisionReason: 'Yıkıcı olabilecek komut' } : outside ? { blockedPath: outside, decisionReason: 'Çalışma klasörünün dışında' } : {};
+      const reason = danger ? { decisionReason: 'Yıkıcı olabilecek komut' } : dbWrite ? { decisionReason: 'Veritabanında değişiklik yapar; çalışan ifade kalıcıdır, geri alınamaz' } : outside ? { blockedPath: outside, decisionReason: 'Çalışma klasörünün dışında' } : {};
       const ctx = { signal: this.turn?.ac.signal, toolUseID, suggestions: [], ...reason };
       const r = await this.options.canUseTool(name, input, ctx);
       return r || { behavior: 'deny', message: 'Yanıt yok.' };

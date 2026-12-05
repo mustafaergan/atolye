@@ -8,6 +8,14 @@ export const validWork = (w) => (WORK_MODES.includes(w) ? w : 'agent');
 /** Dosya değiştiren araçlar (Claude Code) */
 export const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
+/**
+ * Veritabanında değişiklik yapan araç (Atölye'nin MCP sunucusundaki oracle_execute): çalışan ifade kalıcıdır. Bu yüzden
+ * yalnızca Agent kipinde, her çağrıda kullanıcıya sorularak çalışır: "hep izin ver", izin kuralları ve izinleri atlama kipi
+ * bunu sormadan geçirmez (bkz. session.js, motor/index.js).
+ */
+export const DB_WRITE_TOOL = /^mcp__.+__oracle_execute$/;
+export const dbWriteDenyMessage = (work) => `${work === 'plan' ? 'Plan' : 'Ask'} mode: the database is not changed. Describe the statement instead; the user can switch to Agent mode to run it.`;
+
 /** Ask / Plan kipinde yapay zekâya giden mesaja eklenen yönerge (ekranda görünmez) */
 export function workInstruction(work) {
   if (work === 'ask') return 'Ask mode: answer the user\'s question and explain. Read files and use read-only tools as needed, but do not modify files, do not run commands that change anything, and do not commit or push. If a change seems necessary, describe it and tell the user to switch to Agent mode.';
