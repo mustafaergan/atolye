@@ -443,7 +443,7 @@ export function loadRun(r) {
       };
     });
     return {
-      id: r.id, flowId: str(r.flowId, 100) || null, name: str(r.name, 120) || flow.name, cwd: flow.cwd, lang: r.lang === 'en' ? 'en' : 'tr',
+      id: r.id, flowId: str(r.flowId, 100) || null, name: str(r.name, 120) || flow.name, cwd: flow.cwd, lang: r.lang === 'en' ? 'en' : 'tr', mode: runMode(r.mode),
       dir: str(r.dir, 1000), inputs, status, at: Math.min(Math.max(0, Number(r.at) || 0), steps.length - 1), error: str(r.error, 400),
       startedAt: Number(r.startedAt) || 0, endedAt: Number(r.endedAt) || 0, steps, summary: loadSummary(r.summary),
     };
@@ -454,6 +454,13 @@ export function loadRun(r) {
 
 // ---------- Adıma giden mesaj ----------
 const STEP_LABEL = { tr: (n) => `[${n}. adımın çıktısı]`, en: (n) => `[output of step ${n}]` };
+/**
+ * Çalıştırmanın izin modu: akış başlatılırken kullanıcının oturumunda seçili olan mod. Agent adımlarının oturumları bununla
+ * açılır; bilinmeyen değer (ve "plan") "her işlemde sor" sayılır. Yıkıcı komutlar ve veritabanında değişiklik her modda sorulur.
+ */
+const RUN_MODES = ['default', 'acceptEdits', 'bypassPermissions'];
+const runMode = (mode) => (RUN_MODES.includes(mode) ? mode : 'default');
+
 const label = (lang, n) => (STEP_LABEL[lang] || STEP_LABEL.tr)(n);
 const safe = (s) => String(s || '').replace(/<\/?(system-reminder|step-output)[^>]*>/gi, '');
 
@@ -821,7 +828,8 @@ export function createFlowRunner({
       entry = (cont && manager.find({ sessionId: cont })) || await manager.open({
         engine: step.engine, localId: step.local || undefined, sessionId: cont, cwd: run.cwd,
         extraDirs: [run.dir], // adım çıktılarının dosyaları: yapay zekâ izin sormadan okuyabilsin
-        mode: 'default', work: step.work, general: general(run.cwd), lang: run.lang,
+        // Agent adımı, akış başlatılırken kullanıcının seçili olan izin moduyla çalışır; Ask adımı hep sorar
+        mode: step.work === 'agent' ? runMode(run.mode) : 'default', work: step.work, general: general(run.cwd), lang: run.lang,
       });
     } catch (err) {
       return end('error', err?.message || err);
@@ -932,7 +940,7 @@ export function createFlowRunner({
   }
 
   /** Akışı başlatır. inputs: { anahtar: değer }. Dönen: { ok, run, error?, key? } */
-  async function start(flowId, inputs = {}, { lang = 'tr' } = {}) {
+  async function start(flowId, inputs = {}, { lang = 'tr', mode = 'default' } = {}) {
     const saved = store.flows().find((f) => f.id === flowId);
     if (!saved) return { ok: false, error: 'not-found' };
     let flow;
@@ -946,7 +954,7 @@ export function createFlowRunner({
     const id = randomUUID();
     const first = flow.inputs.length ? values[flow.inputs[0].key].split(/\r?\n/)[0].slice(0, 30) : '';
     const run = {
-      id, flowId: flow.id, name: [flow.name, first].filter(Boolean).join(' '), cwd: flow.cwd, lang: lang === 'en' ? 'en' : 'tr',
+      id, flowId: flow.id, name: [flow.name, first].filter(Boolean).join(' '), cwd: flow.cwd, lang: lang === 'en' ? 'en' : 'tr', mode: runMode(mode),
       dir: path.join(baseDir(), id), inputs: values, status: 'running', at: 0, error: '', startedAt: now(), endedAt: 0,
       steps: flow.steps.map((s) => ({ ...s, status: 'pending', sessionId: null, liveId: null, file: null, chars: 0, error: '', startedAt: 0, endedAt: 0 })),
       summary: flow.summary ? newSummary() : null,

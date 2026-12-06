@@ -1647,3 +1647,17 @@ test('arayüz: dosyadaki adımlar bu bilgisayardaki yapay zekâ ve bağlantılar
   assert.deepEqual(none.lost.models.map((x) => x.step), [1, 3, 4]);
   assert.deepEqual(none.lost.links, [{ step: 0, link: 'graylog' }, { step: 1, link: 'teams' }]);
 });
+
+test('izin modu: Agent adımı akış başlatılırken seçili olan modla, Ask adımı hep "her işlemde sor" ile açılır', async () => {
+  const t = setup(base([step({ key: 'oku' }), step({ name: 'Yaz', work: 'agent' })]));
+  try {
+    const id = (await t.runner.start(t.flow.id, {}, { mode: 'bypassPermissions' })).run.id;
+    assert.equal(t.run(id).mode, 'bypassPermissions');
+    t.m.answer(t.m.entries[0], 'Okudum', { sessionId: 's1' });
+    await tick();
+    assert.deepEqual(t.m.opened.map((o) => [o.work, o.mode]), [['ask', 'default'], ['agent', 'bypassPermissions']]);
+    // Mod verilmezse ya da akışta anlamı olmayan bir modsa (plan) adımlar sorar
+    assert.equal((await t.runner.start(t.flow.id, {})).run.mode, 'default');
+    assert.equal((await t.runner.start(t.flow.id, {}, { mode: 'plan' })).run.mode, 'default');
+  } finally { t.clean(); }
+});

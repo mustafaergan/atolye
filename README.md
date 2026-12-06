@@ -15,7 +15,10 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 📋 **Plan modu**: plan onayı ve sonrasında otomatik düzenleme moduna geçiş
 - ❓ Claude'un sorduğu sorular için seçenekli cevap kartları
 - ✅ Yapılacaklar listesi (TodoWrite) görünümü
-- 🔀 İzin modları: *Her işlemde sor*, *Düzenlemeleri kabul et*, *Plan modu*, *İzinleri atla* (Shift+Tab ile geçiş)
+- 🔀 İzin modları: *Her işlemde sor*, *Düzenlemeleri kabul et*, *Plan modu*, *İzinleri atla* (Shift+Tab ile geçiş).
+  En son seçtiğiniz mod yeni açılan oturumlarda da geçerlidir (pencere yeniden yüklenince *Her işlemde sor*'a döner); bir
+  akış başlatıldığında Agent adımlarının oturumları da bu modla açılır, Ask adımları hep sorar. Yıkıcı olabilecek
+  komutlar ve veritabanında değişiklik (`oracle_execute`) her modda sorulur
 - 🤖 Model seçimi (gateway'in sunduğu modeller)
 - 📊 **Bağlam ve metrikler**: mesaj kutusunda bağlam doluluk halkası; tıklayınca `/context` dökümü (sistem, araçlar, MCP, CLAUDE.md, mesajlar), oturumun token/süre/maliyet metrikleri ve tek tıkla `/compact`
 - 🗂️ Oturum geçmişi: listeleme, devam etme, yeniden adlandırma, silme (Claude CLI oturumlarıyla ortak)

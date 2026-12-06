@@ -2165,10 +2165,13 @@ function newSession(dir = state.cwd) {
   closeMenu();
 }
 
-// Yeni oturum önceki oturumun ayarlarını devralmaz: izin modu "Her işlemde sor"a döner, bağlantı seçimi kalkar,
-// model ve düşünme seviyesi motorun varsayılanıyla başlar (openLive yeni oturumda tercih göndermez).
+// Yeni oturum önceki oturumun bağlantı seçimini, modelini ve düşünme seviyesini devralmaz (openLive yeni oturumda
+// tercih göndermez). İzin modu ise kalır: kullanıcının seçtiği mod ("Düzenlemeleri kabul et", "İzinleri atla") yeni
+// oturumda da geçerlidir (kullanıcı kararı); pencere yeniden yüklenince "Her işlemde sor"a döner. Geçerli olan,
+// kullanıcının bu pencerede en son kendi seçtiği moddur (state.agentMode): arada başka modla açılmış bir oturuma (ör. bir
+// akışın Ask adımına) bakmak bunu değiştirmez.
 function resetSessionParams() {
-  setMode('default', false);
+  if (state.work === 'agent') setMode(state.agentMode, false);
   state.model = '';
   clearActiveLink();
 }
@@ -5603,7 +5606,8 @@ async function removeFlowRun(run) {
   if (!r.ok) notice(flowError(r));
 }
 async function startFlow(flow, inputs) {
-  const r = await sCall(`/api/flows/${flow.id}/run`, { inputs });
+  // Agent adımları, kullanıcının bu pencerede en son seçtiği izin moduyla çalışır (her adım kendi oturumunda yeniden sormasın)
+  const r = await sCall(`/api/flows/${flow.id}/run`, { inputs, mode: state.agentMode });
   applyFlowRun(r.run);
   if (!r.ok) {
     flowsUi.error = flowError(r);

@@ -989,7 +989,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     }
   }));
   app.delete('/api/flows/:id', wrap(async (req, res) => { store.deleteFlow(req.params.id); res.json({ ok: true }); }));
-  app.post('/api/flows/:id/run', wrap(async (req, res) => res.json(await flowRunner.start(req.params.id, req.body?.inputs, { lang: normalizeLang(req.query.lang) }))));
+  app.post('/api/flows/:id/run', wrap(async (req, res) => res.json(await flowRunner.start(req.params.id, req.body?.inputs, { lang: normalizeLang(req.query.lang), mode: req.body?.mode }))));
   app.post('/api/flow-runs/:id/approve', wrap(async (req, res) => res.json(await flowRunner.approve(req.params.id, { output: req.body?.output, decision: req.body?.decision }))));
   app.post('/api/flow-runs/:id/stop', wrap(async (req, res) => res.json(await flowRunner.stop(req.params.id))));
   app.post('/api/flow-runs/:id/resume', wrap(async (req, res) => res.json(await flowRunner.resume(req.params.id))));
