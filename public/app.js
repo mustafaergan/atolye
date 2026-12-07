@@ -2698,7 +2698,8 @@ function settingsGecis() {
   }
   const gd = settingsUi.gecisDurum;
   if (gd.loading) return [];
-  if (isV1(gd.surum)) return settingsGecisSonuc(gd);
+  // Yeni kurulumda geçiş bölümü gösterilmez (taşınan bir şey yok); geçiş durduysa nedeni yine görünür
+  if (isV1(gd.surum)) return gd.yeniKurulum && gd.durum !== 'hata' ? [] : settingsGecisSonuc(gd);
   return settingsGecisHazirlik();
 }
 
@@ -7893,7 +7894,14 @@ async function refreshJourney() {
     }
     for (const dir of state.projects) loadSessions(dir);
   }
-  if (journeyUi.gecis?.kutlama && !journeyUi.celebrated) { journeyUi.celebrated = true; showCelebration(journeyUi.gecis); }
+  if (journeyUi.gecis?.kutlama && !journeyUi.celebrated) {
+    journeyUi.celebrated = true;
+    // Yeni kurulumda taşınan eski veri yoktur: karşılama ekranı açılmaz, görüldü sayılır
+    if (journeyUi.gecis.yeniKurulum) {
+      journeyUi.gecis = { ...journeyUi.gecis, kutlama: false };
+      fetch('/api/gecis/kutlama', { method: 'POST' }).catch(() => {});
+    } else showCelebration(journeyUi.gecis);
+  }
   if (j) {
     // Sunucu yeni sürümle döndü: sayfa yeni sürümün dosyalarıyla açılsın
     if (journeyUi.current && j.current !== journeyUi.current) { location.reload(); return; }
@@ -7946,7 +7954,7 @@ function renderJourney(j) {
       el('button', { type: 'button', class: 'btn ghost', text: T('Ayrıntı'), onclick: () => { detail.hidden = !detail.hidden; } }),
       el('button', { type: 'button', class: 'btn', text: T('Şimdi yeniden dene'), onclick: async () => { await fetch('/api/guncelleme/yeniden-dene', { method: 'POST' }).catch(() => {}); refreshJourney(); } }),
       detail);
-  } else if (journeyUi.gecis?.durum === 'suruyor') {
+  } else if (journeyUi.gecis?.durum === 'suruyor' && !journeyUi.gecis.yeniKurulum) {
     parts.push(el('span', { class: 'spinner' }), el('span', { text: gecisIlerlemeMetni(journeyUi.gecis) }));
   } else if (journeyUi.gecis?.durum === 'hata') {
     kind = 'warn';

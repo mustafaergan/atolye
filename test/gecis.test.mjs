@@ -252,3 +252,100 @@ test('diskte yer yoksa: geçiş başlamaz, hiçbir dosyaya dokunulmaz; yer açı
   assert.equal(m.state.oturumlar.donusturulen, 1);
   assert.equal(m.view().hata, null);
 });
+
+/** Atölye'yi ilk kez kuran kullanıcı: ~/.atolye boş. claudeCode: bilgisayarda gateway ayarlı Claude Code var mı */
+function freshUser({ claudeCode = false } = {}) {
+  const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-gecis-yeni-'));
+  const claude = path.join(HOME, '.claude');
+  const atolye = path.join(HOME, '.atolye');
+  const proj = path.join(HOME, 'kod', 'proje');
+  fs.mkdirSync(proj, { recursive: true });
+  if (claudeCode) {
+    fs.mkdirSync(claude, { recursive: true });
+    fs.writeFileSync(path.join(claude, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://gateway.sirket.example', ANTHROPIC_AUTH_TOKEN: 'COK-GIZLI-TOKEN' } }));
+  }
+  const env = {
+    ...process.env,
+    ATOLYE_STATE_FILE: path.join(atolye, 'durum.json'),
+    ATOLYE_LOCAL_FILE: path.join(atolye, 'yerel-llm.json'),
+    ATOLYE_CLAUDE_JSON: path.join(atolye, 'baglantilar.json'),
+    ATOLYE_CLAUDE_JSON_KAYNAK: path.join(HOME, '.claude.json'),
+    ATOLYE_MOTOR_DIR: path.join(atolye, 'yerel-oturumlar'),
+    ATOLYE_ENV_FILE: path.join(HOME, 'kurulum.env'),
+    CLAUDE_CONFIG_DIR: claude,
+  };
+  for (const k of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ATOLYE_SKILLS_DIR']) delete env[k];
+  return { HOME, claude, atolye, proj, env };
+}
+
+test('yeni kurulum: önceki Atölye verisi yoksa karşılama ekranı istenmez; geçiş yine tamamlanır ve işaret kalıcıdır', async () => {
+  const u = freshUser({ claudeCode: true });
+  const { store, make } = await setup(u);
+  const kayit = [];
+  const m = make({ log: { log: (x) => kayit.push(x), warn: (x) => kayit.push(x) } });
+  await m.onStart({ fromVersion: null });
+  assert.equal(m.state.durum, 'tamam');
+  const v = m.view();
+  assert.equal(v.yeniKurulum, true, 'arayüz karşılama ekranını açmaz');
+  assert.equal(v.kutlama, true, 'arayüz bitişi yine öğrenir (Claude kaydı sayfaya yansısın), sonra görüldü der');
+  assert.equal(v.oturumlar.toplam, 0);
+  assert.ok(kayit.some((x) => x.includes('yeni kurulum')), `kayıtta "yeni kurulum" yok: ${kayit.join(' | ')}`);
+  assert.equal(m.report().yeniKurulum, true);
+  // Bilgisayardaki Claude Code gateway'i yeni kurulumda da hazır gelir
+  assert.equal(JSON.parse(fs.readFileSync(u.env.ATOLYE_LOCAL_FILE, 'utf8')).models[0].kaynak, 'claude-ayarlari');
+  // Kullanıcı Atölye'yi kullandı (durum dosyası oluştu), sunucu yeniden açıldı: hâlâ yeni kurulum
+  store.addProject(u.proj);
+  assert.ok(fs.existsSync(u.env.ATOLYE_STATE_FILE));
+  const m2 = make();
+  m2.onStart();
+  assert.equal(m2.view().yeniKurulum, true);
+  m2.markCelebrated();
+  assert.equal(make().view().kutlama, false);
+});
+
+test('yeni kurulum işareti ilk başlangıçta belirlenir: geçiş durup sonra sürse de değişmez', async () => {
+  const u = freshUser();
+  const { store, make } = await setup(u);
+  let freeMB = 0;
+  const statfs = () => ({ bavail: freeMB * 1048576 / 4096, bsize: 4096 });
+  const m = make({ statfs });
+  await m.onStart();
+  assert.equal(m.state.durum, 'hata', 'diskte yer yok: geçiş durdu');
+  assert.equal(m.view().yeniKurulum, true);
+  // Bu arada Atölye kullanıldı; sunucu yeniden açıldı ve yer açıldı
+  store.addProject(u.proj);
+  freeMB = 10_000;
+  const m2 = make({ statfs });
+  await m2.onStart();
+  assert.equal(m2.state.durum, 'tamam');
+  assert.equal(m2.view().yeniKurulum, true);
+});
+
+test('önceki sürümden gelen kullanıcı yeni kurulum sayılmaz (karşılama ekranı açılır)', async () => {
+  // 0.51 ve öncesi: hangi sürümden gelindiği bilinmez ama Atölye'nin durum dosyası vardır
+  const eski = fakeUser();
+  const a = await setup(eski);
+  const m = a.make();
+  await m.onStart({ fromVersion: null });
+  assert.equal(m.view().yeniKurulum, false);
+  assert.equal(m.view().kutlama, true);
+  assert.equal(m.report().yeniKurulum, false);
+
+  // Durum dosyası olmasa da güncellemeyle gelindiği biliniyorsa (0.52.x → 1.0) yeni kurulum değildir
+  const bos = freshUser();
+  const b = await setup(bos);
+  const m2 = b.make();
+  await m2.onStart({ fromVersion: '0.52.1' });
+  assert.equal(m2.state.durum, 'tamam');
+  assert.equal(m2.view().yeniKurulum, false);
+
+  // Geçiş bu işaret yokken başlamış ve yarıda kalmışsa (eski 1.0.x) tahmin yürütülmez: karşılama ekranı açılır
+  const yarim = freshUser();
+  fs.mkdirSync(yarim.atolye, { recursive: true });
+  fs.writeFileSync(path.join(yarim.atolye, 'gecis.json'), JSON.stringify({ durum: 'hata', hata: 'kesildi' }));
+  const c = await setup(yarim);
+  const m3 = c.make();
+  await m3.onStart();
+  assert.equal(m3.state.durum, 'tamam');
+  assert.equal(m3.view().yeniKurulum, false);
+});

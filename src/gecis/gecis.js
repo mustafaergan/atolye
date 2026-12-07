@@ -180,6 +180,10 @@ export function createMigration({ store, dirs, version, env = process.env, home 
   const file = path.join(dataDir(env), 'gecis.json');
   const reportFile = path.join(dataDir(env), 'gecis-raporu.json');
   let s = readJson(file) || {};
+  // Yeni kurulum mu? Geçiş hiç başlamamışken Atölye'nin durum dosyası da yoksa bu bilgisayarda daha önce Atölye
+  // kullanılmamıştır: taşınacak eski veri yoktur, arayüz "1.0'a hoş geldiniz" ekranını göstermez. Sunucu açılırken
+  // (ilk istekten önce) bakılır; durum dosyası ilk kullanımda yazıldığı için sonradan bakmak yanıltır.
+  const oncedenVeri = Boolean(s.durum) || fs.existsSync(env.ATOLYE_STATE_FILE || path.join(dataDir(env), 'durum.json'));
   let running = null;
   const save = () => { try { writeJsonAtomic(file, s); } catch (err) { log.warn?.(`[geçiş] durum yazılamadı: ${err.message}`); } };
   // Kayıt (Kayıtlar penceresi): geçiş ne yapıyor, her adım ne kadar sürdü. Kayıt yazılamazsa geçiş etkilenmez.
@@ -352,7 +356,7 @@ export function createMigration({ store, dirs, version, env = process.env, home 
 
   function writeReport() {
     const rapor = {
-      surum: version, baslangic: s.baslangic, bitis: s.bitis, claudeErisimi: s.claudeErisimi || null, claudeSunucu: s.claudeSunucu || null,
+      surum: version, baslangic: s.baslangic, bitis: s.bitis, yeniKurulum: Boolean(s.yeniKurulum), claudeErisimi: s.claudeErisimi || null, claudeSunucu: s.claudeSunucu || null,
       oturumlar: s.oturumlar ? { ...s.oturumlar } : null, baglantilar: s.baglantilar || [], skiller: s.skiller || 0, isler: s.isler || null,
       adimlar: s.adimlar, dogrulama: s.dogrulama, yedek: s.yedek ? { klasor: s.yedek.klasor, dosyalar: s.yedek.dosyalar, silindi: Boolean(s.yedekSilindi) } : null,
     };
@@ -366,9 +370,11 @@ export function createMigration({ store, dirs, version, env = process.env, home 
     s.surum = version;
     s.baslangic ||= new Date(now()).toISOString();
     s.durum = 'suruyor';
+    // İlk başlangıçta bir kez belirlenir ve saklanır (kesilip sürerse aynı kalır). Güncellemeyle gelindiyse yeni kurulum değildir.
+    if (s.yeniKurulum === undefined) s.yeniKurulum = !oncedenVeri && !s.kaynakSurum;
     delete s.hata; delete s.hataTur; delete s.disk;
     save();
-    say('log', `başladı (${s.kaynakSurum || '?'} → ${version}${s.adimlar ? ', kaldığı yerden' : ''})`);
+    say('log', `başladı (${s.kaynakSurum || (s.yeniKurulum ? 'yeni kurulum' : '?')} → ${version}${s.adimlar ? ', kaldığı yerden' : ''})`);
     try {
       if (!done('oturumlar')) {
         basla('disk');
@@ -453,6 +459,8 @@ export function createMigration({ store, dirs, version, env = process.env, home 
         durum: s.durum || 'yok', adim: s.durum === 'suruyor' && s.adim ? ADIM_AD[s.adim] || s.adim : null, oturumlar: s.oturumlar || null, claudeErisimi: s.claudeErisimi || null, claudeSunucu: s.claudeSunucu || null,
         baglantilar: s.baglantilar || [], isler: s.isler || null, dogrulama: s.dogrulama || null, hata: s.hata || null, hataTur: s.hata ? s.hataTur || 'diger' : null, disk: s.disk || null,
         kutlama: s.durum === 'tamam' && !s.kutlamaGoruldu,
+        // Yeni kurulum: arayüz karşılama ekranını ve "1.0'a geçiliyor" şeridini göstermez (bitişteki yenileme yine yapılır)
+        yeniKurulum: Boolean(s.yeniKurulum),
         yedek: s.yedek ? { var: !s.yedekSilindi, silinecek: s.bitis ? new Date(Date.parse(s.bitis) + YEDEK_GUN * GUN_MS).toISOString() : null, acilis: s.acilisSayisi || 0 } : null,
       };
     },
