@@ -539,6 +539,8 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   söylediği alanlar aktarılır), `jira_transition` (kaydın durumunu değiştirir: "ABC-123'ü Start Development yap" gibi;
   geçiş adıyla ya da varılacak durumun adıyla verilir, o an yapılabilecek geçişler `jira_get_issue` çıktısında yazar,
   geçişin zorunlu tuttuğu alanlar eksikse seçenekleriyle söylenir), `confluence_search`, `confluence_get_page`,
+  `confluence_list_attachments` (sayfanın ekleri), `confluence_get_attachment` (ekin içeriği: dosya bu bilgisayara,
+  `~/.atolye/ekler` altına indirilir; Excel, Word, PowerPoint, PDF, CSV ve metin dosyaları metne çevrilir, en fazla 10 MB),
   `bitbucket_list_repos`, `bitbucket_my_review_prs` (reviewer olduğunuz açık PR'lar), `bitbucket_list_pull_requests`, `bitbucket_get_pull_request`, `bitbucket_pr_build_status`, `bitbucket_get_file`,
   `bitbucket_list_branches` (dallar; `filter` ile adında bir metin, ör. Jira anahtarı geçenler), `bitbucket_create_branch`
   (yeni dal; başlangıç verilmezse varsayılan daldan), `bitbucket_delete_branch` (dalı siler: ad birebir eşleşmeli,

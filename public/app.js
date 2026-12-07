@@ -4198,7 +4198,7 @@ function updateFetchButton() {
 // soruya, yapay zekânın o bağlantının araçlarını kullanması için kısa bir not eklenir (mesajda görünür).
 const LINK_TOOLS = {
   jira: 'jira_search, jira_get_issue, jira_add_comment, jira_create_issue, jira_transition',
-  confluence: 'confluence_search, confluence_get_page',
+  confluence: 'confluence_search, confluence_get_page, confluence_list_attachments, confluence_get_attachment',
   bitbucket: 'bitbucket_list_repos, bitbucket_my_review_prs, bitbucket_list_pull_requests, bitbucket_get_pull_request, bitbucket_pr_build_status, bitbucket_get_file, bitbucket_list_branches, bitbucket_create_branch, bitbucket_delete_branch',
   graylog: 'graylog_search, graylog_list_streams',
   graylogprod: 'graylog_prod_search, graylog_prod_list_streams',

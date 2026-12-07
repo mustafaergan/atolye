@@ -10,6 +10,7 @@ import { tomcatClient } from './tomcat-client.js';
 import { tempoClient } from './tempo.js';
 import { oracle, postgres } from './database.js';
 import * as fikirhane from './fikirhane.js';
+import { extractText, MAX_FILE_BYTES, saveAttachments } from './attachments.js';
 
 let systemCaAdded = false;
 /** Kurumsal ağların TLS sertifikaları genelde yalnızca işletim sisteminin deposundadır */
@@ -116,7 +117,7 @@ export function errorSummary(raw = '') {
 const NAME_ERRORS = ['ENOTFOUND', 'EAI_AGAIN'];
 const netCode = (err) => err?.cause?.code || err?.code || '';
 
-export async function call(cfg, url, { method = 'GET', body, text = false, headers = {} } = {}) {
+export async function call(cfg, url, { method = 'GET', body, text = false, binary = 0, headers = {} } = {}) {
   trustSystemCertificates();
   const basic = `Basic ${Buffer.from(`${cfg.email}:${cfg.token}`).toString('base64')}`;
   const bearer = `Bearer ${cfg.token}`;
@@ -129,7 +130,7 @@ export async function call(cfg, url, { method = 'GET', body, text = false, heade
     try {
       res = await fetch(url, {
         method,
-        headers: { authorization: auth, accept: text ? 'text/plain, */*' : 'application/json', 'x-requested-by': 'atolye', ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+        headers: { authorization: auth, accept: binary ? '*/*' : text ? 'text/plain, */*' : 'application/json', 'x-requested-by': 'atolye', ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(30_000),
         redirect: 'follow',
@@ -141,6 +142,13 @@ export async function call(cfg, url, { method = 'GET', body, text = false, heade
         ? ' — sunucu adı bu bilgisayarda çözülemedi. Bilgisayarın şirket ağına ya da VPN\'e bağlı olduğunu ve bağlantıda kayıtlı adresi kontrol edin'
         : '';
       throw new Error(`Sunucuya ulaşılamadı (${new URL(url).host}): ${code}${hint}`);
+    }
+    // binary: dosya indirme (ör. Confluence eki). Başarılı yanıtın gövdesi metne çevrilmeden, sınırı aşmadan okunur
+    if (binary && res.ok) {
+      if (Number(res.headers.get('content-length')) > binary) throw Object.assign(new Error('Dosya çok büyük'), { code: 'too-big' });
+      const data = Buffer.from(await res.arrayBuffer());
+      if (data.length > binary) throw Object.assign(new Error('Dosya çok büyük'), { code: 'too-big' });
+      return data;
     }
     raw = await res.text();
     if (res.status !== 401) break;
@@ -369,7 +377,58 @@ export const confluence = {
     }
     return cut(`${title} (sürüm ${version ?? '?'})\nAdres: ${wiki(cfg)}${link || ''}\n\n${htmlToText(html)}`);
   },
+  /** Sayfaya eklenmiş dosyalar (ad, tür, boyut) */
+  async listAttachments(cfg, { id }) {
+    const rows = await pageAttachments(cfg, id);
+    if (!rows.length) return 'Bu sayfada ek yok.';
+    return [`Ekler (${rows.length}):`, ...rows.map((a) => `${a.title} | ${a.metadata?.mediaType || a.extensions?.mediaType || '?'} | ${kb(a.extensions?.fileSize)} | ${String(a.version?.when || '').slice(0, 10)}`)].join('\n');
+  },
+  /**
+   * Bir ekin içeriği: dosya indirilir, bu bilgisayara kaydedilir (~/.atolye/ekler) ve metne çevrilebiliyorsa (Excel, Word,
+   * PowerPoint, PDF, CSV, metin) metni döner. Çevrilemeyen dosyanın (görsel, eski Office biçimi) yalnızca yolu verilir.
+   */
+  async getAttachment(cfg, { id, name }) {
+    const want = String(name).trim();
+    // Önce adıyla sorulur (çok ekli sayfada listenin tamamı gerekmesin); bulunamazsa listede harf farkı gözetmeden aranır
+    let hit = (await call(cfg, `${wiki(cfg)}/rest/api/content/${enc(id)}/child/attachment?filename=${enc(want)}&expand=version`)).results?.[0];
+    if (!hit) {
+      const rows = await pageAttachments(cfg, id);
+      const hits = rows.filter((a) => fold(a.title) === fold(want) || a.id === want);
+      const near = hits.length ? hits : rows.filter((a) => fold(a.title).includes(fold(want)));
+      if (near.length !== 1) {
+        throw new Error(`"${want}" ${near.length ? 'birden fazla ekle eşleşiyor' : 'adında bir ek bu sayfada yok'}. ${rows.length ? `Sayfadaki ekler: ${(near.length ? near : rows).slice(0, 30).map((a) => a.title).join(', ')}` : 'Bu sayfada ek yok.'}`);
+      }
+      [hit] = near;
+    }
+    const big = `"${hit.title}" çok büyük (en fazla ${MAX_FILE_BYTES / 1024 / 1024} MB indirilir).`;
+    if (Number(hit.extensions?.fileSize) > MAX_FILE_BYTES) throw new Error(big);
+    const link = hit._links?.download;
+    if (!link) throw new Error(`"${hit.title}" için indirme adresi alınamadı.`);
+    let data;
+    try {
+      data = await call(cfg, `${wiki(cfg)}${link}`, { binary: MAX_FILE_BYTES });
+    } catch (err) {
+      throw err.code === 'too-big' ? new Error(big) : err;
+    }
+    const [saved] = saveAttachments([{ name: hit.title, data: data.toString('base64') }]);
+    // PDF: saveAttachments metne çevirmez (sohbette yapay zekâ kendi okur); burada elden geldiğince çevrilir
+    const parts = /\.pdf$/i.test(saved.name) ? extractText(saved.name, data, { pdf: true }).parts : saved.parts;
+    const head = `${hit.title} (${hit.metadata?.mediaType || '?'}, ${kb(data.length)})\nBu bilgisayara kaydedildi: ${saved.path}`;
+    if (!parts.length) return `${head}\n\nBu dosya metne çevrilemedi (görsel, taranmış PDF ya da desteklenmeyen biçim olabilir). Gerekirse kaydedilen dosyayı kendi araçlarınla aç.`;
+    return cut(`${head}\n\n${parts.map((p) => `${p.label ? `## ${p.label}${p.rows ? ` (${p.rows} satır)` : ''}\n` : ''}${p.text}`).join('\n\n')}`);
+  },
 };
+const kb = (bytes) => `${Math.max(1, Math.round((Number(bytes) || 0) / 1024))} KB`;
+/** Sayfanın bütün ekleri (sayfa sayfa; en fazla 500) */
+async function pageAttachments(cfg, id) {
+  const out = [];
+  for (let start = 0; start < 500; start += 100) {
+    const data = await call(cfg, `${wiki(cfg)}/rest/api/content/${enc(id)}/child/attachment?limit=100&start=${start}&expand=version`);
+    out.push(...(data.results || []));
+    if ((data.results || []).length < 100) break;
+  }
+  return out;
+}
 
 // ---------- Bitbucket ----------
 // Şirket içi: "proje" = proje anahtarı (ör. ABC). Cloud: "proje" = çalışma alanı (workspace);

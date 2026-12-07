@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-int-'));
 process.env.ATOLYE_CLAUDE_JSON = path.join(dir, '.claude.json');
 process.env.ATOLYE_COPILOT_MCP = path.join(dir, 'copilot', 'mcp-config.json');
+process.env.ATOLYE_EKLER_DIR = path.join(dir, 'ekler');
 const integrations = await import('../src/integrations.js');
 const { availableTools, callTool, handleMessage } = await import('../src/mcp-server.js');
 const { errorSummary, htmlToText } = await import('../src/atlassian.js');
@@ -108,6 +109,18 @@ ikinci satır`]],
     });
   }
   if (u.pathname === '/rest/api/content/search') return json({ results: [{ id: '42', title: 'Kurulum', space: { key: 'DOC' }, _links: { webui: '/x/42' } }] });
+  // Sayfanın ekleri: adıyla sorulunca yalnızca tam eşleşen döner; indirme adresi sunucunun köküne göredir
+  if (u.pathname === '/rest/api/content/42/child/attachment') {
+    const all = [
+      { id: 'att1', title: 'Rapor 17.11.csv', metadata: { mediaType: 'text/csv' }, extensions: { fileSize: 30 }, version: { when: '2026-11-17T09:00' }, _links: { download: '/download/attachments/42/Rapor%2017.11.csv?version=1' } },
+      { id: 'att2', title: 'ekran.png', metadata: { mediaType: 'image/png' }, extensions: { fileSize: 8 }, version: { when: '2026-11-18T09:00' }, _links: { download: '/download/attachments/42/ekran.png' } },
+      { id: 'att3', title: 'dev.zip', metadata: { mediaType: 'application/zip' }, extensions: { fileSize: 50 * 1024 * 1024 }, _links: { download: '/download/attachments/42/dev.zip' } },
+    ];
+    const name = u.searchParams.get('filename');
+    return json({ results: name ? all.filter((a) => a.title === name) : all });
+  }
+  if (u.pathname === '/download/attachments/42/Rapor 17.11.csv' || u.pathname === '/download/attachments/42/Rapor%2017.11.csv') { res.setHeader('content-type', 'text/csv'); return res.end('İş;Durum\nYedek;yapılmadı\n'); }
+  if (u.pathname === '/download/attachments/42/ekran.png') { res.setHeader('content-type', 'image/png'); return res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0])); }
   if (u.pathname === '/rest/api/content/42') return json({ title: 'Kurulum', version: { number: 3 }, body: { storage: { value: '<h1>Adımlar</h1><p>Önce <b>Node</b> kurun &amp; açın</p>' } } });
   if (u.pathname === '/plugins/servlet/applinks/whoami') return res.end(whoamiName);
   if (u.pathname === '/rest/api/1.0/repos') return json({ values: reposVisible ? [{ slug: 'depo', project: { key: 'ABC' } }] : [] });
@@ -231,7 +244,7 @@ test('bağlantı sınama: doğru anahtarla kullanıcı adı, yanlış anahtarla 
 test('araçlar yalnızca bağlı servisler için sunulur ve doğru adreslere gider', async () => {
   const env = read(process.env.ATOLYE_CLAUDE_JSON).mcpServers.atolye.env;
   assert.deepEqual(availableTools({ JIRA_URL: base, JIRA_TOKEN: 'x' }).map((t) => t.name), ['jira_search', 'jira_get_issue', 'jira_add_comment', 'jira_create_issue', 'jira_transition']);
-  assert.equal(availableTools(env).length, 16);
+  assert.equal(availableTools(env).length, 18);
   assert.equal(availableTools(env).find((t) => t.name === 'jira_add_comment').annotations.readOnlyHint, false);
 
   const text = async (name, args) => (await callTool(name, args, env)).content[0].text;
@@ -252,6 +265,20 @@ test('araçlar yalnızca bağlı servisler için sunulur ve doğru adreslere gid
   assert.match(await text('confluence_search', { query: 'kurulum' }), /^42 \| Kurulum \| alan: DOC/);
   assert.ok(seen.some((s) => decodeURIComponent(s).includes('cql=text ~ "kurulum" and type = page')));
   assert.match(await text('confluence_get_page', { id: '42' }), /Kurulum \(sürüm 3\)[\s\S]*Adımlar\nÖnce Node kurun & açın/);
+  // Ekler: liste; ekin içeriği indirilir, bu bilgisayara kaydedilir ve metne çevrilir
+  assert.equal(await text('confluence_list_attachments', { id: '42' }), 'Ekler (3):\nRapor 17.11.csv | text/csv | 1 KB | 2026-11-17\nekran.png | image/png | 1 KB | 2026-11-18\ndev.zip | application/zip | 51200 KB | ');
+  const csv = await text('confluence_get_attachment', { id: '42', name: 'Rapor 17.11.csv' });
+  assert.match(csv, /^Rapor 17\.11\.csv \(text\/csv, 1 KB\)\nBu bilgisayara kaydedildi: (.+)\n\nİş;Durum\nYedek;yapılmadı/);
+  const savedAt = csv.match(/kaydedildi: (.+)/)[1];
+  assert.ok(savedAt.startsWith(process.env.ATOLYE_EKLER_DIR), 'ek yalıtılmış klasöre kaydedilir');
+  assert.equal(fs.readFileSync(savedAt, 'utf8'), 'İş;Durum\nYedek;yapılmadı\n');
+  // Ad harf farkıyla ya da bir parçasıyla verilebilir; metne çevrilemeyen dosyanın yolu verilir
+  assert.match(await text('confluence_get_attachment', { id: '42', name: 'rapor' }), /Yedek;yapılmadı/);
+  assert.match(await text('confluence_get_attachment', { id: '42', name: 'ekran.png' }), /^ekran\.png \(image\/png, 1 KB\)\nBu bilgisayara kaydedildi: .+ekran\.png\n\nBu dosya metne çevrilemedi/);
+  const none = await callTool('confluence_get_attachment', { id: '42', name: 'yok.docx' }, env);
+  assert.equal(none.isError, true);
+  assert.match(none.content[0].text, /"yok\.docx" adında bir ek bu sayfada yok\. Sayfadaki ekler: Rapor 17\.11\.csv, ekran\.png, dev\.zip/);
+  assert.match((await callTool('confluence_get_attachment', { id: '42', name: 'dev.zip' }, env)).content[0].text, /"dev\.zip" çok büyük \(en fazla 10 MB indirilir\)/);
   assert.match(await text('bitbucket_list_pull_requests', { project: 'ABC', repo: 'depo' }), /^#7 \[OPEN\] Düzeltme — Ayşe, fix → main/);
   assert.equal(await text('bitbucket_get_file', { project: 'ABC', repo: 'depo', path: 'src/a.js', ref: 'main' }), 'at=main');
 
@@ -286,7 +313,7 @@ test('MCP sunucusu gerçek bir alt süreç olarak konuşur', async () => {
   child.stdin.end();
   assert.equal(replies[0].result.protocolVersion, '2025-06-18');
   assert.equal(replies[0].result.serverInfo.name, 'atolye');
-  assert.equal(replies[1].result.tools.length, 16);
+  assert.equal(replies[1].result.tools.length, 18);
   assert.match(replies[2].result.content[0].text, /ABC-1: Port hatası/);
   assert.deepEqual(await handleMessage({ method: 'notifications/initialized' }), null);
 });

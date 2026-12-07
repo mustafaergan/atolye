@@ -17,7 +17,8 @@ const TEXT_EXT = new Set(['csv', 'tsv', 'txt', 'md', 'json', 'jsonl', 'xml', 'ya
   'js', 'mjs', 'ts', 'tsx', 'jsx', 'java', 'py', 'cs', 'go', 'rb', 'php', 'kt', 'c', 'h', 'cpp', 'css', 'sh', 'ps1', 'bat', 'gradle', 'toml', 'rtf', 'har']);
 const SHEET_EXT = new Set(['xlsx', 'xlsm']);
 
-export const attachDir = () => path.join(os.homedir(), '.atolye', 'ekler');
+// ATOLYE_EKLER_DIR: testler gerçek ~/.atolye/ekler klasörüne yazmasın diye
+export const attachDir = () => process.env.ATOLYE_EKLER_DIR || path.join(os.homedir(), '.atolye', 'ekler');
 const ext = (name) => path.extname(name).slice(1).toLowerCase();
 const safeName = (name) => String(name || 'dosya').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '').slice(0, 120) || 'dosya';
 
