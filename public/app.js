@@ -4542,7 +4542,54 @@ const askErrorButton = (what, error) => el('button', { class: 'btn ghost', type:
   onclick: () => askAi(T('{what} sırasında şu hatayı aldım, teknik biri değilim. Sebebi ne olabilir ve nasıl düzeltirim? Adım adım anlat.\n\nHata: {error}', { what, error })) });
 
 // ---------- İlk repom: depo indirme ----------
-const repoUi = { info: null, repos: null, result: null, busy: false };
+const repoUi = { info: null, repos: null, result: null, busy: false, progress: null, els: null, timer: null };
+
+// Süren indirmenin durumu repoUi.progress'te durur ve sekmenin O ANKİ öğelerine yazılır. Eskiden indirmeyi başlatan
+// tıklama kendi düğmesini ve kutusunu güncelliyordu: sekme yeniden çizilince (soldan başka bağlantıya bakıp dönmek,
+// pencereyi kapatıp açmak) ilerleme satırı kayboluyor, düğme "İndiriliyor…"da takılmış gibi kalıyordu.
+const repoStageText = (asama) => ({ hazirlik: T('Sunucu hazırlıyor'), aliniyor: T('Dosyalar alınıyor'), isleniyor: T('İşleniyor'), yaziliyor: T('Dosyalar yazılıyor'), suruyor: T('Sürüyor') })[asama] || '';
+function drawRepoProgress() {
+  const p = repoUi.progress;
+  const { cloneBtn, result } = repoUi.els || {};
+  if (!p || !cloneBtn?.isConnected) return;
+  cloneBtn.disabled = true;
+  cloneBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor… ({i}/{n})', p) }));
+  const live = p.live;
+  const stage = repoStageText(live?.asama) && `${repoStageText(live.asama)}${live.yuzde == null ? '' : ` ${T('%{p}', { p: live.yuzde })}`}`;
+  const elapsed = Date.now() - p.start;
+  // Bağlı Bitbucket'ın anahtarı kullanılmıyorsa Git kendi giriş penceresini açabilir; pencere Atölye'nin arkasında kalabilir
+  const waitingLogin = live && !live.girisli && !live.asama && elapsed > 20_000;
+  result.hidden = false;
+  result.className = 'links-result';
+  result.replaceChildren(
+    el('div', {}, el('span', { class: 'btn-spin' }), el('span', { text: [T('İndiriliyor ({i}/{n}): {name}', p), stage, fmtDuration(elapsed)].filter(Boolean).join(' · ') })),
+    el('div', { text: waitingLogin
+      ? T('Henüz ilerleme yok. Git bir giriş penceresi açmış olabilir (Atölye\'nin arkasında kalmış olabilir); açıldıysa orada giriş yapın.')
+      : T('Büyük depolarda birkaç dakika sürebilir. Bu pencereyi kapatabilirsiniz: indirme arkada sürer, biten depolar solda proje olarak belirir.') }));
+}
+// Saniyede bir süre yenilenir, iki saniyede bir sunucudan git'in ilerlemesi sorulur
+async function repoTick() {
+  const p = repoUi.progress;
+  if (!p) return;
+  p.ticks = (p.ticks || 0) + 1;
+  if (p.ticks % 2 === 0) {
+    const d = await fetch('/api/repo/indirmeler').then((r) => r.json()).catch(() => null);
+    if (repoUi.progress !== p) return; // bu arada sıradaki depoya geçildi
+    if (d) p.live = (d.indirmeler || []).find((x) => x.name === p.name) || d.indirmeler?.[0] || p.live;
+  }
+  drawRepoProgress();
+}
+// İndirme bitti: sonuç pencerede kalır, oturum kullanıcı isteyince açılır (eskiden pencere habersiz kapanıyordu)
+function openDownloaded(res) {
+  repoUi.result = null;
+  linksDlg.close();
+  newSession(res.open);
+  dom.input.value = res.multi
+    ? T('Bu klasöre birden fazla depo indirdim ({names}) ve teknik biri değilim. Her birinin ne işe yaradığını ve birbirleriyle ilişkisini sade bir dille özetle.', { names: res.done.map((d) => d.name).join(', ') })
+    : T('Bu depoyu yeni indirdim ve teknik biri değilim. Ne işe yaradığını, klasör yapısını ve nereden başlamam gerektiğini sade bir dille özetle.');
+  autoGrow();
+  updateSendBtn();
+}
 
 async function renderRepoTab() {
   const body = $('#linksBody');
@@ -4616,23 +4663,27 @@ async function renderRepoTab() {
       if (!repoUi.info.git) { repoUi.info.asked = true; repoUi.result = null; if (links.tab === 'repo') renderRepoTab(); return; }
       gitNote?.remove();
     }
+    const target = parent.value; // indirme başlarkenki klasör: alan sonradan değişse de bu indirme oraya iner
     repoUi.busy = true;
-    cloneBtn.disabled = true;
-    result.hidden = false;
-    result.className = 'links-result';
+    repoUi.result = null;
     const done = [];
     const failed = [];
+    clearInterval(repoUi.timer);
+    repoUi.timer = setInterval(repoTick, 1000);
     for (const [i, url] of todo.entries()) {
       const name = url.replace(/[\\/]+$/, '').split(/[\\/:]/).pop().replace(/\.git$/i, '');
       // İlerleme hem düğmede (her zaman görünür) hem altındaki kutuda gösterilir
-      cloneBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor… ({i}/{n})', { i: i + 1, n: todo.length }) }));
-      result.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor ({i}/{n}): {name}… Büyük depolarda birkaç dakika sürebilir.', { i: i + 1, n: todo.length, name }) }));
-      result.scrollIntoView({ block: 'nearest' });
-      const r = await fetch(`/api/repo/clone?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, parent: parent.value }) })
+      repoUi.progress = { i: i + 1, n: todo.length, name, start: Date.now(), live: null };
+      drawRepoProgress();
+      repoUi.els?.result.scrollIntoView({ block: 'nearest' });
+      const r = await fetch(`/api/repo/clone?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, parent: target }) })
         .then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
       if (r.ok) done.push({ name, dir: r.dir, url }); else failed.push({ name, error: r.error, url });
     }
+    clearInterval(repoUi.timer);
+    repoUi.timer = null;
     repoUi.busy = false;
+    repoUi.progress = null;
     for (const d of done) { setCollapsed(pathKey(d.dir), false); addProject(d.dir); }
     // Aynı klasörde birden fazla depo varsa o kök klasör de proje olarak eklenir: depoların tümü hakkında
     // (birbirleriyle ilişkisi, ortak arama vb.) oradan soru sorulabilir.
@@ -4642,29 +4693,19 @@ async function renderRepoTab() {
     const addRoot = Boolean(root) && inRoot >= 2;
     if (addRoot) { setCollapsed(pathKey(root), false); addProject(root); }
     // İndirilenler listeden düşer; olmayanlar yeniden denenebilsin diye kalır
-    urls.value = failed.map((f) => f.url).join('\n');
-    repoUi.url = urls.value;
-    if (done.length && !failed.length) {
-      repoUi.result = null;
-      linksDlg.close();
-      newSession(addRoot && done.length > 1 ? root : done[0].dir);
-      dom.input.value = addRoot && done.length > 1
-        ? T('Bu klasöre birden fazla depo indirdim ({names}) ve teknik biri değilim. Her birinin ne işe yaradığını ve birbirleriyle ilişkisini sade bir dille özetle.', { names: done.map((d) => d.name).join(', ') })
-        : T('Bu depoyu yeni indirdim ve teknik biri değilim. Ne işe yaradığını, klasör yapısını ve nereden başlamam gerektiğini sade bir dille özetle.');
-      autoGrow();
-      updateSendBtn();
-      return;
-    }
-    repoUi.result = { done, failed };
+    repoUi.url = failed.map((f) => f.url).join('\n');
+    // Sonuç pencerede kalır ("İndirildi: …" ve yeni oturum düğmesi); pencere bu arada kapatıldıysa yeniden açılınca görünür
+    const multi = addRoot && done.length > 1;
+    repoUi.result = { done, failed, open: done.length ? (multi ? root : done[0].dir) : '', multi, fresh: true };
     if (links.tab === 'repo') renderRepoTab();
-  } }, ...(repoUi.busy ? [el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor…') })] : [T('Depoları indir')]));
+  } }, T('Depoları indir'));
 
   const steps = el('ol', { class: 'links-steps' },
     el('li', { text: T('Depo (repository), bir projenin dosyalarının ve değişiklik geçmişinin tutulduğu yerdir. "İndirmek" (clone), onun bir kopyasını bilgisayarınıza alır; asıl depoya dokunmaz.') }),
     el('li', { text: info.bitbucket
       ? T('Aşağıdaki listeden depoları işaretleyin ya da depo sayfasındaki "Clone" (Kopyala) düğmesinden HTTPS adresini kopyalayıp yapıştırın. Birden fazla depo için her satıra bir adres yazın.')
       : T('Depo sayfasındaki "Clone" (Kopyala) düğmesinden HTTPS adresini kopyalayıp aşağıya yapıştırın; birden fazla depo için her satıra bir adres yazın. Bitbucket sekmesinden bağlantı kurarsanız depolar burada listelenir ve giriş otomatik yapılır.') }),
-    el('li', { text: T('"Depoları indir" deyin: depolar aşağıdaki klasöre iner, solda proje olarak eklenir ve ilkinde yeni bir oturum açılır.') }));
+    el('li', { text: T('"Depoları indir" deyin: depolar aşağıdaki klasöre iner ve solda proje olarak eklenir. Bitince sonuç burada görünür; tek tıkla, depoyu tanıtan hazır bir soruyla yeni oturum açabilirsiniz.') }));
 
   body.replaceChildren(...[
     steps,
@@ -4676,15 +4717,26 @@ async function renderRepoTab() {
     result,
   ].filter(Boolean));
   if (info.asked && gitNote) cloneBtn.scrollIntoView({ block: 'nearest' }); // açıklama düğmenin hemen üstünde: ikisi de görünür
+  repoUi.els = { cloneBtn, result };
   const res = repoUi.result;
-  if (res) {
+  if (repoUi.busy) {
+    drawRepoProgress();
+  } else if (res) {
     result.hidden = false;
     result.className = `links-result ${res.failed?.length ? 'err' : 'ok'}`;
     result.replaceChildren(...[
       ...(res.done || []).map((d) => el('div', { class: 'repo-ok', text: T('İndirildi: {name} → {dir}', d) })),
       ...(res.failed || []).map((f) => el('div', { text: T('Olmadı ({name}): {error}', f) })),
-      res.failed?.length ? askErrorButton(T('Depo indirme'), res.failed[0].error) : null,
+      res.open ? el('div', { text: T('İndirilen depolar solda proje olarak eklendi. Yeni oturum açarsanız depoyu tanıtan hazır bir soru yazılır; göndermeden önce düzenleyebilirsiniz.') }) : null,
+      (res.open || res.failed?.length) ? el('div', { class: 'links-actions' },
+        res.open ? el('button', { class: 'btn primary', type: 'button', text: T('Yeni oturum aç'), onclick: () => openDownloaded(res) }) : null,
+        res.failed?.length ? askErrorButton(T('Depo indirme'), res.failed[0].error) : null) : null,
     ].filter(Boolean));
+  }
+  // Süren indirme ya da yeni biten sonuç görünür olsun (sekme seçilince liste başa sarılır; ondan sonra kaydırılır)
+  if (repoUi.busy || res?.fresh) {
+    if (res && linksDlg.open) res.fresh = false; // pencere kapalıyken bittiyse ilk açılışta gösterilir
+    requestAnimationFrame(() => { if (result.isConnected) result.scrollIntoView({ block: 'nearest' }); });
   }
   $('#linksNote').textContent = T('İndirme, bilgisayarınızdaki Git ile yapılır. Bitbucket bağlıysa kayıtlı API anahtarı yalnızca bu indirme için kullanılır; sonraki çekme/gönderme işlemlerinde Git kendi giriş penceresini açabilir.');
 }

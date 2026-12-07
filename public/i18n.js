@@ -1013,13 +1013,26 @@ export const EN = {
   "Bağlı Bitbucket'tan seçin (birden fazla işaretleyebilirsiniz)": 'Choose from the connected Bitbucket (you can tick more than one)',
   'Depoları indir': 'Download repositories',
   'Önce en az bir depo adresi girin ya da listeden seçin.': 'Enter at least one repository address or choose from the list first.',
-  'İndiriliyor ({i}/{n}): {name}… Büyük depolarda birkaç dakika sürebilir.': 'Downloading ({i}/{n}): {name}… Large repositories can take a few minutes.',
+  'İndiriliyor ({i}/{n}): {name}': 'Downloading ({i}/{n}): {name}',
+  'Sunucu hazırlıyor': 'Server is preparing',
+  'Dosyalar alınıyor': 'Receiving files',
+  'İşleniyor': 'Processing',
+  'Dosyalar yazılıyor': 'Writing files',
+  'Sürüyor': 'In progress',
+  '%{p}': '{p}%',
+  'Büyük depolarda birkaç dakika sürebilir. Bu pencereyi kapatabilirsiniz: indirme arkada sürer, biten depolar solda proje olarak belirir.':
+    'Large repositories can take a few minutes. You can close this window: the download continues in the background and finished repositories appear as projects on the left.',
+  'Henüz ilerleme yok. Git bir giriş penceresi açmış olabilir (Atölye\'nin arkasında kalmış olabilir); açıldıysa orada giriş yapın.':
+    'No progress yet. Git may have opened a sign-in window (it may be behind Atölye); if it did, sign in there.',
+  'İndirilen depolar solda proje olarak eklendi. Yeni oturum açarsanız depoyu tanıtan hazır bir soru yazılır; göndermeden önce düzenleyebilirsiniz.':
+    'The downloaded repositories were added as projects on the left. If you open a new session, a ready-made question introducing the repository is written; you can edit it before sending.',
+  'Yeni oturum aç': 'Open a new session',
   'Aşağıdaki listeden depoları işaretleyin ya da depo sayfasındaki "Clone" (Kopyala) düğmesinden HTTPS adresini kopyalayıp yapıştırın. Birden fazla depo için her satıra bir adres yazın.':
     'Tick repositories in the list below, or copy the HTTPS address from the "Clone" button on the repository page and paste it. For several repositories, put one address per line.',
   'Depo sayfasındaki "Clone" (Kopyala) düğmesinden HTTPS adresini kopyalayıp aşağıya yapıştırın; birden fazla depo için her satıra bir adres yazın. Bitbucket sekmesinden bağlantı kurarsanız depolar burada listelenir ve giriş otomatik yapılır.':
     'Copy the HTTPS address from the "Clone" button on the repository page and paste it below; for several repositories, put one address per line. If you connect Bitbucket in its tab, repositories are listed here and sign-in is automatic.',
-  '"Depoları indir" deyin: depolar aşağıdaki klasöre iner, solda proje olarak eklenir ve ilkinde yeni bir oturum açılır.':
-    'Click "Download repositories": they are downloaded into the folder below, added as projects on the left, and a new session opens in the first one.',
+  '"Depoları indir" deyin: depolar aşağıdaki klasöre iner ve solda proje olarak eklenir. Bitince sonuç burada görünür; tek tıkla, depoyu tanıtan hazır bir soruyla yeni oturum açabilirsiniz.':
+    'Click "Download repositories": they are downloaded into the folder below and added as projects on the left. When it finishes the result is shown here; with one click you can open a new session with a ready-made question introducing the repository.',
   'Depo adresleri (her satıra bir tane)': 'Repository addresses (one per line)',
   'Her depo bu klasörün içinde kendi adıyla bir alt klasöre iner.': 'Each repository goes into a subfolder with its own name inside this folder.',
   'İndirildi: {name} → {dir}': 'Downloaded: {name} → {dir}',

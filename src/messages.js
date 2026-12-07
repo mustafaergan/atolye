@@ -104,6 +104,17 @@ export const EN = {
   'Git bu bilgisayarda bulunamadı. https://git-scm.com adresinden kurup yeniden deneyin.': 'Git was not found on this computer. Install it from https://git-scm.com and try again.',
   'Bu klasör zaten var: {dir}. Depo daha önce indirilmiş olabilir; soldan "Klasör ekle" ile açabilirsiniz.':
     'This folder already exists: {dir}. The repository may have been downloaded before; you can open it with "Add folder" on the left.',
+  'Bu depo şu anda indiriliyor; bitmesini bekleyin.': 'This repository is being downloaded right now; wait for it to finish.',
+  'Bitbucket, kayıtlı API anahtarını bu depo için kabul etmedi (süresi dolmuş ya da bu depoya yetkisi olmayabilir). Bağlantılar > Bitbucket sekmesinden bağlantıyı sınayın ya da anahtarı yenileyin.':
+    'Bitbucket did not accept the saved API key for this repository (it may have expired or may not have access to this repository). Test the connection on the Connections > Bitbucket tab or renew the key.',
+  'Bu depo giriş istiyor ve Git giriş yapamadı. Depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun; giriş kendiliğinden yapılır.':
+    'This repository requires sign-in and Git could not sign in. If the repository is on Bitbucket, set up the connection on the Connections > Bitbucket tab; sign-in then happens automatically.',
+  'İndirme {n} dakikadır ilerlemediği için durduruldu. Ağ bağlantınızı (VPN) denetleyip yeniden deneyin.':
+    'The download was stopped because it made no progress for {n} minutes. Check your network connection (VPN) and try again.',
+  'İndirme {n} dakikadır ilerlemediği için durduruldu. Git bir giriş penceresi açıp beklemiş olabilir: depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun, giriş kendiliğinden yapılır. Ağ bağlantınızı (VPN) da denetleyin.':
+    'The download was stopped because it made no progress for {n} minutes. Git may have opened a sign-in window and waited: if the repository is on Bitbucket, set up the connection on the Connections > Bitbucket tab and sign-in happens automatically. Also check your network connection (VPN).',
+  'İndirme {n} dakikada bitmediği için durduruldu. Depo çok büyük ya da ağ çok yavaş olabilir; yeniden deneyin.':
+    'The download was stopped because it did not finish in {n} minutes. The repository may be very large or the network very slow; try again.',
   'Cevap JSON olarak okunamadı': 'The response could not be parsed as JSON',
   'Beklenmeyen cevap biçimi ({ items: [...] } bekleniyordu)': 'Unexpected response format (expected { items: [...] })',
   "{name} beklenmedik şekilde kapandı": "{name} closed unexpectedly",

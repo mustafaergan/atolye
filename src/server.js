@@ -143,7 +143,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Sürmekte olan güncellemenin adımı: ekranda gösterilir, her yeni adım ve uzun süren adım kayda yazılır
     step: (since) => updateLogStep(path.join(ROOT, 'atolye-guncelle.log'), since),
   });
-  const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive();
+  const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive()
+    && !repo.activeClones().length; // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT
     ? null
     : createAutoUpdater({ journey, check: () => checkUpdate(), apply: () => applyUpdate(), isIdle });
@@ -264,13 +265,27 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.post('/api/repo/clone', wrap(async (req, res) => {
     const lang = req.query.lang;
     const r = await repo.cloneRepo({ url: req.body?.url, parent: req.body?.parent, bitbucketCfg: integrations.config('bitbucket') });
-    console.log(`[depo] indirme: ${r.ok ? `tamam → ${r.dir}` : `olmadı (${r.code}) ${r.error || ''}`}`);
+    console.log(`[depo] indirme: ${r.ok ? `tamam → ${r.dir}` : `olmadı (${r.code}) ${r.error || (r.minutes ? `${r.minutes} dk` : '')}`}`);
     if (r.ok) store.addProject(r.dir);
     else if (r.code === 'bad-url') r.error = msg(lang, 'Geçerli bir depo adresi girin (ör. https://…/depo-adi.git)');
     else if (r.code === 'no-git') r.error = msg(lang, 'Git bu bilgisayarda bulunamadı. https://git-scm.com adresinden kurup yeniden deneyin.');
     else if (r.code === 'exists') r.error = msg(lang, 'Bu klasör zaten var: {dir}. Depo daha önce indirilmiş olabilir; soldan "Klasör ekle" ile açabilirsiniz.', { dir: r.dir });
+    else if (r.code === 'busy') r.error = msg(lang, 'Bu depo şu anda indiriliyor; bitmesini bekleyin.');
+    else if (r.code === 'auth') {
+      // Git'in kendi satırı da eklenir ("Bu hatayı yapay zekâya sor" ve destek için)
+      const git = String(r.error || '').split('\n').pop();
+      r.error = `${msg(lang, r.keyUsed
+        ? 'Bitbucket, kayıtlı API anahtarını bu depo için kabul etmedi (süresi dolmuş ya da bu depoya yetkisi olmayabilir). Bağlantılar > Bitbucket sekmesinden bağlantıyı sınayın ya da anahtarı yenileyin.'
+        : 'Bu depo giriş istiyor ve Git giriş yapamadı. Depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun; giriş kendiliğinden yapılır.')}${git ? ` (Git: ${git})` : ''}`;
+    } else if (r.code === 'stalled') {
+      r.error = msg(lang, r.keyUsed
+        ? 'İndirme {n} dakikadır ilerlemediği için durduruldu. Ağ bağlantınızı (VPN) denetleyip yeniden deneyin.'
+        : 'İndirme {n} dakikadır ilerlemediği için durduruldu. Git bir giriş penceresi açıp beklemiş olabilir: depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun, giriş kendiliğinden yapılır. Ağ bağlantınızı (VPN) da denetleyin.', { n: r.minutes });
+    } else if (r.code === 'timeout') r.error = msg(lang, 'İndirme {n} dakikada bitmediği için durduruldu. Depo çok büyük ya da ağ çok yavaş olabilir; yeniden deneyin.', { n: r.minutes });
     res.json(r);
   }));
+  // Süren indirmelerin ilerlemesi (arayüz indirme sırasında sorar)
+  app.get('/api/repo/indirmeler', wrap(async (_req, res) => res.json({ indirmeler: repo.activeClones() })));
 
   // Test otomasyonu bağlantısı (bkz. testauto.js): depo klasörü ve çalıştırma komutu
   app.get('/api/testauto/detect', wrap(async (req, res) => res.json(testauto.detect(String(req.query.dir || '')))));

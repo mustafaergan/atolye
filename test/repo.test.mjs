@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { authHeaderFor, cloneRepo, gitDirs, gitVersion, repoName, validRepoUrl } from '../src/repo.js';
+import http from 'node:http';
+import net from 'node:net';
+import { execFileSync } from 'node:child_process';
+import { activeClones, authHeaderFor, cloneRepo, gitDirs, gitVersion, parseProgress, repoName, validRepoUrl } from '../src/repo.js';
 
 test('depo adresi denetimi ve klasör adı', () => {
   assert.equal(repoName('https://bitbucket.ornek.com/scm/abc/depo-adi.git'), 'depo-adi');
@@ -72,4 +75,111 @@ test('git hatası anlaşılır döner ve yarım klasör bırakmaz; var olan klas
   fs.mkdirSync(path.join(parent, 'ornek-depo'), { recursive: true });
   const again = await cloneRepo({ url: 'https://127.0.0.1:9/yok/ornek-depo.git', parent });
   assert.equal(again.code, 'exists');
+});
+
+test('git ilerleme satırları: aşama ve yüzde okunur, diğer satırlar ilerleme sayılmaz', () => {
+  assert.deepEqual(parseProgress('remote: Counting objects: 100% (120/120), done.'), { asama: 'hazirlik', yuzde: 100 });
+  assert.deepEqual(parseProgress('remote: Enumerating objects: 4521, done.'), { asama: 'hazirlik', yuzde: null });
+  assert.deepEqual(parseProgress('Receiving objects:  45% (450/1000), 1.20 MiB | 600.00 KiB/s'), { asama: 'aliniyor', yuzde: 45 });
+  assert.deepEqual(parseProgress('Resolving deltas:   7% (7/100)'), { asama: 'isleniyor', yuzde: 7 });
+  assert.deepEqual(parseProgress('Updating files: 100% (2000/2000), done.'), { asama: 'yaziliyor', yuzde: 100 });
+  // Git başka dilde yazarsa da yüzde tanınır
+  assert.deepEqual(parseProgress('Nesneler alınıyor:  12% (12/100)'), { asama: 'suruyor', yuzde: 12 });
+  for (const l of ["Cloning into 'depo'...", 'fatal: Authentication failed for https://x/y.git', 'remote: Total 10 (delta 2), reused 3', '']) assert.equal(parseProgress(l), null, l);
+});
+
+// Yerel deneme sunucuları (gerçek ağa çıkılmaz). Git'in sistem/kullanıcı ayarları okunmaz: giriş yardımcısı (Git
+// Credential Manager) devreye girip pencere açamaz, sonuç her bilgisayarda aynıdır.
+function isolatedGit(t, tmp) {
+  const keep = Object.fromEntries(['GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL'].map((k) => [k, process.env[k]]));
+  const empty = path.join(tmp, 'bos.gitconfig');
+  fs.writeFileSync(empty, '');
+  Object.assign(process.env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: empty });
+  t.after(() => { for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+}
+const listen = (srv) => new Promise((r) => srv.listen(0, '127.0.0.1', () => r(srv.address().port)));
+
+test('indirme: süren indirme listelenir, aynı depo ikinci kez başlatılamaz, bitince liste boşalır', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  // Kaynak depo ve onun "sunucudaki" kopyası (git'in düz dosya protokolüyle sunulur)
+  const src = path.join(tmp, 'kaynak');
+  const bare = path.join(tmp, 'sunucu', 'ornek.git');
+  fs.mkdirSync(src, { recursive: true });
+  fs.writeFileSync(path.join(src, 'BENIOKU.md'), 'merhaba\n');
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Deneme', '-c', 'user.email=deneme@example.com', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd, stdio: 'pipe' });
+  git(src, 'init', '-q');
+  git(src, 'add', '.');
+  git(src, 'commit', '-q', '-m', 'ilk');
+  git(tmp, 'clone', '-q', '--bare', src, bare);
+  git(bare, 'update-server-info');
+  let seen = null;
+  const srv = http.createServer((req, res) => {
+    seen ||= activeClones(); // indirme sürerken sunucunun gördüğü liste
+    const file = path.join(bare, decodeURIComponent(req.url.split('?')[0].replace('/scm/abc/ornek.git', '')));
+    if (!file.startsWith(bare) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return res.end(); }
+    setTimeout(() => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(fs.readFileSync(file)); }, 60);
+  });
+  const port = await listen(srv);
+  t.after(() => srv.close());
+  const url = `http://127.0.0.1:${port}/scm/abc/ornek.git`;
+  const parent = path.join(tmp, 'hedef');
+  const first = cloneRepo({ url, parent });
+  await new Promise((r) => setTimeout(r, 30)); // ilki kaydını yazsın (git aranır)
+  for (let i = 0; i < 100 && !activeClones().length; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(await cloneRepo({ url, parent }), { ok: false, code: 'busy', dir: path.join(parent, 'ornek') });
+  const r = await first;
+  assert.deepEqual(r, { ok: true, dir: path.join(parent, 'ornek') });
+  assert.equal(fs.readFileSync(path.join(parent, 'ornek', 'BENIOKU.md'), 'utf8').trim(), 'merhaba');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].name, 'ornek');
+  assert.equal(seen[0].girisli, false);
+  assert.equal(activeClones().length, 0, 'bitince liste boşalır (otomatik güncelleme artık bekletilmez)');
+});
+
+test('indirme: sunucu cevap vermezse süresiz beklenmez; durdurulur, yarım klasör kalmaz, yeniden denenebilir', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const sockets = new Set();
+  const srv = net.createServer((s) => { sockets.add(s); s.on('error', () => {}); }); // bağlantıyı kabul eder, hiçbir şey yazmaz
+  const port = await listen(srv);
+  t.after(() => { for (const s of sockets) s.destroy(); srv.close(); });
+  const parent = path.join(tmp, 'hedef');
+  const t0 = Date.now();
+  const r = await cloneRepo({ url: `http://127.0.0.1:${port}/scm/abc/sessiz.git`, parent, idleMs: 1200 });
+  assert.deepEqual(r, { ok: false, code: 'stalled', keyUsed: false, minutes: 1 });
+  assert.ok(Date.now() - t0 < 15_000, 'kısa sürede döner');
+  assert.equal(fs.existsSync(path.join(parent, 'sessiz')), false, 'yarım klasör kaldırıldı');
+  assert.equal(activeClones().length, 0);
+});
+
+test('indirme: kayıtlı anahtar reddedilirse giriş penceresi beklenmez, hemen "giriş kabul edilmedi" döner', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const auth = [];
+  const srv = http.createServer((req, res) => {
+    auth.push(req.headers.authorization || '');
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="deneme"', 'content-type': 'text/plain' });
+    res.end('giris gerekli');
+  });
+  const port = await listen(srv);
+  t.after(() => srv.close());
+  const url = `http://127.0.0.1:${port}/scm/abc/gizli.git`;
+  const parent = path.join(tmp, 'hedef');
+  const t0 = Date.now();
+  const r = await cloneRepo({ url, parent, bitbucketCfg: { url: `http://127.0.0.1:${port}`, token: 'DENEME-ANAHTARI' } });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'auth');
+  assert.equal(r.keyUsed, true);
+  assert.ok(!r.error.includes('DENEME-ANAHTARI'), 'anahtar hata metnine girmez');
+  assert.ok(Date.now() - t0 < 15_000, 'kısa sürede döner');
+  assert.equal(auth[0], 'Bearer DENEME-ANAHTARI', 'anahtar gönderildi');
+  assert.equal(fs.existsSync(path.join(parent, 'gizli')), false);
+  // Bağlantı yokken de (anahtarsız) giriş isteyen depo anlaşılır kodla döner
+  const r2 = await cloneRepo({ url, parent });
+  assert.equal(r2.code, 'auth');
+  assert.equal(r2.keyUsed, false);
 });

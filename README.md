@@ -530,6 +530,11 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
 - **İlk repom** sekmesi, ilk kez depo indirecekler içindir: depo adreslerini yapıştırıp (Bitbucket bağlıysa listeden
   işaretleyip) **Depoları indir** demek yeterli; birden fazla depo aynı anda seçilebilir. Depolar `~/repos` altına iner ve ayrı ayrı proje
   olarak eklenir; aynı klasörde birden fazla depo olunca o kök klasör de proje olarak eklenir (depoların tümü hakkında oradan soru sorulur).
+  İndirme sürerken düğmede ve altında hangi deponun indiği, aşaması, yüzdesi ve geçen süre görünür; başka sekmeye bakılsa
+  ya da pencere kapatılsa da indirme sürer, geri dönünce aynı satır görünür. Bitince sonuç pencerede kalır ("İndirildi: …");
+  **Yeni oturum aç** düğmesi depoyu tanıtan hazır bir soruyla oturum açar. Beş dakika hiç ilerlemeyen indirme durdurulur ve
+  nedeni söylenir; kayıtlı Bitbucket anahtarı reddedilirse Git'in giriş penceresi beklenmez, hata hemen gösterilir. İndirme
+  sürerken otomatik güncelleme ve otomatik yedekleme başlamaz.
   İndirme için Git gerekir; bulunamazsa açıklaması düğmenin üstünde çıkar. Git (ya da başka bir program) Atölye açıkken
   kurulduysa Atölye'yi yeniden başlatmak gerekmez: Windows'un güncel PATH ayarı açılışta, yeni oturum açılırken ve Git
   aranırken kayıt defterinden okunur, eksik klasörler çalışan Atölye'nin PATH'ine eklenir (`ATOLYE_PATH_YENILE=0` kapatır).
