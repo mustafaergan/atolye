@@ -41,6 +41,19 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 
 ## Kurulum
 
+### Hazır paket: indir ve kur (Windows ve Mac)
+
+Node.js, Git ya da npm erişimi gerekmez; paket kendi Node.js'ini ve kütüphanelerini içinde getirir.
+
+| Sistem | İndir | Kurulum |
+|---|---|---|
+| Windows | [Atolye-tam-windows.zip](https://github.com/mustafaergan/atolye/releases/latest/download/Atolye-tam-windows.zip) | Zip'i çıkarın, `Kur.bat`'a çift tıklayın |
+| macOS (Apple işlemci ve Intel) | [Atolye-tam-mac.zip](https://github.com/mustafaergan/atolye/releases/latest/download/Atolye-tam-mac.zip) | Zip'i çıkarın; Terminal'de `bash ` yazıp `Kur.command`'ı pencereye sürükleyin, Enter'a basın |
+
+Bağlantılar her zaman en son sürümü indirir; sürümlerin listesi [Releases](https://github.com/mustafaergan/atolye/releases)
+sayfasındadır. Kurulu Atölye kendini günceller, yani paket yalnızca ilk kurulum için gerekir. Ayrıntılı adımlar zip'in
+içindeki `KURULUM.txt` dosyasındadır; kurulum sihirbazı aşağıda "Paket ile dağıtım" başlığında anlatılır.
+
 ### Windows: tek komutla (önerilen)
 
 PowerShell'de:
@@ -75,7 +88,14 @@ Git ya da GitHub erişimi olmayan kullanıcılar için tek dosyalık zip paketi 
 ```bash
 npm run paket            # hafif paket: dist/Atolye-<sürüm>.zip (~0,1 MB; kurulumda npm erişimi gerekir)
 npm run paket:tam        # tam paket:     dist/Atolye-<sürüm>-tam-windows.zip (~46 MB) ve -tam-mac.zip (~84 MB); npm erişimi gerekmez, Windows'ta hazırlayın
+npm run yayin            # iki tam paketi GitHub Release olarak yayınlar (GitHub CLI gerekir); önce denemek için: npm run yayin -- --dene
 ```
+
+`npm run yayin`, yayınlanmış sürümün iki tam paketini `v<sürüm>` etiketiyle GitHub Release'e yükler ve indirme
+bağlantılarını yazar. Dosyalar Release'e sürüm numarası olmadan yüklenir (`Atolye-tam-windows.zip`, `Atolye-tam-mac.zip`);
+yukarıdaki "Hazır paket" bağlantıları bu yüzden her sürümde aynı kalır. Paketler o sürümden değilse, ikisi aynı commit'ten
+üretilmemişse ya da o commit henüz yayın dalına gönderilmemişse yayınlamaz. Release zaten varsa `npm run yayin -- --yenile`
+paketleri yeniden yükler.
 
 Kullanıcı zip'i çıkarıp **`Kur.bat`**'a çift tıklar: Atölye `%LOCALAPPDATA%\Atolye` klasörüne kurulur, masaüstü
 kısayolu ve Windows açılışında başlatma eklenir (Node.js kurulu olmalıdır; Git gerekmez). Güncellemek için yeni
