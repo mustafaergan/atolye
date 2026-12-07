@@ -104,6 +104,27 @@ test('arka arkaya iki oturum istenince son istenen açılır', async () => {
   ws.close();
 });
 
+test('Copilot CLI yokken Copilot oturumu istenince hata gösterilir ve arayüz kuruluma yönlendirilir', async () => {
+  const saved = process.env.COPILOT_CLI_PATH;
+  process.env.COPILOT_CLI_PATH = path.join(os.tmpdir(), 'atolye-olmayan-klasor', 'copilot.exe');
+  try {
+    const { ws, events } = await connect();
+    send(ws, { type: 'open', new: true, engine: 'copilot' });
+    await until(() => events.some((e) => e.type === 'error'));
+    const err = events.find((e) => e.type === 'error');
+    assert.match(err.message, /^GitHub Copilot CLI bulunamadı\. Kurmak için: npm install -g @github\/copilot/);
+    assert.equal(err.install, 'copilot', 'arayüz hatanın altında kurulum kartını gösterir');
+    assert.equal(events.filter((e) => e.type === 'opened').length, 0);
+    // Başka bir hata kuruluma yönlendirmez
+    send(ws, { type: 'open', new: true, cwd: path.join(os.tmpdir(), 'atolye-olmayan-klasor') });
+    await until(() => events.filter((e) => e.type === 'error').length === 2);
+    assert.equal(events.filter((e) => e.type === 'error')[1].install, undefined);
+    ws.close();
+  } finally {
+    if (saved === undefined) delete process.env.COPILOT_CLI_PATH; else process.env.COPILOT_CLI_PATH = saved;
+  }
+});
+
 test('favori oturum: yıldız diske yazılır, açık sekmelere duyurulur; oturum silinince favoriden de çıkar', async () => {
   // fetch yerine node:http: fetch'in açık tuttuğu bağlantılar Windows'ta --test-force-exit kapanışını düşürüyor
   const call = (method, p, body) => new Promise((resolve, reject) => {

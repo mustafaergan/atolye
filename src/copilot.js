@@ -313,7 +313,7 @@ export class CopilotSession {
   start() {
     this.ready = this.#boot().catch((err) => {
       if (!this.closed) {
-        this.emit({ type: 'error', message: this.acp ? acpError(err, this.lang, this.agentName) : friendlyError(err, this.lang), ...(!this.acp && needsLogin(err) ? { login: 'copilot' } : {}) });
+        this.emit({ type: 'error', message: this.acp ? acpError(err, this.lang, this.agentName) : friendlyError(err, this.lang), ...(!this.acp && needsLogin(err) ? { login: 'copilot' } : {}), ...(!this.acp && needsInstall(err) ? { install: 'copilot' } : {}) });
         this.emit({ type: 'session_ended' });
       }
       this.closed = true;
@@ -919,6 +919,16 @@ export function needsLogin(err) {
   return /not authorized to use this Copilot|\b403\b|permission_denied|auth|login|401/i.test(text);
 }
 
+/**
+ * Hata, Copilot CLI kurularak çözülebilecek türden mi? (program bu bilgisayarda bulunamadı) Böyle bir hatayla birlikte
+ * arayüze `install: 'copilot'` gider; arayüz hatanın altında kurulum kartını gösterir (motor seçicide Copilot'a
+ * tıklanınca çıkan kartla aynı).
+ */
+const NOT_FOUND = /ENOENT|is not recognized|tanınmıyor|command not found|copilot bulunamad|copilot: not found/i;
+export function needsInstall(err) {
+  return NOT_FOUND.test(String(err?.message || err));
+}
+
 // ---------- Arayüzden kurulum: "npm install -g @github/copilot" ----------
 // İlk kurulumda Copilot atlandıysa terminale dönmek gerekmesin diye. Yalnızca kullanıcı arayüzde onaylayınca çalışır.
 // Bağlantılar > Proxy'deki ayar ve işletim sisteminin sertifika deposu kullanılır (bkz. browser-check.js npmEnv).
@@ -1011,7 +1021,7 @@ function acpError(err, lang, name) {
 
 function friendlyError(err, lang) {
   const text = String(err?.message || err);
-  if (/ENOENT|is not recognized|tanınmıyor|command not found|copilot bulunamad|copilot: not found/i.test(text))
+  if (needsInstall(err))
     return msg(lang, 'GitHub Copilot CLI bulunamadı. Kurmak için: npm install -g @github/copilot ({error})', { error: text });
   if (/timed out|timeout|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up/i.test(text))
     return msg(lang, "Copilot, GitHub sunucularına ulaşamadı (zaman aşımı). Şirket ağı ya da proxy engelliyor olabilir: bir terminalde 'copilot' çalıştırıp aynı sorunun orada da olup olmadığına bakın; proxy gerekiyorsa Atölye'nin .env dosyasına HTTPS_PROXY ekleyip Atölye'yi yeniden başlatın. ({error})", { error: text.slice(0, 200) });

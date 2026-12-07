@@ -739,7 +739,7 @@ function handleEvent(ev) {
     case 'effort': $('#effortSelect').value = ev.effort || ''; return;
     case 'credits': state.credits = ev.credits; return updateStatus();
     case 'capabilities': return setCapabilities(ev);
-    case 'error': clearTimeout(openWatch); setBusy(false); state.turnFailed = true; $('.boot-notice', dom.messages)?.remove(); notice(ev.message); if (ev.login === 'copilot') offerCopilotLogin(); return;
+    case 'error': clearTimeout(openWatch); setBusy(false); state.turnFailed = true; $('.boot-notice', dom.messages)?.remove(); notice(ev.message); if (ev.login === 'copilot') offerCopilotLogin(); if (ev.install === 'copilot') offerCopilotInstall(true); return;
     case 'opened': applyOpened(ev); maybeOfferCopilotInstall(); return;
     case 'context': return onContext(ev);
     case 'live': return onLiveList(ev.sessions || []);

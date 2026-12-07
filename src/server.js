@@ -1205,7 +1205,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       if (engine === 'yerel' && !settings.localConfig()) throw new Error(msg(lang, 'Yerel LLM ayarlı değil. Ayarlar > Yerel LLM bölümünden sunucu adresini ve modeli girin.'));
       if (engine === 'copilot') {
         const cp = await detectCopilot();
-        if (!cp.available) throw new Error(msg(lang, 'GitHub Copilot CLI bulunamadı. Kurmak için: npm install -g @github/copilot ({error})', { error: cp.error }));
+        // Hata gösterilir, arayüz altına kurulum kartını koyar (install: 'copilot')
+        if (!cp.available) throw Object.assign(new Error(msg(lang, 'GitHub Copilot CLI bulunamadı. Kurmak için: npm install -g @github/copilot ({error})', { error: cp.error })), { install: 'copilot' });
       }
       // Konuşmanın tamamıyla başka yerel modele geçiş: iki model de Atölye'nin motorunda çalıştığı için aynı oturum
       // kaydı yeni modelle yeniden açılır (özet değil, bütün bağlam). Açık oturum kapatılır; işlem sürüyorsa geçilmez.
@@ -1347,7 +1348,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       } catch {
         return;
       }
-      const onError = (err) => emit({ type: 'error', message: String(err?.message || err) });
+      const onError = (err) => emit({ type: 'error', message: String(err?.message || err), ...(err?.install ? { install: err.install } : {}) });
       if (m.type === 'send') chain = chain.then(() => handle(m)).catch(onError);
       else handle(m).catch(onError);
     });

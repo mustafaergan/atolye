@@ -339,6 +339,15 @@ test('arayüzden giriş: kod ve adres okunur, bitince durum done olur; hata ve i
   assert.ok(!needsLogin(new Error('spawn copilot ENOENT')));
 });
 
+test('Copilot CLI bulunamadığında hata kuruluma yönlendirir; giriş ya da ağ hatası yönlendirmez', async () => {
+  const { needsInstall } = await import('../src/copilot.js');
+  assert.ok(needsInstall(new Error('spawn copilot ENOENT')));
+  assert.ok(needsInstall(new Error("'copilot' is not recognized as an internal or external command")));
+  assert.ok(needsInstall(new Error('sh: 1: copilot: not found')));
+  assert.ok(!needsInstall(new Error('Authentication required')));
+  assert.ok(!needsInstall(new Error('Request timed out')));
+});
+
 test('arayüzden kurulum: komut bitince Copilot yeniden aranır; bulunduysa done', async () => {
   const { startInstall, installStatus } = await import('../src/copilot.js');
   assert.equal(installStatus().status, 'idle');
