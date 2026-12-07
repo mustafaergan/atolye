@@ -4598,9 +4598,23 @@ async function renderRepoTab() {
       el('div', { class: 'links-row' }, project, listBtn), repoUi.repos ? filter : null, list);
   }
 
-  const cloneBtn = el('button', { class: 'btn primary', type: 'button', text: T('Depoları indir'), disabled: !info.git || repoUi.busy, onclick: async () => {
+  // Git bulunamadıysa açıklama düğmenin hemen üstünde durur ve düğme kapatılmaz (uzun formda açıklama yukarıda kalıyor,
+  // düğmeye neden basılamadığı anlaşılmıyordu). Basınca Git yeniden aranır: bu arada kurulduysa indirme doğrudan başlar.
+  const gitNote = info.git ? null : el('div', { class: 'links-result err' },
+    el('span', { text: `${T('Git bu bilgisayarda bulunamadı. Depo indirmek için gerekir; şu adresten kurun, sonra "Depoları indir" düğmesine yeniden basın:')} ` }),
+    el('a', { href: 'https://git-scm.com/download/win', target: '_blank', rel: 'noopener noreferrer', text: 'https://git-scm.com/download/win' }),
+    info.asked ? el('div', { text: T('Yeniden bakıldı: Git hâlâ bulunamıyor. Kurulum yeni bittiyse birkaç saniye sonra yeniden deneyin.') }) : null);
+  const cloneBtn = el('button', { class: 'btn primary', type: 'button', disabled: repoUi.busy, onclick: async () => {
     const todo = lines();
     if (!todo.length) { repoUi.result = { failed: [{ name: T('Depo indirme'), error: T('Önce en az bir depo adresi girin ya da listeden seçin.') }] }; return renderRepoTab(); }
+    if (!repoUi.info.git) {
+      cloneBtn.disabled = true;
+      cloneBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('Git aranıyor…') }));
+      const fresh = await fetch('/api/repo/info').then((r) => r.json()).catch(() => null);
+      if (fresh) repoUi.info = fresh;
+      if (!repoUi.info.git) { repoUi.info.asked = true; repoUi.result = null; if (links.tab === 'repo') renderRepoTab(); return; }
+      gitNote?.remove();
+    }
     repoUi.busy = true;
     cloneBtn.disabled = true;
     result.hidden = false;
@@ -4642,7 +4656,7 @@ async function renderRepoTab() {
     }
     repoUi.result = { done, failed };
     if (links.tab === 'repo') renderRepoTab();
-  } });
+  } }, ...(repoUi.busy ? [el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor…') })] : [T('Depoları indir')]));
 
   const steps = el('ol', { class: 'links-steps' },
     el('li', { text: T('Depo (repository), bir projenin dosyalarının ve değişiklik geçmişinin tutulduğu yerdir. "İndirmek" (clone), onun bir kopyasını bilgisayarınıza alır; asıl depoya dokunmaz.') }),
@@ -4653,15 +4667,14 @@ async function renderRepoTab() {
 
   body.replaceChildren(...[
     steps,
-    info.git ? null : el('div', { class: 'links-result err' },
-      el('span', { text: `${T('Git kurulu değil. Depo indirmek için gerekir; şu adresten kurup Atölye\'yi yeniden başlatın:')} ` }),
-      el('a', { href: 'https://git-scm.com/download/win', target: '_blank', rel: 'noopener noreferrer', text: 'https://git-scm.com/download/win' })),
     picker,
     el('label', { class: 'links-field' }, el('span', { text: T('Depo adresleri (her satıra bir tane)') }), urls),
     el('label', { class: 'links-field' }, el('span', { text: T('İndirileceği klasör') }), parent, el('small', { text: T('Her depo bu klasörün içinde kendi adıyla bir alt klasöre iner.') })),
+    gitNote,
     el('div', { class: 'links-actions' }, cloneBtn, helpButton('repo')),
     result,
   ].filter(Boolean));
+  if (info.asked && gitNote) cloneBtn.scrollIntoView({ block: 'nearest' }); // açıklama düğmenin hemen üstünde: ikisi de görünür
   const res = repoUi.result;
   if (res) {
     result.hidden = false;

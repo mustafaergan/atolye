@@ -530,6 +530,9 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
 - **İlk repom** sekmesi, ilk kez depo indirecekler içindir: depo adreslerini yapıştırıp (Bitbucket bağlıysa listeden
   işaretleyip) **Depoları indir** demek yeterli; birden fazla depo aynı anda seçilebilir. Depolar `~/repos` altına iner ve ayrı ayrı proje
   olarak eklenir; aynı klasörde birden fazla depo olunca o kök klasör de proje olarak eklenir (depoların tümü hakkında oradan soru sorulur).
+  İndirme için Git gerekir; bulunamazsa açıklaması düğmenin üstünde çıkar. Git (ya da başka bir program) Atölye açıkken
+  kurulduysa Atölye'yi yeniden başlatmak gerekmez: Windows'un güncel PATH ayarı açılışta, yeni oturum açılırken ve Git
+  aranırken kayıt defterinden okunur, eksik klasörler çalışan Atölye'nin PATH'ine eklenir (`ATOLYE_PATH_YENILE=0` kapatır).
 - Her sekmede **Yapay zekâdan yardım al** düğmesi, hazır bir soruyla klasörsüz sohbet açar; bir hata çıktığında
   **Bu hatayı yapay zekâya sor** düğmesi hatayı soruya ekler.
 - Araçlar: `jira_search`, `jira_get_issue`, `jira_add_comment` (kayda yorum ekler; metin Jira'da yazıldığı gibi

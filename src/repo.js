@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { bitbucket, isCloud } from './atlassian.js';
+import { pathEkle, pathiYenile } from './ortam.js';
 
 const run = (cmd, args, opts) => new Promise((resolve) => {
   execFile(cmd, args, { windowsHide: true, ...opts }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') }));
@@ -13,9 +14,33 @@ const run = (cmd, args, opts) => new Promise((resolve) => {
 
 export const defaultParent = () => path.join(os.homedir(), 'repos');
 
-export async function gitVersion() {
+/** Git'in Windows kurulumunun yerleştiği bilinen klasörler (kurulumda "PATH'e ekle" seçilmemiş olabilir) */
+export function gitDirs(env = process.env) {
+  const p = path.win32;
+  const roots = [env.ProgramFiles, env.ProgramW6432, env['ProgramFiles(x86)']].filter(Boolean).map((r) => p.join(r, 'Git', 'cmd'));
+  if (env.LOCALAPPDATA) roots.push(p.join(env.LOCALAPPDATA, 'Programs', 'Git', 'cmd')); // yönetici izni olmadan yapılan kurulum
+  return [...new Set(roots)];
+}
+
+const askGit = async () => {
   const { err, stdout } = await run('git', ['--version'], { timeout: 10_000 });
   return err ? null : (stdout.match(/\d+\.\d+(\.\d+)?/)?.[0] || stdout.trim());
+};
+
+/**
+ * Kurulu Git'in sürümü (yoksa null). Git, Atölye açıldıktan sonra kurulduysa çalışan sürecin PATH'inde yoktur (bkz.
+ * ortam.js) ve "kurulu değil" görünürdü. Bulunamazsa önce Windows'un güncel PATH ayarına, sonra Git'in bilinen kurulum
+ * klasörlerine bakılır; bulunan klasör PATH'e eklenir, sonraki git çağrıları (indirme, oturumlardaki komutlar) onu görür.
+ */
+export async function gitVersion() {
+  let version = await askGit();
+  if (version || process.platform !== 'win32') return version;
+  if ((await pathiYenile()).length) version = await askGit();
+  if (version) return version;
+  const known = gitDirs().filter((d) => fs.existsSync(path.join(d, 'git.exe')));
+  if (!pathEkle(known).length) return null;
+  console.log(`[depo] Git PATH'te yok, kurulum klasöründe bulundu: ${known[0]}`);
+  return askGit();
 }
 
 /** Depo adresinden klasör adı: .../scm/abc/depo-adi.git → depo-adi */

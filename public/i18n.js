@@ -731,7 +731,9 @@ export const EN = {
     'Copy the HTTPS address from the "Clone" button on the repository page and paste it below. If you connect Bitbucket in its tab, repositories are listed here and sign-in is automatic.',
   '"Depoyu indir" deyin: depo aşağıdaki klasöre iner, solda proje olarak eklenir ve o klasörde yeni bir oturum açılır.':
     'Click "Download repository": it is downloaded into the folder below, added as a project on the left, and a new session opens in that folder.',
-  "Git kurulu değil. Depo indirmek için gerekir; şu adresten kurup Atölye'yi yeniden başlatın:": 'Git is not installed. It is needed to download repositories; install it from this address and restart Atölye:',
+  'Git bu bilgisayarda bulunamadı. Depo indirmek için gerekir; şu adresten kurun, sonra "Depoları indir" düğmesine yeniden basın:': 'Git was not found on this computer. It is needed to download repositories; install it from this address, then click "Download repositories" again:',
+  'Yeniden bakıldı: Git hâlâ bulunamıyor. Kurulum yeni bittiyse birkaç saniye sonra yeniden deneyin.': 'Checked again: Git still cannot be found. If the installation has just finished, try again in a few seconds.',
+  'Git aranıyor…': 'Looking for Git…',
   'Depo adresi': 'Repository address',
   'İndirileceği klasör': 'Download folder',
   'Depo bu klasörün içinde kendi adıyla bir alt klasöre iner.': 'The repository goes into a subfolder with its own name inside this folder.',

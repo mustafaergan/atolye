@@ -57,6 +57,7 @@ import { msg, normalizeLang } from './messages.js';
 import * as motorlar from './motorlar.js';
 import { hata as yedekKodu, yedekYonetici } from './yedek/yedek.js';
 import { yeniSurec } from './yeniden-baslat.js';
+import { pathiYenile } from './ortam.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODES = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
@@ -65,11 +66,16 @@ const CONTROL_TIMEOUT_MS = Number(process.env.ATOLYE_CONTROL_TIMEOUT_MS) || 10_0
 // Klasörsüz sohbet oturumlarının çalıştığı boş klasör (hiçbir projeye bağlı değil)
 const GENERAL_DIR = path.join(os.homedir(), '.atolye', 'genel');
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+// Açılışta ve oturum açılırken Windows'un PATH ayarı en çok bu sıklıkta yeniden okunur (bkz. ortam.js)
+const PATH_YENILEME_MS = 30_000;
 
 let tomcatExitHook = false;
 
 export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   await fs.mkdir(GENERAL_DIR, { recursive: true });
+  // Açılıştaki PATH eski olabilir (Atölye kendini yeniden başlattıysa ya da açılışta başlatıldıysa): Windows'un güncel
+  // ayarındaki klasörler alınır (bkz. ortam.js)
+  await pathiYenile({ enAzMs: PATH_YENILEME_MS });
   // Bu işaret yalnızca yerel LLM oturumlarına verilir (bkz. settings.js localEnv); dışarıdan gelmişse yok sayılır ki
   // Outlook araçları Claude ya da Copilot oturumlarına hiçbir koşulda sunulmasın
   delete process.env.ATOLYE_YEREL_OTURUM;
@@ -261,7 +267,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     console.log(`[depo] indirme: ${r.ok ? `tamam → ${r.dir}` : `olmadı (${r.code}) ${r.error || ''}`}`);
     if (r.ok) store.addProject(r.dir);
     else if (r.code === 'bad-url') r.error = msg(lang, 'Geçerli bir depo adresi girin (ör. https://…/depo-adi.git)');
-    else if (r.code === 'no-git') r.error = msg(lang, 'Git kurulu değil. https://git-scm.com adresinden kurup Atölye\'yi yeniden başlatın.');
+    else if (r.code === 'no-git') r.error = msg(lang, 'Git bu bilgisayarda bulunamadı. https://git-scm.com adresinden kurup yeniden deneyin.');
     else if (r.code === 'exists') r.error = msg(lang, 'Bu klasör zaten var: {dir}. Depo daha önce indirilmiş olabilir; soldan "Klasör ekle" ile açabilirsiniz.', { dir: r.dir });
     res.json(r);
   }));
@@ -1197,6 +1203,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const openSession = async (m, seq) => {
       lang = normalizeLang(m.lang);
       detach(); // eski oturumun olayları yeni ekrana karışmasın
+      // Atölye açıkken kurulan programlar (Git, Node…) yeni oturumda bulunsun: oturumun süreci ortamı buradan alır
+      await pathiYenile({ enAzMs: PATH_YENILEME_MS });
       const cwd = path.resolve(String(m.cwd || defaultCwd));
       const stat = await fs.stat(cwd).catch(() => null);
       if (!stat?.isDirectory()) throw new Error(msg(lang, 'Klasör bulunamadı: {dir}', { dir: cwd }));

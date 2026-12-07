@@ -101,7 +101,7 @@ export const EN = {
   'Proxy ayarı yok.': 'No proxy is configured.',
   "Proxy GitHub'a bağlanmayı reddetti (HTTP {status}).": 'The proxy refused the connection to GitHub (HTTP {status}).',
   'Geçerli bir depo adresi girin (ör. https://…/depo-adi.git)': 'Enter a valid repository address (e.g. https://…/repo-name.git)',
-  "Git kurulu değil. https://git-scm.com adresinden kurup Atölye'yi yeniden başlatın.": 'Git is not installed. Install it from https://git-scm.com and restart Atölye.',
+  'Git bu bilgisayarda bulunamadı. https://git-scm.com adresinden kurup yeniden deneyin.': 'Git was not found on this computer. Install it from https://git-scm.com and try again.',
   'Bu klasör zaten var: {dir}. Depo daha önce indirilmiş olabilir; soldan "Klasör ekle" ile açabilirsiniz.':
     'This folder already exists: {dir}. The repository may have been downloaded before; you can open it with "Add folder" on the left.',
   'Cevap JSON olarak okunamadı': 'The response could not be parsed as JSON',
