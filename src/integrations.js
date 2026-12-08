@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { asLocal, clients, configFromEnv, envKey, SERVICES } from './atlassian.js';
+import { asLocal, classicOutlookAvailable, clients, configFromEnv, envKey, outlookMode, SERVICES } from './atlassian.js';
 import { availableTools, callTool, TOOLS } from './mcp-server.js';
 import { validDbUrl } from './database.js';
 
@@ -144,8 +144,10 @@ export function status() {
       email: env[envKey(s, 'email')] || '',
       hasToken: Boolean(env[envKey(s, 'token')]),
       ...(s === 'oracle' ? { write: env[envKey(s, 'write')] === '1' } : {}),
+      // Outlook'un okunduğu yol (klasik Outlook ya da Microsoft Graph) ve klasik yolun bu bilgisayarda olup olmadığı
+      ...(s === 'outlook' ? { mode: outlookMode(env), classic: classicOutlookAvailable() } : {}),
       // Outlook'ta "bağlı" = kullanıcı etkinleştirmiş; araçları yine de yalnızca yerel LLM oturumlarında sunulur
-      // Teams de öyle; erişim anahtarının durumu sunucuda eklenir (bkz. server.js, teams.js)
+      // Teams de öyle; erişim anahtarının durumu (Teams ve Outlook'un Graph yolu) sunucuda eklenir (bkz. server.js, graph.js)
       // Chrome'da iç kapının adresi ayar dosyasında değil sunucunun ortamındadır; "bağlı" = kullanıcı etkinleştirmiş
       // Veritabanları yalnızca yerel oturumda sunulur ama "bağlı" bilgisi kayıtlı ayara göredir
       connected: s === 'outlook' ? env.OUTLOOK_ENABLED === '1' : s === 'teams' ? env.TEAMS_ENABLED === '1' : s === 'chrome' ? env.CHROME_ENABLED === '1' : s === 'tomcat' ? env.TOMCAT_ENABLED === '1' : Boolean(configFromEnv(s, ['oracle', 'postgres'].includes(s) ? asLocal(env) : env)),
@@ -191,13 +193,23 @@ export function save(service, { url, email, token, write }) {
   return status();
 }
 
-/** Outlook: adres ya da anahtar yok; araçlar açılır ya da kapatılır */
-export function setOutlook(enabled) {
+/**
+ * Outlook: adres ya da anahtar yok; araçlar açılır ya da kapatılır. mode 'graph' ise e-postalar bilgisayardaki klasik
+ * Outlook yerine Microsoft Graph'ten okunur (erişim anahtarı ayar dosyalarına yazılmaz; bkz. graph.js).
+ */
+export function setOutlook(enabled, mode = 'classic') {
   const env = readEnv();
   if (enabled) env.OUTLOOK_ENABLED = '1';
   else delete env.OUTLOOK_ENABLED;
+  if (enabled && mode === 'graph') env.OUTLOOK_MODE = 'graph';
+  else delete env.OUTLOOK_MODE;
   writeEnv(env);
   return status();
+}
+
+/** Klasik Outlook'u etkinleştirmeden sınar (arayüzdeki "Etkinleştir ve sına": çalışmayan bağlantı kurulu görünmesin) */
+export async function testClassicOutlook() {
+  try { return { ok: true, user: await clients.outlook.whoami() }; } catch (err) { return { ok: false, error: err.message }; }
 }
 
 /** Teams: araçlar açılır ya da kapatılır. Erişim anahtarı buraya (ayar dosyalarına) yazılmaz; bellekte tutulur (bkz. teams.js) */
@@ -212,7 +224,7 @@ export function setTeams(enabled) {
 export function remove(service) {
   check(service);
   const env = readEnv();
-  for (const f of ['url', 'email', 'token', 'enabled', 'write']) delete env[envKey(service, f)];
+  for (const f of ['url', 'email', 'token', 'enabled', 'write', 'mode']) delete env[envKey(service, f)];
   writeEnv(env);
   return status();
 }

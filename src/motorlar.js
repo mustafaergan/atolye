@@ -128,7 +128,7 @@ export function remove(id) {
  * bulunsun (Atölye kısayoldan ya da açılışta başlatıldıysa PATH'i eski olabilir).
  */
 export function motorEnv(cfg, env = process.env) {
-  const base = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(ATOLYE_YEREL_OTURUM|ATOLYE_TEAMS_ANAHTAR|ATOLYE_TEAMS_URL)$/i.test(k)));
+  const base = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(ATOLYE_YEREL_OTURUM|ATOLYE_(TEAMS|OUTLOOK)_(ANAHTAR|URL))$/i.test(k)));
   const out = { ...base, ...(cfg?.ortam || {}) };
   if (isWin && env.APPDATA) {
     const key = Object.keys(out).find((k) => k.toUpperCase() === 'PATH') || 'Path';

@@ -137,8 +137,9 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/mustafaergan/atolye/main
   yoksa varsayılan tarayıcı kullanılır.
 - **Mac açılışında başlatma:** `~/Library/LaunchAgents` içinde bir başlatma kaydıyla yapılır.
 - **Ayarlar:** Üç seçenek de Atölye'de **Ayarlar > Uygulama** bölümünden açılıp kapatılabilir.
-- **Mac'te olmayanlar:** Outlook bağlantısı (Windows'taki Outlook uygulamasını kullanır) ve Windows'a özel masaüstü
-  programı. Teams, Jira, Confluence gibi diğer bağlantılar aynı şekilde çalışır.
+- **Mac'te farklı olanlar:** Outlook bağlantısı Mac'te Outlook uygulamasını değil, Microsoft 365'teki posta kutusunu
+  okur (Microsoft Graph; erişim anahtarı Graph Explorer'dan alınıp yapıştırılır, ayrıntı aşağıda "Outlook" maddesinde).
+  Windows'a özel masaüstü programı Mac'te yoktur. Teams, Jira, Confluence gibi diğer bağlantılar aynı şekilde çalışır.
 
 Kurulum betiği her değişiklikte GitHub Actions'ta gerçek bir Mac'te sınanır (`.github/workflows/mac.yml`).
 
@@ -584,13 +585,22 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   `~/.atolye/test-otomasyon.json` dosyasında tutulur.
 - **ReportPortal** (API anahtarı; bütün modlarda, yalnızca okuma): `reportportal_list_projects`, `reportportal_list_launches`,
   `reportportal_get_launch`, `reportportal_list_items` (başarısız testler), `reportportal_get_logs` (hata kayıtları).
-- **Outlook** (yalnızca **yerel LLM** oturumlarında; bütün modlarda, yalnızca okuma): bilgisayardaki klasik Outlook'tan
-  e-posta ve takvim okur: `outlook_list_folders`, `outlook_search_mail`, `outlook_get_mail`, `outlook_list_events`.
-  Hesap, parola ya da adres gerekmez; Bağlantılar penceresindeki Outlook sekmesinden etkinleştirilir. E-postalar gizli
-  bilgi içerebildiği için sekme de araçlar da yalnızca motor seçicisinde bir yerel model seçiliyken vardır: okunan
-  içerik yalnızca o modele gider, Claude Code ve GitHub Copilot oturumlarına Outlook araçları hiç sunulmaz ("Veri
-  getir" de kullanamaz). Erişim PowerShell üzerinden Outlook'un kendi arayüzüyle (COM) yapılır; "Yeni Outlook" ve
-  Outlook web desteklenmez, güvenlik yazılımı PowerShell'i engelliyorsa bağlantı çalışmaz.
+- **Outlook** (yalnızca **yerel LLM** oturumlarında; bütün modlarda, yalnızca okuma): e-posta ve takvim okur:
+  `outlook_list_folders`, `outlook_search_mail`, `outlook_get_mail`, `outlook_list_events`. Bağlantılar penceresindeki
+  Outlook sekmesinden kurulur; bağlantı ancak sınama başarılı olursa etkinleşir. E-postalar gizli bilgi içerebildiği
+  için sekme de araçlar da yalnızca motor seçicisinde bir yerel model seçiliyken vardır: okunan içerik yalnızca o
+  modele gider, Claude Code ve GitHub Copilot oturumlarına Outlook araçları hiç sunulmaz ("Veri getir" de kullanamaz).
+  İki yol vardır:
+  - **Bu bilgisayardaki klasik Outlook** (yalnızca Windows): hesap, parola ya da adres gerekmez; Outlook'ta açık olan
+    hesap kullanılır. Erişim PowerShell üzerinden Outlook'un kendi arayüzüyle (COM) yapılır; "Yeni Outlook" ve Outlook
+    web bu yolla okunamaz, güvenlik yazılımı PowerShell'i engelliyorsa çalışmaz.
+  - **Microsoft Graph** (Mac ve Linux'ta tek yol; Windows'ta "Yeni Outlook" ya da Outlook web kullananlar için seçilir):
+    e-postalar bilgisayardaki uygulamadan değil, Microsoft 365'teki (Exchange Online) posta kutusundan okunur. Teams
+    bağlantısındaki gibi [Graph Explorer](https://developer.microsoft.com/graph/graph-explorer)'dan alınan erişim
+    anahtarı Outlook sekmesine yapıştırılır; e-posta ve klasörler için `Mail.Read`, takvim için `Calendars.Read` izni
+    gerekir (kuruluş bu izinlere yönetici onayı istiyorsa bu yol kullanılamaz). Anahtar Teams bağlantısıyla ortaktır ve
+    aynı kurallara uyar: yalnızca Atölye'nin belleğinde tutulur, diske yazılmaz, süresi dolunca yenisi yapıştırılır.
+    Posta kutusu şirketin kendi Exchange sunucusundaysa (Exchange Online değilse) Graph onu okuyamaz.
 - **Teams** (yalnızca **yerel LLM** oturumlarında; bütün modlarda, yalnızca okuma): Microsoft Graph üzerinden Teams
   sohbetlerini ve kanal gönderilerini okur: `teams_list_chats`, `teams_get_messages`, `teams_list_channels`,
   `teams_get_channel_messages`. Uygulama kaydı gerekmez: Microsoft'un

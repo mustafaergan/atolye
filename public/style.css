@@ -959,6 +959,8 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 .links-field input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .links-field small { color: var(--text-3); }
 .links-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Bağlantının yolu arasında seçim (Outlook: klasik Outlook ya da Microsoft Graph) */
+.links-choice { display: flex; flex-direction: column; gap: 6px; }
 .links-result { font-size: 13px; padding: 8px 12px; border-radius: 10px; background: var(--surface-2); color: var(--text-2); overflow-wrap: anywhere; }
 .links-result.ok { color: #2e9e5b; }
 .links-result.err { background: var(--err-soft); color: var(--err); }

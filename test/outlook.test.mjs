@@ -2,7 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setRunner, friendly } from '../src/outlook.js';
+import { setOutlookPlatform } from '../src/atlassian.js';
 import { availableTools, callTool } from '../src/mcp-server.js';
+
+// Bu dosya klasik Outlook yolunu sınar: o yol yalnızca Windows'ta vardır (Mac'te ve Linux'ta Graph yolu kullanılır; bkz.
+// outlook-graph.test.mjs). Testler her işletim sisteminde aynı sonucu versin diye sistem Windows sayılır.
+setOutlookPlatform('win32');
 
 const env = { OUTLOOK_ENABLED: '1', ATOLYE_YEREL_OTURUM: '1' };
 const calls = [];

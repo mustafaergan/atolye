@@ -1,9 +1,16 @@
-// Outlook bağlantısı: bilgisayardaki klasik Outlook'tan (Windows) e-posta, klasör ve takvim OKUR. Hesap, parola ya da
-// sunucu adresi gerekmez; Outlook'ta açık olan hesap kullanılır. Erişim, Outlook'un kendi programlama arayüzüyle
-// (COM) PowerShell üzerinden yapılır (bkz. outlook.ps1). Yeni Outlook ve Outlook web bu arayüzü desteklemez.
-// Hiçbir e-posta gönderilmez, taşınmaz ya da silinmez.
+// Outlook bağlantısı: e-posta, klasör ve takvimi OKUR. Hiçbir e-posta gönderilmez, taşınmaz ya da silinmez. İki yol vardır:
+//
+//   - Klasik Outlook (yalnızca Windows): bilgisayardaki klasik Outlook'tan okunur. Hesap, parola ya da sunucu adresi
+//     gerekmez; Outlook'ta açık olan hesap kullanılır. Erişim, Outlook'un kendi programlama arayüzüyle (COM) PowerShell
+//     üzerinden yapılır (bkz. outlook.ps1). Yeni Outlook ve Outlook web bu arayüzü desteklemez; Mac'te ve Linux'ta yoktur.
+//   - Microsoft Graph (Mac, Linux, "Yeni Outlook", Outlook web): Microsoft 365'teki posta kutusundan okunur. Erişim
+//     anahtarı yalnızca Atölye sunucusunun belleğindedir (bkz. graph.js, outlook-graph.js); araç sunucusu (MCP) işi kendisi
+//     yapmaz, isteği Atölye'nin iç kapısına iletir. cfg.graph bu yolu gösterir (bkz. atlassian.js configFromEnv).
+//
+// Çıktının biçimi iki yolda da aynıdır (bkz. reader): yapay zekâ aynı araçları, aynı sütunlarla görür.
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
+import { forward } from './teams-client.js';
 
 const SCRIPT = new URL('./outlook.ps1', import.meta.url);
 let encoded = null;
@@ -14,7 +21,7 @@ const script = () => {
 
 /** PowerShell ile tek bir işlem çalıştırır; JSON sonuç ya da anlaşılır bir hata */
 function runPowerShell(op, args = {}) {
-  if (process.platform !== 'win32') return Promise.reject(new Error('Outlook bağlantısı yalnızca Windows\'ta çalışır'));
+  if (process.platform !== 'win32') return Promise.reject(new Error('Klasik Outlook yolu yalnızca Windows\'ta çalışır. Bağlantılar > Outlook bölümünden Microsoft Graph yolunu kurun.'));
   return new Promise((resolve, reject) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', script()], {
       timeout: 90_000,
@@ -54,7 +61,7 @@ export function plainError(text) {
 export function friendly(text) {
   const t = plainError(text);
   if (/NO_OUTLOOK|80040154|Class not registered|sınıf kayıtlı değil/i.test(t))
-    return 'Bu bilgisayarda klasik Outlook bulunamadı. Bağlantı yalnızca klasik Outlook (masaüstü) ile çalışır; "Yeni Outlook" ve Outlook web desteklenmez. Yeni Outlook kullanıyorsanız sağ üstteki "Yeni Outlook" anahtarını kapatın.';
+    return 'Bu bilgisayarda klasik Outlook bulunamadı. Bu yol yalnızca klasik Outlook (masaüstü) ile çalışır. "Yeni Outlook" ya da Outlook web kullanıyorsanız Bağlantılar > Outlook bölümünde "Microsoft Graph" yolunu seçin ya da klasik Outlook\'a dönün (sağ üstteki "Yeni Outlook" anahtarını kapatın).';
   if (/80080005|CO_E_SERVER_EXEC_FAILURE/i.test(t))
     return 'Outlook\'a bağlanılamadı: Outlook ve Atölye farklı yetkilerle çalışıyor olabilir (biri "yönetici olarak" açılmış). İkisini de normal kullanıcı olarak açıp yeniden deneyin.';
   if (/80004004|Operation aborted|işlem iptal/i.test(t))
@@ -66,25 +73,34 @@ export function friendly(text) {
 }
 
 const line = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+const RESPONSE = { 1: 'düzenleyen', 2: 'belirsiz', 3: 'kabul', 4: 'reddedildi', 5: 'yanıtlanmadı' };
 
-export const outlook = {
+/**
+ * Araçların çıktısı. run(op, args) ham sonucu verir: klasik Outlook'ta PowerShell betiği (outlook.ps1), Graph yolunda
+ * outlook-graph.js. İkisi de aynı alanları döndürür; Graph'te bilinmeyenler (toplam sayı, ek sayısı) boş kalır.
+ */
+export const reader = (run) => ({
   async whoami() {
-    const r = await runner('whoami');
+    const r = await run('whoami');
     return `${r.user || r.mailbox || 'Outlook'} (Gelen Kutusu: ${r.inbox} e-posta, ${r.unread} okunmamış)`;
   },
   async listFolders() {
-    const r = await runner('folders');
+    const r = await run('folders');
     return (r.folders || []).map((f) => `${f.path} — ${f.count} e-posta${f.unread ? `, ${f.unread} okunmamış` : ''}`).join('\n') || 'Klasör yok.';
   },
-  async searchMail(_cfg, { query, folder, days, from, unread, limit } = {}) {
-    const r = await runner('search', { query, folder, days, from, unread, limit });
+  async searchMail({ query, folder, days, from, unread, limit } = {}) {
+    const r = await run('search', { query, folder, days, from, unread, limit });
     const items = r.items || [];
-    const head = `${r.folder || 'Gelen Kutusu'} — son ${r.days} gün${query ? `, "${query}"` : ''}: ${r.total} e-posta (gösterilen ${items.length})`;
+    // Klasik Outlook eşleşenlerin toplamını bildirir; Graph bildirmez, yalnızca devamı olup olmadığı bilinir
+    const count = r.total != null ? `${r.total} e-posta (gösterilen ${items.length})`
+      : `${items.length} e-posta${r.more ? ' (daha fazlası var: "limit" değerini artırın ya da aramayı daraltın)' : ''}`;
+    const head = `${r.folder || 'Gelen Kutusu'} — son ${r.days} gün${query ? `, "${query}"` : ''}: ${count}`;
     if (!items.length) return `${head}\nSonuç yok.`;
-    return [head, ...items.map((m) => `${m.id} | ${m.received} | ${line(m.from)} | ${line(m.subject)}${m.unread ? ' | okunmamış' : ''}${m.attachments ? ` | ${m.attachments} ek` : ''}\n  ${line(m.preview).slice(0, 200)}`)].join('\n');
+    const files = (m) => (m.attachments === true ? ' | ekli' : m.attachments ? ` | ${m.attachments} ek` : '');
+    return [head, ...items.map((m) => `${m.id} | ${m.received} | ${line(m.from)} | ${line(m.subject)}${m.unread ? ' | okunmamış' : ''}${files(m)}\n  ${line(m.preview).slice(0, 200)}`)].join('\n');
   },
-  async getMail(_cfg, { id }) {
-    const m = await runner('get', { id });
+  async getMail({ id } = {}) {
+    const m = await run('get', { id });
     return [
       `Konu: ${line(m.subject)}`,
       `Kimden: ${line(m.from)} | Tarih: ${m.received}`,
@@ -95,12 +111,21 @@ export const outlook = {
       ...(m.bodyLength > 30000 ? [`\n… (kısaltıldı: toplam ${m.bodyLength} karakter)`] : []),
     ].join('\n');
   },
-  async listEvents(_cfg, { start, days } = {}) {
-    const r = await runner('events', { start, days });
+  async listEvents({ start, days } = {}) {
+    const r = await run('events', { start, days });
     const items = r.items || [];
     const head = `Takvim: ${r.start}${r.days > 1 ? ` itibarıyla ${r.days} gün` : ''}`;
     if (!items.length) return `${head}\nToplantı yok.`;
-    const RESP = { 1: 'düzenleyen', 2: 'belirsiz', 3: 'kabul', 4: 'reddedildi', 5: 'yanıtlanmadı' };
-    return [head, ...items.map((e) => `${e.allDay ? `${e.start.slice(0, 10)} (tüm gün)` : `${e.start} – ${e.end.slice(11)}`} | ${line(e.subject)}${e.location ? ` | ${line(e.location)}` : ''}${e.organizer ? ` | düzenleyen: ${line(e.organizer)}` : ''}${RESP[e.status] ? ` | ${RESP[e.status]}` : ''}`)].join('\n');
+    return [head,
+      ...items.map((e) => `${e.allDay ? `${e.start.slice(0, 10)} (tüm gün)` : `${e.start} – ${e.end.slice(11)}`} | ${line(e.subject)}${e.location ? ` | ${line(e.location)}` : ''}${e.organizer ? ` | düzenleyen: ${line(e.organizer)}` : ''}${RESPONSE[e.status] ? ` | ${RESPONSE[e.status]}` : ''}${e.cancelled ? ' | iptal edildi' : ''}`),
+      ...(r.more ? ['(Daha fazla toplantı var; gün sayısını azaltın.)'] : []),
+    ].join('\n');
   },
-};
+});
+
+const classic = reader((op, args) => runner(op, args));
+// Graph yolunda araç sunucusu isteği Atölye'nin iç kapısına iletir (bkz. outlook-graph.js gateRequest)
+const via = (fn) => (cfg, args) => (cfg?.graph ? forward(cfg, fn, args || {}) : classic[fn](args));
+
+/** Araç sunucusunun (ve arayüzdeki sınamanın) çağırdığı işlemler: (cfg, args) */
+export const outlook = Object.fromEntries(['whoami', 'listFolders', 'searchMail', 'getMail', 'listEvents'].map((fn) => [fn, via(fn)]));

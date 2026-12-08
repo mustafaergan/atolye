@@ -1,4 +1,5 @@
-// Teams araçlarının araç sunucusu (MCP) tarafı. İşi kendisi yapmaz: isteği Atölye sunucusuna iletir (bkz. teams.js).
+// Teams araçlarının (ve Outlook'un Graph yolunun) araç sunucusu (MCP) tarafı. İşi kendisi yapmaz: isteği Atölye
+// sunucusuna iletir (bkz. teams.js, outlook-graph.js).
 // Erişim anahtarı yalnızca Atölye sunucusunun belleğindedir; bu sürece, ayar dosyalarına ya da yapay zekâya verilmez.
 // cfg: { url: Atölye'nin iç adresi, token: yalnızca yerel LLM oturumlarına verilen iç anahtar } (bkz. atlassian.js configFromEnv)
 import http from 'node:http';
@@ -21,7 +22,8 @@ function post(url, token, body) {
   });
 }
 
-async function forward(cfg, op, args) {
+/** İç kapıya tek istek: sonucun metni ya da anlaşılır bir hata. Outlook'un Graph yolu da bunu kullanır (bkz. outlook.js) */
+export async function forward(cfg, op, args) {
   let res;
   try {
     res = await post(cfg.url, cfg.token, JSON.stringify({ op, args }));

@@ -31,12 +31,30 @@ export const LOCAL_ONLY_SERVICES = ['outlook', 'teams', 'tempo', 'oracle', 'post
 /** Kullanıcının arayüzden yaptığı işler (sınama, veri getirme) için: yerel oturum işaretli ortam */
 export const asLocal = (env) => ({ ...env, ATOLYE_YEREL_OTURUM: '1' });
 
+let outlookPlatform = process.platform;
+/** Testler için: Outlook yolunun hangi işletim sistemine göre seçileceği (boşsa bu bilgisayarınki) */
+export const setOutlookPlatform = (platform) => { outlookPlatform = platform || process.platform; };
+/** Bu bilgisayarda klasik Outlook'tan okunabilir mi (programlama arayüzü yalnızca Windows'ta vardır) */
+export const classicOutlookAvailable = () => outlookPlatform === 'win32';
+/**
+ * Outlook nereden okunur: 'classic' (bilgisayardaki klasik Outlook; yalnızca Windows) ya da 'graph' (Microsoft Graph;
+ * bkz. outlook-graph.js). Windows'ta kullanıcının seçimidir (OUTLOOK_MODE=graph); Mac'te ve Linux'ta klasik yol olmadığı
+ * için kayıtlı seçim ne olursa olsun Graph kullanılır.
+ */
+export const outlookMode = (env = process.env) => (!classicOutlookAvailable() || env.OUTLOOK_MODE === 'graph' ? 'graph' : 'classic');
+
 /** Ortam değişkenlerinden bağlantı ayarı: { url, email, token } ya da null */
 export function configFromEnv(service, env = process.env) {
-  // Outlook bilgisayardaki Outlook'u kullanır: adres ya da anahtar yoktur, yalnızca açık/kapalı.
   // E-postalar yalnızca yerel modele okutulur: araçlar, Atölye'nin yalnızca yerel LLM oturumlarına verdiği
   // ATOLYE_YEREL_OTURUM=1 işareti (bkz. settings.js localEnv) olmadan sunulmaz; Claude ve Copilot oturumlarında yoktur.
-  if (service === 'outlook') return env.ATOLYE_YEREL_OTURUM === '1' && env.OUTLOOK_ENABLED === '1' ? { url: 'outlook', token: '', email: '' } : null;
+  if (service === 'outlook') {
+    if (env.ATOLYE_YEREL_OTURUM !== '1' || env.OUTLOOK_ENABLED !== '1') return null;
+    // Klasik yol bilgisayardaki Outlook'u kullanır: adres ya da anahtar yoktur, yalnızca açık/kapalı
+    if (outlookMode(env) === 'classic') return { url: 'outlook', token: '', email: '' };
+    // Graph yolu Teams gibidir: erişim anahtarı Atölye sunucusunun belleğindedir, istekler onun iç kapısına iletilir
+    // (bkz. outlook-graph.js). url/token = Atölye'nin iç adresi ve oturuma verdiği iç anahtar.
+    return env.ATOLYE_OUTLOOK_URL && env.ATOLYE_OUTLOOK_ANAHTAR ? { url: env.ATOLYE_OUTLOOK_URL, token: env.ATOLYE_OUTLOOK_ANAHTAR, email: '', graph: true } : null;
+  }
   // Teams de yalnızca yerel LLM oturumlarında vardır. Erişim anahtarı burada yoktur: Atölye sunucusunun belleğindedir
   // ve istekler ona iletilir (bkz. teams.js, teams-client.js). url/token = Atölye'nin iç adresi ve oturuma verdiği iç anahtar.
   if (service === 'teams') {

@@ -360,6 +360,9 @@ export function localEnv(cfg, env = process.env) {
     // Teams araçlarının Atölye sunucusuna ulaştığı iç kapı (bkz. teams.js): yalnızca yerel LLM oturumlarına verilir
     ATOLYE_TEAMS_URL: teamsGate.origin ? `${teamsGate.origin}/ic/teams` : '',
     ATOLYE_TEAMS_ANAHTAR: teamsGate.secret,
+    // Outlook'un Graph yolu da aynı iç kapıdan geçer (bkz. outlook-graph.js); klasik Outlook yolunda kullanılmaz
+    ATOLYE_OUTLOOK_URL: teamsGate.origin ? `${teamsGate.origin}/ic/outlook` : '',
+    ATOLYE_OUTLOOK_ANAHTAR: teamsGate.secret,
     NO_PROXY: noProxy,
     no_proxy: noProxy,
   };

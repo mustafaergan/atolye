@@ -4590,6 +4590,7 @@ const HELP_PROMPTS = {
   reportportal: () => T('ReportPortal bağlantısını kurmak istiyorum ama teknik biri değilim. ReportPortal adresimi ve proje adımı nereden bulurum, API anahtarını nasıl oluştururum? Adım adım, sade bir dille anlat.'),
   teams: () => T('Teams bağlantısını kurmak istiyorum ama teknik biri değilim. Microsoft Graph Explorer\'da şirket hesabımla nasıl giriş yaparım, Chat.Read iznine nasıl onay veririm ve erişim anahtarını (access token) nereden kopyalarım? "Yönetici onayı gerekiyor" uyarısı çıkarsa ne yapmalıyım? Adım adım anlat.'),
   outlook: () => T('Outlook bağlantısını kurmak istiyorum ama teknik biri değilim. Klasik Outlook ile Yeni Outlook arasındaki farkı nasıl anlarım, hangisini kullandığımı nereden görürüm ve klasik Outlook\'a nasıl geçerim? Adım adım, sade bir dille anlat.'),
+  outlookgraph: () => T('Outlook bağlantısını Microsoft Graph ile kurmak istiyorum ama teknik biri değilim. Microsoft Graph Explorer\'da şirket hesabımla nasıl giriş yaparım, Mail.Read ve Calendars.Read izinlerine nasıl onay veririm ve erişim anahtarını (access token) nereden kopyalarım? "Yönetici onayı gerekiyor" uyarısı çıkarsa ne yapmalıyım? Adım adım anlat.'),
   testotomasyon: () => T('Test otomasyonu bağlantısını kurmak istiyorum ama teknik biri değilim. Test otomasyon deposunu bilgisayarıma nasıl indiririm, testleri çalıştıran komutu nereden öğrenirim ve çalıştırmak için bilgisayarımda neler kurulu olmalı? Adım adım, sade bir dille anlat.'),
   tarayici: () => T('Yapay zekânın tarayıcıda gezinmesini (Playwright) kurmak istiyorum ve teknik biri değilim. Bu ne işe yarar, hangi tarayıcıyı seçmeliyim ve kurulumda nelere dikkat etmeliyim? Adım adım, sade bir dille anlat.'),
   repo: () => T('İlk kez bir depoyu (repository) bilgisayarıma indireceğim ve teknik biri değilim. Depo nedir, adresini nereden bulurum, indirdikten sonra dosyalara nasıl bakarım ve değişiklikleri nasıl güncel tutarım? Adım adım, sade bir dille anlat; takıldığım yerde soracağım.'),
@@ -7077,42 +7078,102 @@ function renderTempoTab() {
 }
 
 // ---------- Outlook bağlantısı ----------
-// Bilgisayardaki klasik Outlook'tan okuma; adres ya da anahtar yok, yalnızca etkinleştirilir ve sınanır.
+// İki yol vardır (bkz. src/outlook.js). Klasik: bilgisayardaki klasik Outlook'tan okuma; adres ya da anahtar yok (yalnızca
+// Windows). Microsoft Graph: Mac, Linux, "Yeni Outlook" ve Outlook web için; Teams bağlantısıyla ortak erişim anahtarı
+// yapıştırılır (bkz. src/outlook-graph.js). Windows'ta yolu kullanıcı seçer; başka sistemlerde yalnızca Graph vardır.
+// Bağlantı ancak sınama başarılıysa etkinleşir: çalışmayan bağlantı "Kurulu" görünmez.
 // Sekmesi ve araçları yalnızca yerel LLM oturumunda vardır (bkz. roleTabs ve src/atlassian.js configFromEnv)
 LINKS.outlook = { name: 'Outlook' };
-const outlookUi = { result: null };
+const outlookUi = { result: null, mode: null };
+// Gösterilen izinler ve onları kapsayan daha geniş izinler
+const OUTLOOK_SCOPES = { 'Mail.Read': ['Mail.ReadWrite'], 'Calendars.Read': ['Calendars.ReadWrite'] };
 function renderOutlookTab() {
   const st = links.status?.services?.outlook || {};
+  const tk = st.graph || {};
+  const canClassic = st.classic !== false;
+  // Bakılan yol: Windows'ta kullanıcının seçtiği (yoksa kayıtlı olan); klasik Outlook'un olmadığı sistemlerde Graph
+  const mode = !canClassic ? 'graph' : outlookUi.mode || st.mode || 'classic';
+  const graph = mode === 'graph';
+  const active = Boolean(st.enabled) && st.mode === mode;
   const result = el('div', { class: 'links-result' });
   const show = (r) => { outlookUi.result = r; result.hidden = !r; if (r) { result.className = `links-result ${r.ok ? 'ok' : r.ok === false ? 'err' : ''}`; result.replaceChildren(...[el('span', { text: r.text }), r.ok === false ? askErrorButton('Outlook', r.text) : null].filter(Boolean)); } };
-  const testNow = async () => {
-    show({ text: T('Outlook\'a bağlanılıyor… Outlook kapalıysa açılması biraz sürebilir.') });
-    const r = await fetch(`/api/integrations/outlook/test?lang=${getLang()}`, { method: 'POST' }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-    show(r.ok ? { ok: true, text: T('Outlook bağlantısı çalışıyor: {user}', { user: r.user }) } : { ok: false, text: r.error || '?' });
+  const token = el('input', { type: 'password', placeholder: T('Graph Explorer > Access token sekmesindeki değeri buraya yapıştırın'), spellcheck: 'false', autocomplete: 'off' });
+  const busy = () => show({ text: graph ? T('Outlook\'a bağlanılıyor…') : T('Outlook\'a bağlanılıyor… Outlook kapalıysa açılması biraz sürebilir.') });
+  const finish = async (r) => {
+    await loadLinks();
+    outlookUi.result = r.ok ? { ok: true, text: T('Outlook bağlantısı çalışıyor: {user}', { user: r.user }) } : { ok: false, text: r.error || '?' };
+    if (links.tab === 'outlook') renderLinks();
   };
-  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: st.connected ? T('Sına') : T('Etkinleştir ve sına') });
-  saveBtn.onclick = async () => {
+  const call = (url, body) => fetch(`${url}?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
+  // Sınama başarılıysa bağlantı bu yolla etkinleşir (Graph yolunda anahtar da kaydedilir)
+  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: graph ? T('Kaydet ve sına') : active ? T('Sına') : T('Etkinleştir ve sına'), onclick: async () => {
     saveBtn.disabled = true;
-    try {
-      if (!st.connected) { await fetch('/api/outlook', { method: 'POST' }); await loadLinks(); }
-      await testNow();
-    } finally { saveBtn.disabled = false; }
-    if (links.tab === 'outlook' && !st.connected) { const keep = outlookUi.result; renderLinks(); show(keep); }
-  };
+    busy();
+    await finish(!graph && active ? await call('/api/outlook/test') : await call('/api/outlook', graph ? { mode, token: token.value } : { mode }));
+  } });
+  token.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveBtn.click(); });
+  const testBtn = el('button', { class: 'btn', type: 'button', text: T('Sına'), onclick: async () => {
+    testBtn.disabled = true;
+    busy();
+    await finish(await call('/api/outlook/test'));
+  } });
   const removeBtn = el('button', { class: 'btn ghost', type: 'button', text: T('Bağlantıyı kaldır'), onclick: async () => {
     await fetch('/api/outlook', { method: 'DELETE' }).catch(() => {});
     outlookUi.result = null;
+    outlookUi.mode = null;
     await loadLinks();
     if (links.tab === 'outlook') renderLinks();
   } });
-  $('#linksBody').replaceChildren(
-    el('ol', { class: 'links-steps' }, el('li', { text: T('Bu bağlantı, bilgisayarınızdaki Outlook\'tan e-postaları ve takvimi yapay zekâya okutur: e-posta arama, bir e-postayı okuma, klasörleri ve toplantıları listeleme. Hesap, parola ya da adres gerekmez; Outlook\'ta açık olan hesabınız kullanılır.') }), el('li', { text: T('Yalnızca klasik (masaüstü) Outlook ile çalışır. "Yeni Outlook" ya da Outlook web kullanıyorsanız çalışmaz; klasik Outlook\'ta sağ üstteki "Yeni Outlook" anahtarı kapalı olmalıdır.') }), el('li', { text: T('Yalnızca okuma yapılır: e-posta gönderilmez, taşınmaz, silinmez ve okundu işareti değişmez. İlk erişimde Outlook bir onay penceresi gösterebilir; bu, kuruluşunuzun ayarına bağlıdır.') }), el('li', { text: T('E-postalar müşteri, kişisel ya da gizli bilgi içerebilir. Bu yüzden Outlook yalnızca yerel LLM oturumlarında kullanılabilir: okunan içerik yalnızca seçtiğiniz yerel modele gider; GitHub Copilot oturumlarında Outlook araçları bulunmaz. Kuruluşunuzun bu konudaki kurallarına uyun.') })),
-    el('div', { class: 'links-actions' }, saveBtn, st.connected ? removeBtn : null, helpButton('outlook')),
+  const choice = (value, title, note) => {
+    const radio = el('input', { type: 'radio', name: 'outlookMode' });
+    radio.checked = mode === value;
+    radio.onchange = () => { outlookUi.mode = value; outlookUi.result = null; renderLinks(); };
+    return el('label', { class: 'settings-toggle' }, radio, el('span', {}, el('span', { text: title }), el('small', { text: note })));
+  };
+  const privacy = el('li', { text: T('E-postalar müşteri, kişisel ya da gizli bilgi içerebilir. Bu yüzden Outlook yalnızca yerel LLM oturumlarında kullanılabilir: okunan içerik yalnızca seçtiğiniz yerel modele gider; GitHub Copilot oturumlarında Outlook araçları bulunmaz. Kuruluşunuzun bu konudaki kurallarına uyun.') });
+  const steps = graph
+    ? el('ol', { class: 'links-steps' },
+      el('li', { text: canClassic
+        ? T('Bu yol "Yeni Outlook" ya da Outlook web kullananlar içindir: e-postalar bilgisayardaki Outlook\'tan değil, Microsoft 365\'teki posta kutunuzdan (Microsoft Graph üzerinden) okunur.')
+        : T('Bu bilgisayarda Outlook\'a Microsoft Graph üzerinden bağlanılır: Mac\'te ve Linux\'ta Outlook uygulaması programla okunamadığı için e-postalar Microsoft 365\'teki posta kutunuzdan okunur.') }),
+      el('li', { text: T('Bu bağlantı e-postalarınızı ve takviminizi yapay zekâya okutur: e-posta arama, bir e-postayı okuma, klasörleri ve toplantıları listeleme. Yalnızca okuma yapılır: e-posta gönderilmez, taşınmaz, silinmez ve okundu işareti değişmez.') }),
+      el('li', {}, el('span', { text: T('Erişim anahtarını Microsoft\'un Graph Explorer aracından alın: ') }), el('a', { href: 'https://developer.microsoft.com/graph/graph-explorer', target: '_blank', rel: 'noopener noreferrer', text: 'developer.microsoft.com/graph/graph-explorer' }), el('span', { text: T(' adresinde şirket hesabınızla giriş yapın, "Modify permissions" sekmesinden Mail.Read ve Calendars.Read izinlerine onay verin, sonra "Access token" sekmesindeki değeri kopyalayıp aşağıya yapıştırın.') })),
+      el('li', { text: T('Anahtar Teams bağlantısıyla ortaktır: buraya ya da Teams\'e yapıştırdığınız anahtar ikisinde de kullanılır. Kuruluşunuzun ayarına göre bir saat ile bir gün arasında geçerlidir (kalan süre aşağıda görünür); süresi dolunca Graph Explorer\'da sayfayı yenileyip yeni anahtarı buraya yapıştırmanız yeterlidir (yeni oturum açmak gerekmez). Anahtar yalnızca Atölye\'nin belleğinde tutulur: diske ya da ayar dosyalarına yazılmaz, Atölye kapanınca silinir. Anahtar hesabınıza erişim sağlar; başka hiçbir yere yapıştırmayın.') }),
+      privacy)
+    : el('ol', { class: 'links-steps' },
+      el('li', { text: T('Bu bağlantı, bilgisayarınızdaki Outlook\'tan e-postaları ve takvimi yapay zekâya okutur: e-posta arama, bir e-postayı okuma, klasörleri ve toplantıları listeleme. Hesap, parola ya da adres gerekmez; Outlook\'ta açık olan hesabınız kullanılır.') }),
+      el('li', { text: T('Bu yol yalnızca klasik (masaüstü) Outlook ile çalışır. "Yeni Outlook" ya da Outlook web kullanıyorsanız yukarıdan "Microsoft Graph" yolunu seçin ya da klasik Outlook\'a dönün (sağ üstteki "Yeni Outlook" anahtarını kapatın).') }),
+      el('li', { text: T('Yalnızca okuma yapılır: e-posta gönderilmez, taşınmaz, silinmez ve okundu işareti değişmez. İlk erişimde Outlook bir onay penceresi gösterebilir; bu, kuruluşunuzun ayarına bağlıdır.') }),
+      privacy);
+  // Anahtarın durumu (Graph yolu): ne kadar daha geçerli ve hangi izinleri taşıyor
+  const state = !graph ? null
+    : !tk.hasToken ? (active ? T('Kayıtlı anahtar yok (Atölye yeniden başlatıldıysa ya da kaldırdıysanız anahtar silinir). Yeni bir anahtar yapıştırın.') : null)
+      : tk.expired ? T('Anahtarın süresi doldu. Graph Explorer\'dan yenisini alıp yapıştırın.')
+        : tk.minutesLeft == null ? T('Anahtar kayıtlı (geçerlilik süresi okunamadı).')
+          : tk.minutesLeft >= 120 ? T('Anahtar kayıtlı: yaklaşık {n} saat daha geçerli.', { n: Math.floor(tk.minutesLeft / 60) })
+            : T('Anahtar kayıtlı: {n} dakika daha geçerli.', { n: tk.minutesLeft });
+  const has = (s) => [s, ...OUTLOOK_SCOPES[s]].some((x) => tk.scopes.includes(x));
+  const list = graph && tk.hasToken && tk.scopes?.length ? Object.keys(OUTLOOK_SCOPES).map((s) => `${s} ${has(s) ? '✓' : '✗'}`).join(', ') : '';
+  const scopes = list ? T('İzinler: {list}', { list }) : null;
+  // Teams için yapıştırılmış geçerli bir anahtar varsa yeniden yapıştırmak gerekmez
+  const reuse = graph && !active && tk.hasToken && !tk.expired ? T('Teams için yapıştırdığınız anahtar burada da kullanılabilir: kutuyu boş bırakıp "Kaydet ve sına" deyin.') : null;
+  const other = st.enabled && !active ? T('Şu an öbür yol etkin. Buradaki sınama başarılı olursa bağlantı bu yola geçer.') : null;
+  $('#linksBody').replaceChildren(...[
+    canClassic ? el('div', { class: 'links-choice', role: 'radiogroup', 'aria-label': T('E-postalar nereden okunsun?') },
+      choice('classic', T('Bu bilgisayardaki klasik Outlook'), T('Hesap ya da anahtar gerekmez; Outlook\'ta açık olan hesap kullanılır.')),
+      choice('graph', T('Microsoft Graph (Yeni Outlook, Outlook web)'), T('Erişim anahtarı yapıştırılır; e-postalar Microsoft 365\'teki posta kutusundan okunur.'))) : null,
+    steps,
+    graph ? el('label', { class: 'links-field' }, el('span', { text: T('Erişim anahtarı (access token)') }), token, reuse ? el('small', { text: reuse }) : null) : null,
+    state ? el('p', { class: 'links-intro', text: scopes ? `${state} ${scopes}` : state }) : null,
+    other ? el('p', { class: 'links-intro', text: other }) : null,
+    el('div', { class: 'links-actions' }, saveBtn, graph && active && tk.hasToken ? testBtn : null, st.enabled ? removeBtn : null, helpButton(graph ? 'outlookgraph' : 'outlook')),
     result,
-    el('p', { class: 'links-intro', text: T('Örnek: "Outlook\'ta son 3 günde jira klasörüne gelen e-postaları özetle" ya da "bugünkü toplantılarım neler?".') }));
+    el('p', { class: 'links-intro', text: T('Örnek: "Outlook\'ta son 3 günde jira klasörüne gelen e-postaları özetle" ya da "bugünkü toplantılarım neler?". İlk etkinleştirmeden sonra yeni bir yerel LLM oturumu açın.') })].filter(Boolean));
   show(outlookUi.result);
   const f = links.status?.files;
-  $('#linksNote').textContent = f ? T('Ayar, Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. E-postalar bu bilgisayardan okunur, hiçbir yere kaydedilmez.', f) : '';
+  $('#linksNote').textContent = !f ? ''
+    : graph ? T('Yalnızca "Outlook açık" bilgisi ve seçilen yol Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Erişim anahtarı ve e-postalar hiçbir yere kaydedilmez.', f)
+      : T('Ayar, Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. E-postalar bu bilgisayardan okunur, hiçbir yere kaydedilmez.', f);
 }
 
 // ---------- Test otomasyonu bağlantısı ----------

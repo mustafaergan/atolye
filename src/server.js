@@ -44,6 +44,8 @@ import * as testauto from './testauto.js';
 import * as commands from './commands.js';
 import * as settings from './settings.js';
 import * as teams from './teams.js';
+import * as graph from './graph.js';
+import * as outlookGraph from './outlook-graph.js';
 import * as chrome from './chrome.js';
 import * as tomcat from './tomcat.js';
 import { scanProject } from './intellij.js';
@@ -79,7 +81,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Bu işaret yalnızca yerel LLM oturumlarına verilir (bkz. settings.js localEnv); dışarıdan gelmişse yok sayılır ki
   // Outlook araçları Claude ya da Copilot oturumlarına hiçbir koşulda sunulmasın
   delete process.env.ATOLYE_YEREL_OTURUM;
-  for (const k of ['ATOLYE_TEAMS_URL', 'ATOLYE_TEAMS_ANAHTAR']) delete process.env[k];
+  for (const k of ['ATOLYE_TEAMS_URL', 'ATOLYE_TEAMS_ANAHTAR', 'ATOLYE_OUTLOOK_URL', 'ATOLYE_OUTLOOK_ANAHTAR']) delete process.env[k];
   // Chrome eklentisinin iç kapısı: adres ve bu çalışmaya özgü anahtar ortama yazılır, bütün oturumlara geçer (bkz. chrome.js)
   chrome.publishGate(port);
   chrome.setEnabledCheck(() => integrations.chromeEnabled());
@@ -724,9 +726,15 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       st.services.tarayici.library = playwrightLibrary(mcp?.cli);
     }
     st.services.testotomasyon = testauto.status();
-    // Teams: araçlar açık mı (ayar dosyasında) ve bellekteki erişim anahtarının durumu
-    const tk = teams.status();
-    st.services.teams = { ...st.services.teams, ...tk, enabled: st.services.teams.connected, connected: st.services.teams.connected && tk.hasToken && !tk.expired };
+    // Teams: araçlar açık mı (ayar dosyasında) ve bellekteki erişim anahtarının durumu. Anahtar Outlook'un Graph yoluyla
+    // ortaktır (bkz. graph.js): Teams kapalıyken sekmesine anahtar bilgisi verilmez (anahtar Outlook için yapıştırılmış olabilir).
+    const tk = graph.status();
+    const teamsOn = st.services.teams.connected;
+    st.services.teams = { ...st.services.teams, ...(teamsOn ? tk : graph.noTokenStatus()), enabled: teamsOn, connected: teamsOn && tk.hasToken && !tk.expired };
+    // Outlook: klasik yolda "bağlı" = etkinleştirilmiş; Graph yolunda Teams gibi geçerli bir anahtar da gerekir. Anahtarın
+    // durumu (graph) her durumda verilir: Teams için yapıştırılmış anahtar Outlook'ta da kullanılabilir.
+    const ol = st.services.outlook;
+    st.services.outlook = { ...ol, graph: tk, enabled: ol.connected, connected: ol.connected && (ol.mode !== 'graph' || (tk.hasToken && !tk.expired)) };
     // Chrome: eklentinin bağlı olup olmadığı ve eklentideki seçimler (eşleştirme kodu burada gönderilmez)
     st.services.chrome = { ...st.services.chrome, ...chrome.status() };
     // Fikirhane açıksa dinlediği port da bildirilir (araçların kullanılamadığı oturumlarda adresi yönergeye yazmak için)
@@ -804,9 +812,63 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (r.status === 200) console.log(`[tomcat] araç ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : 'tamam'}`);
     res.status(r.status).json(r.body);
   }));
-  // Outlook: bilgisayardaki Outlook'un araçları açılır/kapatılır (adres ya da anahtar gerekmez)
-  app.post('/api/outlook', wrap(async (_req, res) => { console.log('[bağlantı] outlook etkinleştirildi'); res.json(integrations.setOutlook(true)); }));
-  app.delete('/api/outlook', wrap(async (_req, res) => { console.log('[bağlantı] outlook kapatıldı'); res.json(integrations.setOutlook(false)); }));
+  // Microsoft Graph erişim anahtarı (Teams ve Outlook'un Graph yolu için ortak): Graph Explorer'dan alınır, yalnızca
+  // bellekte tutulur (diske ve kayıtlara yazılmaz); onu kullanan bağlantı kalmayınca silinir (bkz. graph.js)
+  graph.gate.origin = `http://127.0.0.1:${port}`;
+  const tokenError = (lang, err) => ({
+    'no-token': msg(lang, 'Erişim anahtarını yapıştırın'),
+    'bad-token': msg(lang, 'Bu metin bir erişim anahtarına benzemiyor. Graph Explorer\'daki "Access token" sekmesindeki değerin tamamını kopyalayın.'),
+    expired: msg(lang, 'Bu erişim anahtarının süresi dolmuş. Graph Explorer\'da sayfayı yenileyip yeni anahtarı kopyalayın.'),
+    'wrong-audience': msg(lang, 'Bu anahtar Microsoft Graph için değil. Anahtarı Graph Explorer\'daki "Access token" sekmesinden alın.'),
+  }[err.code] || err.message);
+  const dropUnusedToken = () => {
+    const s = integrations.status().services;
+    if (s.teams.connected || (s.outlook.connected && s.outlook.mode === 'graph') || !graph.status().hasToken) return false;
+    graph.clearToken();
+    return true;
+  };
+  // Outlook: iki yol vardır (bkz. outlook.js). Klasik: bilgisayardaki klasik Outlook'tan okunur, adres ya da anahtar
+  // gerekmez (yalnızca Windows). Graph: Microsoft 365'teki posta kutusundan okunur; istekler /ic/outlook iç kapısından
+  // geçer. İki yolda da bağlantı ancak sınama başarılıysa etkinleşir: çalışmayan bağlantı "Kurulu" görünmez, araçları
+  // yerel oturumlara sunulmaz.
+  app.post('/api/outlook', wrap(async (req, res) => {
+    const mode = req.body?.mode === 'graph' || !integrations.status().services.outlook.classic ? 'graph' : 'classic';
+    if (mode === 'classic') {
+      const r = await integrations.testClassicOutlook();
+      if (r.ok) { integrations.setOutlook(true, 'classic'); dropUnusedToken(); }
+      console.log(`[bağlantı] outlook (klasik): ${r.ok ? 'sınama başarılı, etkinleştirildi' : `etkinleştirilmedi: ${r.error}`}`);
+      return res.json(r);
+    }
+    // Kutu boş bırakıldıysa bellekteki (Teams için yapıştırılmış) anahtar kullanılır
+    const raw = String(req.body?.token || '').trim();
+    let st = graph.status();
+    if (raw || !st.hasToken) {
+      try { st = graph.setToken(raw); } catch (err) { return res.status(400).json({ ok: false, error: tokenError(req.query.lang, err) }); }
+    }
+    const r = await outlookGraph.test();
+    if (r.code === 401) graph.clearToken(); // Graph'in reddettiği anahtar saklanmaz
+    if (r.ok) integrations.setOutlook(true, 'graph');
+    else dropUnusedToken();
+    console.log(`[bağlantı] outlook (graph): ${raw ? `anahtar alındı (${st.minutesLeft ?? '?'} dk geçerli)` : 'bellekteki anahtar'}; sınama: ${r.ok ? 'başarılı, etkinleştirildi' : r.error}`);
+    res.json(r);
+  }));
+  app.post('/api/outlook/test', wrap(async (req, res) => {
+    const graphMode = integrations.status().services.outlook.mode === 'graph';
+    const r = graphMode ? await outlookGraph.test() : await integrations.test('outlook');
+    console.log(`[bağlantı] outlook (${graphMode ? 'graph' : 'klasik'}) sınaması: ${r.ok ? 'başarılı' : r.error}`);
+    if (r.error === 'not-configured') r.error = msg(req.query.lang, 'Bağlantı bilgileri eksik');
+    res.json(r);
+  }));
+  app.delete('/api/outlook', wrap(async (_req, res) => {
+    const st = integrations.setOutlook(false);
+    console.log(`[bağlantı] outlook kapatıldı${dropUnusedToken() ? ', anahtar bellekten silindi' : ''}`);
+    res.json(st);
+  }));
+  app.post('/ic/outlook', wrap(async (req, res) => {
+    const r = await outlookGraph.gateRequest(req.headers.authorization, req.body);
+    if (r.status === 200) console.log(`[bağlantı] outlook ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : `tamam (${r.body.text.length} karakter)`}`);
+    res.status(r.status).json(r.body);
+  }));
   // Oracle istemcisi: thin kipin desteklemediği bağlantılar için Oracle Instant Client, kullanıcı istediğinde Oracle'ın
   // sitesinden indirilir (bkz. oracle-client.js). İndirme arka planda sürer; arayüz durumu aralıklarla sorar.
   app.get('/api/oracle-client', wrap(async (_req, res) => res.json(oracleClient.status())));
@@ -816,18 +878,11 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     done.then((st) => console.log(`[oracle] istemci indirme: ${st.phase === 'done' ? `tamam (${st.installed})` : st.error}`)).catch(() => {});
     res.json(oracleClient.status());
   }));
-  // Teams: Graph Explorer'dan alınan erişim anahtarı yalnızca bellekte tutulur (diske ve kayıtlara yazılmaz); araçlar
-  // yalnızca yerel LLM oturumlarına sunulur ve isteklerini aşağıdaki iç kapıdan geçirir (bkz. teams.js)
-  teams.gate.origin = `http://127.0.0.1:${port}`;
-  const teamsError = (lang, err) => ({
-    'no-token': msg(lang, 'Erişim anahtarını yapıştırın'),
-    'bad-token': msg(lang, 'Bu metin bir erişim anahtarına benzemiyor. Graph Explorer\'daki "Access token" sekmesindeki değerin tamamını kopyalayın.'),
-    expired: msg(lang, 'Bu erişim anahtarının süresi dolmuş. Graph Explorer\'da sayfayı yenileyip yeni anahtarı kopyalayın.'),
-    'wrong-audience': msg(lang, 'Bu anahtar Microsoft Graph için değil. Anahtarı Graph Explorer\'daki "Access token" sekmesinden alın.'),
-  }[err.code] || err.message);
+  // Teams: Graph Explorer'dan alınan erişim anahtarı yalnızca bellekte tutulur (yukarıda); araçlar yalnızca yerel LLM
+  // oturumlarına sunulur ve isteklerini aşağıdaki iç kapıdan geçirir (bkz. teams.js)
   app.post('/api/teams', wrap(async (req, res) => {
     let st;
-    try { st = teams.setToken(req.body?.token); } catch (err) { return res.status(400).json({ ok: false, error: teamsError(req.query.lang, err) }); }
+    try { st = teams.setToken(req.body?.token); } catch (err) { return res.status(400).json({ ok: false, error: tokenError(req.query.lang, err) }); }
     integrations.setTeams(true);
     const r = await teams.test();
     if (r.code === 401) teams.clearToken(); // Graph'in reddettiği anahtar saklanmaz
@@ -839,7 +894,13 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     console.log(`[bağlantı] teams sınaması: ${r.ok ? 'başarılı' : r.error}`);
     res.json({ ...r, status: teams.status() });
   }));
-  app.delete('/api/teams', wrap(async (_req, res) => { teams.clearToken(); console.log('[bağlantı] teams kapatıldı, anahtar bellekten silindi'); res.json(integrations.setTeams(false)); }));
+  app.delete('/api/teams', wrap(async (_req, res) => {
+    const st = integrations.setTeams(false);
+    // Anahtar Outlook'un Graph yolunda da kullanılıyorsa bellekte kalır
+    const dropped = dropUnusedToken();
+    console.log(`[bağlantı] teams kapatıldı${dropped ? ', anahtar bellekten silindi' : graph.status().hasToken ? ' (anahtar Outlook bağlantısı için duruyor)' : ''}`);
+    res.json(st);
+  }));
   app.post('/ic/teams', wrap(async (req, res) => {
     const r = await teams.gateRequest(req.headers.authorization, req.body);
     if (r.status === 200) console.log(`[bağlantı] teams ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : `tamam (${r.body.text.length} karakter)`}`);
