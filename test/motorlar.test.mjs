@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motorlar-'));
@@ -15,7 +16,7 @@ const FAKE = fileURLToPath(new URL('./fixtures/fake-copilot.mjs', import.meta.ur
 const KOMUT = `"${process.execPath}" "${FAKE}" --acp`;
 
 const motorlar = await import('../src/motorlar.js');
-const { CopilotSession } = await import('../src/copilot.js');
+const { CopilotSession, AcpConnection } = await import('../src/copilot.js');
 const { SessionManager } = await import('../src/manager.js');
 const { StateStore } = await import('../src/store.js');
 
@@ -71,6 +72,41 @@ test('bağlantı denemesi: ajanın adı ve sürümü; ACP konuşmayan program an
   // node --version çalışır ve çıkar, ama ACP konuşmaz
   await assert.rejects(motorlar.test({ komut: `"${process.execPath}" --version`, ortam: {} }), (err) => err.code === 'motor-no-acp');
   await assert.rejects(motorlar.test({ komut: 'olmayan-ajan-xyz --acp', ortam: {} }), (err) => err.code === 'motor-no-command' && err.detail === 'olmayan-ajan-xyz');
+});
+
+// macOS ve Linux'ta motor doğrudan başlatılır: program yoksa süreç hiç başlamaz ve 'exit' yerine 'error' gelir. Bekleyen
+// istek reddedilmezse bağlantı denemesi 60 sn bekleyip "zaman aşımı" der (yukarıdaki test Mac'te böyle kalıyordu).
+// Windows'ta kabuk araya girdiği için motorlar.test bu yoldan geçmez; burada kabuksuz başlatılarak her sistemde sınanır.
+test('başlatılamayan program: bekleyen istek hemen reddedilir, sonsuza kadar beklemez', async () => {
+  const child = spawn('olmayan-ajan-xyz', ['--acp'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  let exit;
+  const conn = new AcpConnection(child, { onRequest: async () => ({}), onNotification: () => {}, onExit: (code) => { exit = code; } });
+  let timer;
+  const err = await Promise.race([
+    conn.request('initialize', {}).then(() => null, (e) => e),
+    new Promise((resolve) => { timer = setTimeout(() => resolve('bekliyor'), 5000); }),
+  ]);
+  clearTimeout(timer);
+  conn.close();
+  assert.notEqual(err, 'bekliyor', 'istek reddedilmedi');
+  assert.equal(err.code, 'ENOENT');
+  assert.equal(err.exited, true);
+  assert.match(err.message, /^ACP ajanı başlatılamadı: .*ENOENT/);
+  assert.equal(exit?.code, 'ENOENT', 'süreç sahibine de bildirilir');
+});
+
+test('bağlantı denemesi: başlatılamayan programın hatası çıkış kodu gibi yazılmaz', async () => {
+  // macOS / Linux'ta çalıştırma izni olmayan dosyada olan: süreç başlamaz, bağlantı başlatma hatasını bildirir
+  const hata = () => Object.assign(new Error('spawn /opt/ajan EACCES'), { code: 'EACCES' });
+  class Baslamayan {
+    constructor(child, { onExit }) { queueMicrotask(() => onExit(hata())); }
+    request() { return new Promise((_, reject) => { setTimeout(() => reject(Object.assign(new Error(`ACP ajanı başlatılamadı: ${hata().message}`), { code: 'EACCES', exited: true })), 10); }); }
+    close() {}
+  }
+  await assert.rejects(
+    motorlar.test({ komut: `"${process.execPath}" --version`, ortam: {} }, { Connection: Baslamayan }),
+    (err) => err.code === 'motor-no-acp' && err.detail === 'ACP ajanı başlatılamadı: spawn /opt/ajan EACCES',
+  );
 });
 
 test('eklenen motorla oturum: akış arayüz biçimine çevrilir, motor türü acp', async () => {

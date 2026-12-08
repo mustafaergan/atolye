@@ -145,7 +145,17 @@ export class AcpConnection {
       this.waiting.clear();
       onExit?.(code);
     });
-    child.on('error', (err) => onExit?.(err));
+    // Süreç hiç başlatılamadıysa (komut yok, çalıştırma izni yok) 'exit' gelmez, yalnızca 'error' gelir. macOS ve Linux'ta
+    // program doğrudan başlatıldığı için olur; Windows'ta kabuk araya girdiğinden aynı durum çıkış koduyla gelir. Bekleyen
+    // istek sonsuza kadar beklemesin diye başlatma hatasıyla reddedilir. pid varsa süreç çalışıyordur (ör. sonlandırma
+    // hatası): bekleyenlere dokunulmaz.
+    child.on('error', (err) => {
+      if (!child.pid) {
+        for (const w of this.waiting.values()) w.reject(Object.assign(new Error(`ACP ajanı başlatılamadı: ${err.message}`), { code: err.code, exited: true, tail: '' }));
+        this.waiting.clear();
+      }
+      onExit?.(err);
+    });
   }
 
   /** Hata çıktısının son birkaç anlamlı satırı (en çok 600 karakter); yoksa boş */

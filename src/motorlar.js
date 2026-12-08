@@ -183,9 +183,11 @@ export async function test(cfg, { cwd = process.cwd(), timeoutMs = 60_000, Conne
   } catch (err) {
     const detail = (stderr.trim().split(/\r?\n/).slice(-3).join(' ') || err.message || '').slice(0, 300);
     if (err.code === 'motor-timeout') throw fail('motor-timeout', { detail });
-    // Windows kabuğu "is not recognized", Unix kabuğu "command not found" der (kabuk çıkış kodu 1 / 127)
+    // Windows kabuğu "is not recognized", Unix kabuğu "command not found" der (kabuk çıkış kodu 1 / 127); macOS ve
+    // Linux'ta program doğrudan başlatılır, bulunamazsa başlatma hatası ENOENT gelir (bkz. AcpConnection)
     if (/not recognized as an internal or external command|command not found|ENOENT|tanınmıyor/i.test(detail)) throw fail('motor-no-command', { detail: splitCommand(cfg.komut)[0] });
-    throw fail('motor-no-acp', { detail: exited !== null ? `çıkış kodu ${exited}${detail ? `: ${detail}` : ''}` : detail });
+    // exited sayı değilse süreç hiç başlamamıştır (başlatma hatası): sebep zaten ayrıntıdadır
+    throw fail('motor-no-acp', { detail: typeof exited === 'number' ? `çıkış kodu ${exited}${detail ? `: ${detail}` : ''}` : detail });
   } finally {
     conn.close();
   }
