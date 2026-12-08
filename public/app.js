@@ -3812,6 +3812,17 @@ const dlg = $('#folderDialog');
 const pathInput = $('#pathInput');
 const dirList = $('#dirList');
 
+const newFolder = { row: $('#newFolderRow'), name: $('#newFolderName'), err: $('#newFolderErr'), create: $('#newFolderCreate') };
+
+// Listede o an içeriği gösterilen klasör: yeni klasör bunun içinde oluşturulur. Sürücü listesinde ('') ve
+// klasör okunamadığında (null) oluşturulacak yer yoktur; "Yeni klasör" düğmesi kapalı kalır.
+let shownDir = null;
+function setShownDir(dir) {
+  shownDir = dir;
+  $('#newFolderBtn').disabled = !dir;
+  if (!dir) closeNewFolder();
+}
+
 let browseReq = 0;
 async function browse(p) {
   const req = ++browseReq;
@@ -3820,16 +3831,59 @@ async function browse(p) {
     if (req !== browseReq) return; // daha yeni bir istek var, eski cevabı yazma
     if (res.error) throw new Error(res.error);
     pathInput.value = res.path;
+    pathInput.scrollLeft = pathInput.scrollWidth; // uzun yolda sonu görünsün: içinde bulunulan (ya da yeni oluşturulan) klasörün adı
+    setShownDir(res.path);
     const items = [];
     if (res.parent !== null && res.parent !== undefined)
       items.push(el('button', { class: 'dir-item', type: 'button', onclick: () => browse(res.parent) }, icon(ICONS.up), '..'));
     for (const d of res.dirs) items.push(el('button', { class: 'dir-item', type: 'button', ondblclick: () => browse(d.path), onclick: () => browse(d.path) }, icon(ICONS.folder), d.name));
+    if (!res.dirs.length && res.path) items.push(el('div', { class: 'list-empty', text: T('Bu klasörün içinde başka klasör yok.') }));
     dirList.replaceChildren(...items);
   } catch (err) {
     if (req !== browseReq) return;
+    setShownDir(null);
     dirList.replaceChildren(el('div', { class: 'list-empty', text: err.message }));
   }
 }
+
+// Yeni klasör: ad satırı listenin üstünde açılır; klasör gösterilen klasörün içinde oluşturulur ve içine girilir,
+// böylece pencerenin onay düğmesi ("Bu klasörü seç" vb.) doğrudan yeni klasörü seçer.
+function newFolderError(text) {
+  newFolder.err.textContent = text || '';
+  newFolder.err.hidden = !text;
+}
+function closeNewFolder() {
+  newFolder.row.hidden = true;
+  newFolder.name.value = '';
+  newFolderError('');
+}
+function openNewFolder() {
+  if (!shownDir) return;
+  pathInput.value = shownDir; // yol kutusuna yazılıp gidilmemiş bir şey kaldıysa: klasörün nereye açılacağı görünsün
+  newFolderError('');
+  newFolder.row.hidden = false;
+  newFolder.name.focus();
+}
+async function createNewFolder() {
+  const dir = shownDir;
+  if (!dir || newFolder.create.disabled) return;
+  newFolder.create.disabled = true;
+  const r = await sCall('/api/fs/mkdir', { dir, name: newFolder.name.value });
+  newFolder.create.disabled = false;
+  if (shownDir !== dir || !dlg.open) return; // cevap gelene kadar başka klasöre geçildi ya da pencere kapandı
+  if (!r.ok) { newFolderError(r.error || T('Klasör oluşturulamadı.')); newFolder.name.focus(); newFolder.name.select(); return; }
+  closeNewFolder();
+  browse(r.path);
+}
+$('#newFolderBtn').onclick = () => (newFolder.row.hidden ? openNewFolder() : newFolder.name.focus());
+newFolder.create.onclick = createNewFolder;
+$('#newFolderCancel').onclick = () => { closeNewFolder(); $('#newFolderBtn').focus(); };
+newFolder.name.addEventListener('input', () => newFolderError(''));
+newFolder.name.addEventListener('keydown', (e) => {
+  // Enter pencereyi kapatmasın (form), Esc yalnızca ad satırını kapatsın
+  if (e.key === 'Enter') { e.preventDefault(); createNewFolder(); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeNewFolder(); $('#newFolderBtn').focus(); }
+});
 // Kısayollar: ev klasörü, Masaüstü, Belgeler, İndirilenler, sürücüler ve Atölye'deki proje klasörleri.
 // Yerleri sunucu bulur (Masaüstü ve Belgeler OneDrive'a ya da başka sürücüye taşınmış olabilir); bir kez okunur.
 let placesData = null;
@@ -3867,6 +3921,7 @@ $('#pathGo').onclick = () => browse(pathInput.value);
 pathInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); browse(pathInput.value); } });
 // Seçilen klasör projelere eklenir ve içinde yeni bir oturum açılır
 dlg.addEventListener('close', () => {
+  closeNewFolder();
   if (folderPick) { const done = folderPick; folderPick = null; done(dlg.returnValue === 'ok' && pathInput.value ? pathInput.value : null); return; }
   if (dlg.returnValue !== 'ok' || !pathInput.value) return;
   const dir = pathInput.value;

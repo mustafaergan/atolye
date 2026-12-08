@@ -55,3 +55,35 @@ export async function userPlaces({ home = os.homedir(), env = process.env, fresh
   cache = out.filter((p) => isDir(p.path));
   return cache;
 }
+
+// Windows'ta klasör adı olamayan aygıt adları (uzantılı hâlleri de: "nul.txt")
+const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+/** Klasör adı kullanılabilir mi? Kullanılabilirse null, değilse sebep kodu: 'empty' | 'invalid' */
+export function folderNameError(name, platform = process.platform) {
+  if (!name) return 'empty';
+  if (name === '.' || name === '..' || /[\\/\0]/.test(name)) return 'invalid';
+  // Windows sondaki nokta ve boşluğu sessizce atar; yazılan adla oluşan ad farklı olmasın diye kabul edilmez
+  if (platform === 'win32' && (/[<>:"|?*\x01-\x1f]/.test(name) || /[. ]$/.test(name) || WIN_RESERVED.test(name))) return 'invalid';
+  return null;
+}
+
+/**
+ * Klasör seçicideki "Yeni klasör": `dir` içinde `name` adlı tek bir alt klasör oluşturur (ara klasör oluşturmaz,
+ * var olanın üstüne yazmaz). { ok: true, path } ya da { ok: false, code, name, detail? } döner;
+ * code: 'empty' | 'invalid' | 'exists' | 'no-parent' | 'denied' | 'failed'.
+ */
+export async function createFolder(dir, rawName, { platform = process.platform } = {}) {
+  const name = String(rawName ?? '').trim();
+  const bad = folderNameError(name, platform);
+  if (bad) return { ok: false, code: bad, name };
+  const parent = String(dir ?? '');
+  if (!parent || !path.isAbsolute(parent)) return { ok: false, code: 'no-parent', name };
+  const target = path.join(path.resolve(parent), name);
+  try {
+    await fs.promises.mkdir(target);
+  } catch (err) {
+    const code = err.code === 'EEXIST' ? 'exists' : err.code === 'ENOENT' || err.code === 'ENOTDIR' ? 'no-parent' : err.code === 'EACCES' || err.code === 'EPERM' ? 'denied' : 'failed';
+    return { ok: false, code, name, detail: String(err.message || err) };
+  }
+  return { ok: true, path: target };
+}

@@ -357,8 +357,20 @@
         <button type="button" class="btn" id="pathGo" data-i18n>Git</button>
       </div>
       <div class="place-row" id="placeRow" hidden></div>
+      <div class="new-folder" id="newFolderRow" hidden>
+        <div class="path-row">
+          <input id="newFolderName" type="text" spellcheck="false" autocomplete="off" maxlength="255" placeholder="Yeni klasörün adı" aria-label="Yeni klasörün adı" data-i18n-attr="placeholder,aria-label">
+          <button type="button" class="btn primary" id="newFolderCreate" data-i18n>Oluştur</button>
+          <button type="button" class="icon-btn" id="newFolderCancel" title="Vazgeç" aria-label="Vazgeç" data-i18n-attr="title,aria-label"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+        <div class="new-folder-err" id="newFolderErr" role="alert" hidden></div>
+      </div>
       <div class="dir-list" id="dirList"></div>
       <div class="dialog-foot">
+        <button type="button" class="btn new-folder-btn" id="newFolderBtn" title="Gösterilen klasörün içinde yeni bir klasör oluşturur" data-i18n data-i18n-attr="title" disabled>
+          <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/></svg>
+          Yeni klasör
+        </button>
         <button class="btn ghost" value="cancel" data-i18n>Vazgeç</button>
         <button class="btn primary" id="folderChoose" value="ok" data-i18n>Ekle ve yeni oturum aç</button>
       </div>

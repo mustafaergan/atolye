@@ -242,6 +242,12 @@ export const EN = {
   'Bağlam kullanımı (ayrıntı için tıklayın)': 'Context usage (click for details)',
   'Klasör yolu': 'Folder path',
   'Git': 'Go',
+  'Yeni klasör': 'New folder',
+  'Yeni klasörün adı': 'Name of the new folder',
+  'Oluştur': 'Create',
+  'Gösterilen klasörün içinde yeni bir klasör oluşturur': 'Creates a new folder inside the folder shown',
+  'Klasör oluşturulamadı.': 'The folder could not be created.',
+  'Bu klasörün içinde başka klasör yok.': 'There are no folders inside this folder.',
   'Vazgeç': 'Cancel',
   "Soru {i} / {n}": "Question {i} / {n}",
   // Review modu (Geliştirici)

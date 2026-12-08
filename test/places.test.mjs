@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseShellFolders, setRegReader, userPlaces } from '../src/places.js';
+import { createFolder, folderNameError, parseShellFolders, setRegReader, userPlaces } from '../src/places.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-yerler-'));
 const mk = (...parts) => { const p = path.join(tmp, ...parts); fs.mkdirSync(p, { recursive: true }); return p; };
@@ -45,4 +45,50 @@ test('kısayollar: kayıt defterindeki yer önceliklidir; yoksa bilinen adlar de
   const b = await userPlaces({ home, env: { OneDrive: bulut }, fresh: true });
   assert.deepEqual(b.map((p) => [p.id, p.path]), [['home', home], ['desktop', path.join(home, 'Desktop')], ['documents', path.join(bulut, 'Belgeler')]]);
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('yeni klasör adı: boş, yol ayırıcılı ve Windows\'un kabul etmediği adlar geri çevrilir', () => {
+  for (const ad of ['işler', 'Yeni klasör', 'rapor 2026.12', '.gizli', 'a'.repeat(200)]) assert.equal(folderNameError(ad, 'win32'), null, ad);
+  assert.equal(folderNameError('', 'win32'), 'empty');
+  for (const ad of ['.', '..', 'a/b', 'a\\b', '..\\dışarı', 'a\0b']) for (const p of ['win32', 'linux', 'darwin']) assert.equal(folderNameError(ad, p), 'invalid', `${ad} (${p})`);
+  for (const ad of ['a:b', 'soru?', 'yıldız*', '"tırnak"', 'a<b', 'a|b', 'nokta.', 'boşluk ', 'CON', 'nul', 'com1', 'LPT9.txt', 'sek\tme']) assert.equal(folderNameError(ad, 'win32'), 'invalid', ad);
+  // Windows dışında bu adlar geçerlidir
+  for (const ad of ['a:b', 'soru?', 'nokta.', 'CON']) assert.equal(folderNameError(ad, 'linux'), null, ad);
+});
+
+test('yeni klasör: gösterilen klasörün içinde tek bir alt klasör oluşur; var olana, olmayan yere ve geçersiz ada dokunmaz', async () => {
+  const kok = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-yeni-klasor-'));
+  try {
+    const r = await createFolder(kok, '  işler  ');
+    assert.deepEqual(r, { ok: true, path: path.join(kok, 'işler') }); // baştaki ve sondaki boşluk atılır
+    assert.ok(fs.statSync(r.path).isDirectory());
+
+    // Aynı ad ikinci kez: hata, klasörün içindekiler yerinde
+    fs.writeFileSync(path.join(r.path, 'not.txt'), 'dursun');
+    const yine = await createFolder(kok, 'işler');
+    assert.equal(yine.ok, false);
+    assert.equal(yine.code, 'exists');
+    assert.equal(fs.readFileSync(path.join(r.path, 'not.txt'), 'utf8'), 'dursun');
+    // Aynı adda dosya varsa da oluşmaz
+    fs.writeFileSync(path.join(kok, 'dosya'), 'x');
+    assert.equal((await createFolder(kok, 'dosya')).code, 'exists');
+
+    // Üst klasör yoksa ara klasör oluşturulmaz
+    const yok = await createFolder(path.join(kok, 'yok', 'daha-yok'), 'alt');
+    assert.equal(yok.code, 'no-parent');
+    assert.equal(fs.existsSync(path.join(kok, 'yok')), false);
+    // Üst klasör verilmediyse ya da göreli yolsa (sürücü listesi görünürken) hiçbir şey oluşmaz
+    assert.equal((await createFolder('', 'alt')).code, 'no-parent');
+    assert.equal((await createFolder('goreli', 'alt')).code, 'no-parent');
+    assert.equal(fs.existsSync(path.resolve('goreli')), false);
+
+    // Ad üst klasöre çıkamaz, iç içe yol olamaz
+    assert.deepEqual(await createFolder(path.join(kok, 'işler'), '..\\kaçak'), { ok: false, code: 'invalid', name: '..\\kaçak' });
+    assert.equal((await createFolder(kok, 'a/b')).code, 'invalid');
+    assert.equal((await createFolder(kok, '   ')).code, 'empty');
+    assert.equal((await createFolder(kok, undefined)).code, 'empty');
+    assert.deepEqual(fs.readdirSync(kok).sort(), ['dosya', 'işler']);
+  } finally {
+    fs.rmSync(kok, { recursive: true, force: true });
+  }
 });

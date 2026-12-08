@@ -36,7 +36,7 @@ import { recentLog } from './log.js';
 import { oneShot, shortTitle } from './title.js';
 import { attachDir, KEEP_DAYS, saveAttachments } from './attachments.js';
 import * as transcript from './transcript.js';
-import { userPlaces } from './places.js';
+import { createFolder, userPlaces } from './places.js';
 import { fromCopilotEvents, localSummary, transcriptText } from './handoff.js';
 import * as benefit from './benefit.js';
 import * as proxy from './proxy.js';
@@ -1146,6 +1146,22 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
     const parent = path.dirname(dir);
     res.json({ path: dir, parent: parent === dir ? (process.platform === 'win32' ? '' : null) : parent, dirs });
+  }));
+
+  // Klasör seçicideki "Yeni klasör": o an gösterilen klasörün içinde tek bir alt klasör oluşturur
+  app.post('/api/fs/mkdir', wrap(async (req, res) => {
+    const lang = req.query.lang;
+    const dir = String(req.body?.dir ?? '');
+    const r = await createFolder(dir, req.body?.name);
+    if (r.ok) { console.log(`[klasör] oluşturuldu: ${r.path}`); return res.json(r); }
+    const error = r.code === 'empty' ? msg(lang, 'Klasöre bir ad yazın.')
+      : r.code === 'invalid' ? msg(lang, 'Bu ad klasör adı olarak kullanılamaz: {name} (eğik çizgi, iki nokta, soru işareti gibi işaretler içeremez; nokta ya da boşlukla bitemez)', { name: r.name })
+      : r.code === 'exists' ? msg(lang, 'Burada bu adda bir klasör ya da dosya zaten var: {name}', { name: r.name })
+      : r.code === 'no-parent' ? msg(lang, 'Klasör bulunamadı: {dir}', { dir })
+      : r.code === 'denied' ? msg(lang, 'Bu klasörün içinde klasör oluşturma izniniz yok: {dir}', { dir })
+      : msg(lang, 'Klasör oluşturulamadı: {detail}', { detail: r.detail });
+    console.log(`[klasör] oluşturulamadı (${r.code}): ${dir}${r.detail ? ` — ${r.detail}` : ''}`);
+    res.json({ ok: false, code: r.code, error });
   }));
 
   // @ ile dosya önerisi için hafif bir arama
