@@ -72,6 +72,12 @@ acp.agent({ name: 'sahte-copilot' })
       update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Konuşmayı özetle' }, { name: 'review', description: 'Kod incelemesi' }] },
     });
     sessions.get(sessionId).effort = 'medium';
+    // FAKE_STARTUP_TEXT: gerçek Copilot CLI 1.0.122 gibi oturum açılırken, hiçbir tur yokken ajan metni gönderir (ör. "Warning:
+    // Run /login again…"). İki parça hâlinde, session/new cevabından önce; FAKE_STARTUP_LATE varsa tek parça, cevaptan sonra.
+    const startup = process.env.FAKE_STARTUP_TEXT;
+    const chunk = (text) => send(ctx.client, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+    if (startup && process.env.FAKE_STARTUP_LATE) setTimeout(() => chunk(startup), 60);
+    else if (startup) { const cut = Math.ceil(startup.length / 2); chunk(startup.slice(0, cut)); chunk(startup.slice(cut)); }
     crashSoon();
     return { sessionId, models: { availableModels: MODELS, currentModelId: 'sahte-hizli' }, configOptions: [...effortOptions('medium'), ...contextOptions('default')] };
   })

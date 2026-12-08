@@ -125,6 +125,7 @@ export const EN = {
   "GitHub'a buradan giriş yapabilirsiniz: Atölye bir kod gösterir, açılan GitHub sayfasında bu kodu girip onaylarsınız.": 'You can sign in to GitHub from here: Atölye shows a code, and you enter and approve it on the GitHub page that opens.',
   'Yeniden dene': 'Try again',
   "GitHub'a giriş yap": 'Sign in to GitHub',
+  "GitHub'a yeniden giriş yap": 'Sign in to GitHub again',
   'Giriş kodu isteniyor…': 'Requesting a sign-in code…',
   '1. Kodu kopyalayıp GitHub sayfasını açın.  2. Kodu girip Copilot lisansı olan hesabınızla onaylayın.  3. Bu ekrana dönün; giriş kendiliğinden algılanır.': '1. Copy the code and open the GitHub page.  2. Enter the code and approve with the account that has a Copilot licence.  3. Come back here; the sign-in is detected automatically.',
   "Kodu kopyala ve GitHub'ı aç": 'Copy the code and open GitHub',

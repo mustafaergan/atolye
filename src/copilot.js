@@ -24,6 +24,8 @@ const isWin = process.platform === 'win32';
 // yeniden başlatmadan sonraki bu süre içinde yine kapanırsa vazgeçilir; bir oturumda en çok REVIVE_MAX kez denenir.
 const REVIVE_GAP_MS = Number(process.env.ATOLYE_ACP_YENIDEN_ARALIK) || 60_000;
 const REVIVE_MAX = 5;
+// Tur dışında gelen ajan metni (bkz. #appendAside) bu kadar sessizlikten sonra tek bir not olarak gösterilir
+const ASIDE_QUIET_MS = 250;
 export const COPILOT_MODEL_LABEL = 'GitHub Copilot';
 
 // Copilot CLI'ın yeri. Atölye bir kısayoldan ya da Windows açılışında başlatıldığında PATH güncel olmayabilir
@@ -308,6 +310,8 @@ export class CopilotSession {
     this.tools = new Map(); // toolCallId -> birleştirilmiş araç çağrısı
     this.cards = new Set(); // arayüzde kartı açılmış araç çağrıları
     this.block = null; // { id, type: 'text' | 'thinking', text }
+    this.aside = ''; // tur dışında gelen ajan metni (ör. oturum açılırken Copilot CLI'ın uyarısı); bkz. #appendAside
+    this.asideTimer = null;
     this.userBuf = '';
     this.loading = false;
     this.usage = null;
@@ -507,7 +511,10 @@ export class CopilotSession {
         if (this.loading && u.content?.type === 'text') this.userBuf += u.content.text;
         break;
       case 'agent_message_chunk':
-        if (u.content?.type === 'text') this.#appendText('text', u.content.text);
+        if (u.content?.type !== 'text') break;
+        // Tur sürmüyorken (ve eski konuşma yüklenmiyorken) gelen metin bir soruya cevap değildir
+        if (!this.draining && !this.loading) this.#appendAside(u.content.text);
+        else this.#appendText('text', u.content.text);
         break;
       case 'agent_thought_chunk':
         if (u.content?.type === 'text') this.#appendText('thinking', u.content.text);
@@ -674,6 +681,34 @@ export class CopilotSession {
     this.emit({ type: 'sdk', msg: { type: 'stream_event', parent_tool_use_id: null, event } });
   }
 
+  /**
+   * Tur dışında gelen ajan metni: ajanın kendi bildirimi (ör. Copilot CLI 1.0.122 oturum açılırken "Warning: Run /login
+   * again to use Connectors…" gönderir). Cevap gibi akıtılmaz: akan blok tur bitince kapandığı için tur dışında hiç
+   * kapanmaz (imleç yanıp söner), ilk sorunun cevabı aynı bloğa eklenir ve metin konuşmaya cevap diye kaydedilirdi.
+   * Parçalar biriktirilir; kısa bir sessizlikten sonra (ya da tur başlarken) tek bir not olarak gösterilir.
+   */
+  #appendAside(text) {
+    this.aside += text;
+    clearTimeout(this.asideTimer);
+    this.asideTimer = setTimeout(() => this.#flushAside(), ASIDE_QUIET_MS);
+    this.asideTimer.unref?.();
+  }
+
+  #flushAside() {
+    clearTimeout(this.asideTimer);
+    const text = this.aside.trim();
+    this.aside = '';
+    if (!text || this.closed) return;
+    console.log(`${this.tag} tur dışı ileti: ${text.replace(/\s+/g, ' ').slice(0, 300)}`);
+    // Copilot'un "girişi yenileyin" uyarısı: ne anlama geldiği söylenir, arayüz altında yeniden giriş düğmesini gösterir
+    const relogin = !this.acp && isReloginWarning(text);
+    const content = relogin
+      ? `${msg(this.lang, "Copilot CLI uyarısı: kayıtlı GitHub girişinizde Copilot'un yeni bir özelliği için gereken izin eksik. Sohbeti ve Atölye'deki Bağlantılar'ı (Jira, Confluence, Bitbucket, Graylog) etkilemez. Uyarının kalkması için GitHub'a yeniden giriş yapın.")}\n\n${text.split(/\r?\n/).map((l) => `> ${l}`).join('\n')}`
+      : text;
+    this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content } });
+    if (relogin) this.emit({ type: 'login_offer', engine: 'copilot' });
+  }
+
   #flushUser() {
     if (!this.userBuf) return;
     this.emit({ type: 'user_prompt', text: this.userBuf, images: [] });
@@ -784,6 +819,7 @@ export class CopilotSession {
 
   async #drain() {
     if (this.draining) return;
+    this.#flushAside(); // bekleyen tur dışı not, turun çıktısından önce gösterilir
     this.draining = true;
     try {
       while (this.queue.length && !this.closed && this.booted) {
@@ -889,6 +925,7 @@ export class CopilotSession {
   close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.asideTimer);
     this.#cancelPending();
     if (this.sessionId) this.conn?.notify('session/cancel', { sessionId: this.sessionId });
     this.conn?.close();
@@ -921,6 +958,13 @@ export function defaultModel(models, env = process.env) {
 }
 
 const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k, v]) => k !== 'sessionUpdate' && v !== null && v !== undefined));
+
+/**
+ * Copilot CLI'ın "GitHub girişini yenileyin" uyarısı mı? Kayıtlı girişte yeni bir özelliğin izni eksikse CLI bunu her
+ * oturum açılışında yazar (1.0.122: "Warning: Run /login again to use Connectors. Your saved GitHub authorization is
+ * missing the write:plugin_gateway_connections permission."). Giriş eski bir CLI sürümüyle yapılmışsa görülür.
+ */
+export const isReloginWarning = (text) => /\brun\s+\/login\b/i.test(String(text || '')) && /authori[sz]ation|permission|scope/i.test(String(text || ''));
 
 /** Hata, GitHub'a (yeniden) giriş yapılarak çözülebilecek türden mi? (giriş yok, süresi dolmuş ya da yanlış hesap) */
 export function needsLogin(err) {

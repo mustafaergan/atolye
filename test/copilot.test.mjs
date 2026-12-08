@@ -394,6 +394,61 @@ test('yeni Copilot oturumu GPT ile açılır; kullanıcının seçtiği model ve
   }
 });
 
+test('tur dışında gelen ajan metni (Copilot CLI\'ın açılış uyarısı) cevap gibi akıtılmaz: tek not olur, ilk cevaba karışmaz', async () => {
+  const { isReloginWarning } = await import('../src/copilot.js');
+  const WARNING = 'Warning: Run /login again to use Connectors. Your saved GitHub authorization is missing the write:plugin_gateway_connections permission.';
+  assert.ok(isReloginWarning(WARNING));
+  assert.ok(!isReloginWarning('Warning: 2 MCP servers failed to start.'));
+  assert.ok(!isReloginWarning('Run /login to sign in.'), 'izin eksiği söylenmiyorsa giriş uyarısı sayılmaz');
+  assert.ok(!isReloginWarning(''));
+
+  const notes = (events) => sdk(events, 'system').filter((m) => m.subtype === 'local_command_output').map((m) => m.content);
+  const answers = (events) => sdk(events, 'assistant').flatMap((m) => m.message.content).filter((c) => c.type === 'text').map((c) => c.text);
+  const ANSWER = ['Testleri çalıştırıyorum.', '\n\nBitti: port **3000** oldu.'];
+  process.env.FAKE_STARTUP_TEXT = WARNING;
+  try {
+    // 1) Oturum boşta: uyarı iki parça gelir; akış olayı ve asistan mesajı olmaz, tek not ve yeniden giriş önerisi olur
+    const a = run(() => ({ behavior: 'allow' }));
+    await until(() => notes(a.events).length);
+    await until(() => sdk(a.events, 'system').some((m) => m.subtype === 'init'));
+    assert.equal(sdk(a.events, 'stream_event').length, 0, 'tur dışı metin akıtılmaz (imleç yanıp sönmez)');
+    assert.equal(sdk(a.events, 'assistant').length, 0, 'cevap olarak kaydedilmez');
+    assert.equal(notes(a.events).length, 1);
+    assert.match(notes(a.events)[0], /^Copilot CLI uyarısı: .*GitHub'a yeniden giriş yapın\.\n\n> Warning: Run \/login again to use Connectors\. .*plugin_gateway_connections permission\.$/s);
+    assert.deepEqual(a.events.filter((e) => e.type === 'login_offer'), [{ type: 'login_offer', engine: 'copilot' }]);
+    assert.equal(a.s.busy, false);
+    // İlk sorunun cevabı uyarıyla birleşmez
+    a.s.send('testleri çalıştır');
+    await until(() => sdk(a.events, 'result').length);
+    assert.deepEqual(answers(a.events), ANSWER);
+    assert.equal(notes(a.events).length, 1);
+    a.s.close();
+
+    // 2) Soru oturum açılırken gönderilmiş (zamanlanmış iş gibi): not, turun çıktısından önce gösterilir
+    const b = run(() => ({ behavior: 'allow' }));
+    b.s.send('testleri çalıştır');
+    await until(() => sdk(b.events, 'result').length);
+    assert.deepEqual(answers(b.events), ANSWER);
+    assert.equal(notes(b.events).length, 1);
+    const at = (fn) => b.events.findIndex(fn);
+    assert.ok(at((e) => e.type === 'sdk' && e.msg.subtype === 'local_command_output') < at((e) => e.type === 'sdk' && e.msg.type === 'stream_event'), 'not cevaptan önce');
+    b.s.close();
+
+    // 3) Giriş uyarısı olmayan metin, oturum açıldıktan sonra: olduğu gibi not olur, giriş önerilmez
+    process.env.FAKE_STARTUP_TEXT = 'Warning: 2 MCP servers failed to start.';
+    process.env.FAKE_STARTUP_LATE = '1';
+    const c = run(() => ({ behavior: 'allow' }));
+    await until(() => notes(c.events).length);
+    assert.deepEqual(notes(c.events), ['Warning: 2 MCP servers failed to start.']);
+    assert.equal(c.events.filter((e) => e.type === 'login_offer').length, 0);
+    assert.equal(sdk(c.events, 'stream_event').length, 0);
+    c.s.close();
+  } finally {
+    delete process.env.FAKE_STARTUP_TEXT;
+    delete process.env.FAKE_STARTUP_LATE;
+  }
+});
+
 test('Ask kipinde Copilot\'un düzenleme izni sorulmadan reddedilir; komut izni yine sorulur', async () => {
   const events = [];
   const s = new CopilotSession({ cwd, work: 'ask', emit: (e) => {

@@ -296,6 +296,15 @@ function offerCopilotInstall(asked = false) {
   req('GET').then((st) => { if (st.status === 'running') { render(st); installPoll = setInterval(async () => { try { render(await req('GET')); } catch { /* yoksay */ } }, 2500); } }).catch(() => {});
 }
 
+// Copilot CLI "girişi yenileyin" uyarısı verdiğinde (sunucu notu gösterir, ardından login_offer gönderir) notun altına
+// küçük bir düğme konur; giriş kartı ancak kullanıcı isterse açılır (uyarı her oturum açılışında gelir, sohbeti engellemez).
+function offerCopilotRelogin() {
+  if ($('.relogin-row, .login-card', dom.messages)) return;
+  const row = el('div', { class: 'relogin-row' },
+    el('button', { class: 'btn small', type: 'button', text: T("GitHub'a yeniden giriş yap"), onclick: () => { row.remove(); offerCopilotLogin(); } }));
+  append(row);
+}
+
 // ---------- Copilot'a arayüzden (yeniden) giriş ----------
 // Giriş Copilot CLI'ın kendi cihaz kodu akışıyla yapılır: Atölye kodu gösterir, kullanıcı GitHub sayfasında girer.
 let loginPoll = null;
@@ -740,6 +749,7 @@ function handleEvent(ev) {
     case 'credits': state.credits = ev.credits; return updateStatus();
     case 'capabilities': return setCapabilities(ev);
     case 'error': clearTimeout(openWatch); setBusy(false); state.turnFailed = true; $('.boot-notice', dom.messages)?.remove(); notice(ev.message); if (ev.login === 'copilot') offerCopilotLogin(); if (ev.install === 'copilot') offerCopilotInstall(true); return;
+    case 'login_offer': if (ev.engine === 'copilot') offerCopilotRelogin(); return;
     case 'opened': applyOpened(ev); maybeOfferCopilotInstall(); return;
     case 'context': return onContext(ev);
     case 'live': return onLiveList(ev.sessions || []);

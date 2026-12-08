@@ -12,6 +12,7 @@ export const EN = {
   'Yerel model özet yazmadı (cevap gelmedi).': 'The local model did not write a summary (no answer).',
   'Klasör bulunamadı: {dir}': 'Folder not found: {dir}',
   'GitHub Copilot CLI bulunamadı.': 'GitHub Copilot CLI was not found.',
+  "Copilot CLI uyarısı: kayıtlı GitHub girişinizde Copilot'un yeni bir özelliği için gereken izin eksik. Sohbeti ve Atölye'deki Bağlantılar'ı (Jira, Confluence, Bitbucket, Graylog) etkilemez. Uyarının kalkması için GitHub'a yeniden giriş yapın.": "Copilot CLI warning: your saved GitHub sign-in lacks the permission a new Copilot feature needs. It does not affect chatting or the Connections in Atölye (Jira, Confluence, Bitbucket, Graylog). To clear the warning, sign in to GitHub again.",
   'Bu adımın yerel modeli artık tanımlı değil (Ayarlar > Yerel LLM).': 'The local model of this step is no longer defined (Settings > Local LLM).',
   'Aktif oturum yok': 'No active session',
   'Seçilen yerel model artık tanımlı değil': 'The selected local model is no longer defined',
