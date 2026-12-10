@@ -274,6 +274,66 @@ export function describeSession(res) {
   return `alanlar: ${parts.join(', ') || 'yok'}`;
 }
 
+// ---------- Mesajda geçen klasörler ----------
+// Copilot CLI yalnızca çalışma klasörüne, alt klasörlerine ve geçici klasöre erişir; dışındaki yollar (ör. ağ paylaşımı
+// \\sunucu\paylasim\…) reddedilir ve model "bu makineden erişilemiyor" der. Kullanıcı mesajında açıkça bir yol yazdıysa
+// o klasör Copilot'a "--add-dir" ile açılır (bkz. CopilotSession #grantMentioned). Kuruma ya da sunucuya özgü bir şey yok.
+const PATH_START = String.raw`(?:^|[\s"'\x60(\[<=,;])`; // yol bir sözcüğün ortasında başlamaz (ör. https://… elenir)
+const SEG = String.raw`[^\\/\s"'\x60<>|*?]+`;
+
+/** Mesajda yazılan, çalışma klasörü dışındaki yol adayları (henüz diskte denetlenmemiş). Ağ yolunda paylaşımın kökü. */
+export function mentionedPaths(text, platform = process.platform) {
+  const s = String(text || '');
+  const out = [];
+  const add = (p) => { if (!out.includes(p)) out.push(p); };
+  // Ağ yolu: \\sunucu\paylasim\… ya da //sunucu/paylasim/… → \\sunucu\paylasim (Windows) ya da //sunucu/paylasim
+  for (const m of s.matchAll(new RegExp(`${PATH_START}(\\\\\\\\|//)(${SEG})[\\\\/](${SEG})`, 'g'))) {
+    if (m[1] === '//' && platform !== 'win32') continue; // Mac/Linux'ta //sunucu yolu yoktur (paylaşım bir klasöre bağlanır)
+    add(platform === 'win32' ? `\\\\${m[2]}\\${m[3]}` : `//${m[2]}/${m[3]}`);
+  }
+  if (platform === 'win32') {
+    // Sürücü yolu: D:\loglar\x.txt (boşluksuz kısım)
+    for (const m of s.matchAll(new RegExp(`${PATH_START}([A-Za-z]:\\\\[^\\s"'\\x60<>|*?]*)`, 'g'))) add(m[1].replace(/[.,;:)\]]+$/, ''));
+  } else {
+    // Bağlanmış ağ paylaşımları ve diskler (Mac /Volumes, Linux /mnt, /media, /net)
+    for (const m of s.matchAll(new RegExp(`${PATH_START}(/(?:Volumes|mnt|media|net)/[^\\s"'\\x60<>|*?]*)`, 'g'))) add(m[1].replace(/[.,;:)\]]+$/, ''));
+  }
+  return out;
+}
+
+const statSoon = (p, ms) => Promise.race([
+  fs.promises.stat(p).catch(() => null),
+  new Promise((r) => setTimeout(() => r(null), ms).unref?.()),
+]);
+
+/**
+ * Copilot'a açılacak klasörler: mesajdaki yolların var olan en derin klasörü (dosyaysa bulunduğu klasör; ağ yolunda
+ * paylaşımın kökü). Çalışma klasörünün ya da zaten açılmış bir klasörün içindekiler ve sürücü kökleri (C:\, /) atlanır.
+ * Erişilemeyen ağ yolu birkaç saniyede vazgeçilir (Atölye'den de erişilemiyorsa Copilot'a açmak bir şey değiştirmez).
+ */
+export async function grantableDirs(text, { cwd = '', granted = [], platform = process.platform, timeoutMs = 4000 } = {}) {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const norm = (d) => { const n = p.resolve(d); return platform === 'win32' ? n.toLowerCase() : n; };
+  const inside = (d, root) => { const r = p.relative(norm(root), norm(d)); return r === '' || (!r.startsWith('..') && !p.isAbsolute(r)); };
+  const isRoot = (d) => p.dirname(p.resolve(d)) === p.resolve(d) && !/^\\\\[^\\]+\\[^\\]+/.test(d) && !d.startsWith('//');
+  const have = [cwd, ...granted].filter(Boolean);
+  const out = [];
+  for (const cand of mentionedPaths(text, platform)) {
+    let d = cand;
+    let st = await statSoon(d, timeoutMs);
+    if (!st) {
+      if (/^(\\\\|\/\/)/.test(cand)) continue; // ağ paylaşımına erişilemiyor
+      // Yazılan dosya/klasör henüz yoksa üst klasörlerine bakılır (kök hariç)
+      while (!st && !isRoot(d)) { d = p.dirname(d); st = isRoot(d) ? null : await statSoon(d, timeoutMs); }
+      if (!st) continue;
+    }
+    if (!st.isDirectory()) d = p.dirname(d);
+    if (isRoot(d) || [...have, ...out].some((h) => inside(d, h))) continue;
+    out.push(d);
+  }
+  return out;
+}
+
 // ---------- Oturum ----------
 export class CopilotSession {
   constructor({ cwd, resume, permissionMode, model, effort, context, emit, lang = 'tr', skipReplay = false, work = 'agent', extraDirs = [], acp = null }) {
@@ -329,6 +389,7 @@ export class CopilotSession {
     this.lastRevive = 0;
     this.reviving = false;
     this.planCount = 0;
+    this.prompted = false; // bu süreçte Copilot'a en az bir istem gönderildi mi (yeniden başlatmada konuşma var sayılır)
     this.ready = null;
   }
 
@@ -626,6 +687,46 @@ export class CopilotSession {
   }
 
   /**
+   * Copilot'u yeni başlatma seçenekleriyle (bağlam, ek klasörler) yeniden başlatır ve aynı oturumu yükler. Konuşma
+   * ekranda kalır; Copilot'un yükleme sırasında yeniden gönderdiği eski mesajlar gösterilmez.
+   */
+  async #reload() {
+    const old = this.conn;
+    this.conn = null; // eski sürecin kapanması hata sayılmasın (bkz. onExit)
+    this.#cancelPending();
+    old?.close();
+    this.resume = this.sessionId;
+    this.skipReplay = true; // konuşma zaten ekranda: Copilot'un yeniden gönderdikleri gösterilmez
+    this.hadHistory = this.hadHistory || this.prompted;
+    this.wantModel = this.model || this.wantModel;
+    this.wantEffort = this.effort.current || this.wantEffort;
+    this.usage = null;
+    this.booted = false;
+    this.start();
+    await this.ready;
+    if (!this.closed) this.#sendCapabilities(); // yüklenen oturumda Copilot seçenekleri yeniden bildirmeyebilir
+  }
+
+  /**
+   * Kullanıcının mesajında yazdığı, Copilot'un erişemediği klasörler (ağ paylaşımı, başka sürücü) "--add-dir" ile açılır;
+   * Copilot bunun için yeniden başlatılır ve oturum yüklenir. Açılan klasörler döner (modele not olarak eklenir).
+   * Eklenen ACP motorlarında (--add-dir Copilot'a özgü) ve konuşmayı yükleyemeyen sürümde (yeniden başlatma konuşmayı
+   * unuttururdu) yapılmaz.
+   */
+  async #grantMentioned(text) {
+    if (this.acp || (this.prompted && !this.canLoad)) return [];
+    let dirs = [];
+    try { dirs = await grantableDirs(text, { cwd: this.cwd, granted: this.extraDirs }); } catch { return []; }
+    if (!dirs.length || this.closed) return [];
+    this.extraDirs.push(...dirs);
+    await this.#reload();
+    if (this.closed) return [];
+    console.log(`${this.tag} mesajdaki ${dirs.length} klasör Copilot'a açıldı (--add-dir); Copilot yeniden başlatıldı`);
+    this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: msg(this.lang, "Mesajdaki klasörlere Copilot'un erişimi açıldı: {dirs}", { dirs: dirs.join(', ') }) } });
+    return dirs;
+  }
+
+  /**
    * Bağlam penceresini değiştirir. Copilot bunu bir seçenek olarak sunuyorsa hemen uygulanır. Sunmuyorsa Copilot
    * "--context <seviye>" ile yeniden başlatılır ve aynı oturum yüklenir: konuşma Copilot'ta kaldığı yerden sürer.
    */
@@ -642,23 +743,10 @@ export class CopilotSession {
     }
     if (!['default', 'long_context'].includes(v) || v === this.contextTier) return;
     if (this.busy) throw new Error(msg(this.lang, 'Copilot çalışırken bağlam boyutu değiştirilemez; önce durdurun.'));
-    const old = this.conn;
-    this.conn = null; // eski sürecin kapanması hata sayılmasın (bkz. onExit)
-    this.#cancelPending();
-    old?.close();
     this.contextTier = v;
-    this.resume = this.sessionId;
-    this.skipReplay = true; // konuşma zaten ekranda: Copilot'un yeniden gönderdikleri gösterilmez
-    this.hadHistory = true;
-    this.wantModel = this.model || this.wantModel;
-    this.wantEffort = this.effort.current || this.wantEffort;
-    this.usage = null;
-    this.booted = false;
-    this.start();
-    await this.ready;
+    await this.#reload();
     if (this.closed) return;
     console.log(`[copilot] bağlam: ${v}; Copilot yeniden başlatıldı, oturum yüklendi`);
-    this.#sendCapabilities(); // yüklenen oturumda Copilot seçenekleri yeniden bildirmeyebilir
     const note = v === 'long_context'
       ? msg(this.lang, 'Uzun bağlama geçildi: Copilot yeniden başlatıldı ve konuşma kaldığı yerden yüklendi. Yeni sınır, Bağlam panelinde ilk yanıttan sonra görünür; değişmezse bu model uzun bağlamı desteklemiyor demektir.')
       : msg(this.lang, 'Varsayılan bağlama dönüldü: Copilot yeniden başlatıldı ve konuşma kaldığı yerden yüklendi.');
@@ -832,15 +920,20 @@ export class CopilotSession {
     try {
       while (this.queue.length && !this.closed && this.booted) {
         const { text, images } = this.queue.shift();
+        const granted = await this.#grantMentioned(text);
+        if (this.closed || !this.booted) break;
+        // Modele kısa not: klasöre erişim açıldı (yoksa önceki denemesinden "erişilemiyor" sonucuna varabilir)
+        const note = granted.length ? `\n\n[Atölye: ${granted.join(', ')} — access granted; read it with your file/shell tools.]` : '';
         const prompt = [
           ...(this.promptCaps.image ? images.map((i) => ({ type: 'image', mimeType: i.mediaType, data: i.data })) : []),
-          { type: 'text', text },
+          { type: 'text', text: text + note },
         ];
         const started = Date.now();
         let stopReason = 'end_turn';
         let error = null;
         try {
           this.promptStart = Date.now();
+          this.prompted = true;
           stopReason = (await this.conn.request('session/prompt', { sessionId: this.sessionId, prompt }))?.stopReason || 'end_turn';
           console.log(`${this.tag} tur ${((Date.now() - this.promptStart) / 1000).toFixed(1)} sn (ilk yanıt ${this.firstChunk ? ((this.firstChunk - this.promptStart) / 1000).toFixed(1) : '?'} sn)`);
           this.firstChunk = null;

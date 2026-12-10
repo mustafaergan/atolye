@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 process.env.ATOLYE_STATE_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-copilot-test-')), 'durum.json');
 process.env.COPILOT_CLI_PATH = fileURLToPath(new URL('./fixtures/fake-copilot.mjs', import.meta.url));
 process.env.ATOLYE_COPILOT_INSTALL_CMD = 'node --version'; // gerçek kurulum yapılmaz
-const { CopilotSession, detectCopilot, toolForUi } = await import('../src/copilot.js');
+const { CopilotSession, detectCopilot, toolForUi, mentionedPaths, grantableDirs } = await import('../src/copilot.js');
 const { SessionManager } = await import('../src/manager.js');
 const { StateStore } = await import('../src/store.js');
 
@@ -287,6 +287,56 @@ test('bağlam penceresi: Copilot seçenek sunmuyorsa "--context long_context" il
   await until(() => events2.some((e) => e.type === 'sdk' && e.msg.subtype === 'init'));
   assert.equal(events2.filter((e) => e.type === 'capabilities').at(-1).context.current, 'long_context');
   s2.close();
+});
+
+test('mesajdaki yollar: ağ paylaşımının kökü, sürücü yolu ve bağlanmış disk adayları bulunur', () => {
+  assert.deepEqual(mentionedPaths('Loglar \\\\192.168.248.248\\uygulama_loglari_prod\\a\\b.log altında', 'win32'), ['\\\\192.168.248.248\\uygulama_loglari_prod']);
+  assert.deepEqual(mentionedPaths('UNC yolu (`\\\\srv\\pay`) ve //srv2/pay2/x', 'win32'), ['\\\\srv\\pay', '\\\\srv2\\pay2']);
+  assert.deepEqual(mentionedPaths('bkz. https://srv/pay/x ve D:\\loglar\\x.txt, sonra', 'win32'), ['D:\\loglar\\x.txt']);
+  assert.deepEqual(mentionedPaths('//srv/pay ve /Volumes/Pay/log.txt.', 'darwin'), ['/Volumes/Pay/log.txt']);
+  assert.deepEqual(mentionedPaths('düz metin, yol yok: src/a.js', 'win32'), []);
+});
+
+test('mesajdaki yollar: yalnızca var olan, çalışma klasörü dışındaki klasörler açılır', async () => {
+  const dis = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-adddir-'));
+  fs.writeFileSync(path.join(dis, 'a.txt'), 'x');
+  const yaz = (p) => (process.platform === 'win32' ? p : `/mnt${p}`); // win dışı: yalnızca /mnt gibi kökler aranır
+  if (process.platform === 'win32') {
+    assert.deepEqual(await grantableDirs(`bak: ${path.join(dis, 'a.txt')}`, { cwd }), [dis], 'dosyanın klasörü');
+    assert.deepEqual(await grantableDirs(`bak: ${path.join(dis, 'yok', 'b.txt')}`, { cwd }), [dis], 'olmayan yolun var olan üst klasörü');
+    assert.deepEqual(await grantableDirs(`bak: ${dis}`, { cwd, granted: [dis] }), [], 'zaten açık');
+    assert.deepEqual(await grantableDirs(`bak: ${path.join(cwd, 'src')}`, { cwd }), [], 'çalışma klasörünün içi');
+    assert.deepEqual(await grantableDirs('bak: C:\\', { cwd }), [], 'sürücü kökü açılmaz');
+    assert.deepEqual(await grantableDirs('bak: \\\\atolye-olmayan-sunucu.invalid\\pay\\x', { cwd, timeoutMs: 500 }), [], 'erişilemeyen paylaşım');
+  } else {
+    assert.deepEqual(await grantableDirs(`bak: ${yaz(dis)}`, { cwd }), []);
+  }
+});
+
+test('mesajda Copilot dışındaki bir klasör yazılırsa "--add-dir" ile yeniden başlatılır, oturum ve konuşma sürer', { skip: process.platform !== 'win32' && 'yalnızca Windows yolları' }, async () => {
+  const dis = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-adddir-'));
+  fs.writeFileSync(path.join(dis, 'log.txt'), 'x');
+  const { s, events } = run(() => ({ behavior: 'allow' }));
+  await until(() => events.some((e) => e.type === 'sdk' && e.msg.subtype === 'init'));
+  const id = s.sessionId;
+  s.send('merhaba');
+  await until(() => sdk(events, 'result').length === 1);
+  s.send(`${path.join(dis, 'log.txt')} dosyasını oku KLASORLER`);
+  await until(() => sdk(events, 'result').length === 2);
+  assert.equal(s.sessionId, id, 'aynı oturum');
+  assert.ok(events.some((e) => e.type === 'sdk' && e.msg.subtype === 'local_command_output' && e.msg.content.includes(dis)), 'kullanıcıya not');
+  const reply = sdk(events, 'assistant').flatMap((m) => m.message.content).filter((c) => c.type === 'text').map((c) => c.text).join('');
+  assert.ok(reply.includes(JSON.stringify([dis]).slice(1, -1)), `Copilot --add-dir ile başladı: ${reply}`);
+  assert.match(reply, /access granted/, 'modele not');
+  assert.ok(!events.some((e) => e.type === 'error' || e.type === 'session_ended'));
+  assert.ok(!sdk(events, 'assistant').some((m) => JSON.stringify(m).includes('önceki cevap')), 'yeniden yüklenen geçmiş ekrana gelmez');
+  // Aynı klasör yeniden yazılınca bir daha başlatılmaz
+  const notes = () => events.filter((e) => e.type === 'sdk' && e.msg.subtype === 'local_command_output').length;
+  const before = notes();
+  s.send(`${dis} KLASORLER`);
+  await until(() => sdk(events, 'result').length === 3);
+  assert.equal(notes(), before);
+  s.close();
 });
 
 test('bağlam penceresi: Copilot seçenek olarak sunuyorsa o kullanılır, yeniden başlatılmaz', async () => {

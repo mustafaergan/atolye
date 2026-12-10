@@ -125,6 +125,13 @@ acp.agent({ name: 'sahte-copilot' })
     const cx = ctx.client;
     // Bağlam taşması: uzun bağlam yokken DOLDUR içeren istek gerçek Copilot'un hatasıyla reddedilir
     if (text.includes('DOLDUR') && !LONG && s.context !== 'long_context') throw new acp.RequestError(-32603, "Execution failed: Request exceeds the model's prompt budget after reserving output (509859 tokens; limit 272000). Reduce context or compact before continuing.");
+    // KLASORLER: sürecin "--add-dir" ile aldığı klasörleri ve istemin metnini yazar (mesajdaki yolların açılması denemesi)
+    if (text.includes('KLASORLER')) {
+      const dirs = process.argv.flatMap((a, i) => (process.argv[i - 1] === '--add-dir' ? [a] : []));
+      await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ek: ${JSON.stringify(dirs)} istem: ${JSON.stringify(text)}` } });
+      s.history.push({ role: 'agent', text: 'klasörler' });
+      return { stopReason: 'end_turn' };
+    }
     // Tur ortasında çöküş: yarım metin ve sonucu gelmemiş bir araç çağrısı bırakıp yanıt vermeden kapanır
     if (text.includes('çök')) {
       await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Çalışmaya başladım' } });
