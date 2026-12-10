@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import { asLocal, classicOutlookAvailable, clients, configFromEnv, envKey, outlookMode, SERVICES } from './atlassian.js';
 import { availableTools, callTool, TOOLS } from './mcp-server.js';
 import { validDbUrl } from './database.js';
+import { normalizeRoot, s3Config } from './s3.js';
 
 export const SERVER_NAME = 'atolye';
 const MCP_SCRIPT = fileURLToPath(new URL('./mcp-server.js', import.meta.url));
@@ -166,6 +167,12 @@ export function status() {
   // (araçları yine de yalnızca yerel LLM oturumlarında sunulur; "bağlı" = etkinleştirilmiş ve Jira kurulu)
   const jiraOn = Boolean(configFromEnv('jira', env));
   out.services.tempo = { ...out.services.tempo, connected: env.TEMPO_ENABLED === '1' && jiraOn, enabled: env.TEMPO_ENABLED === '1', notes: env.TEMPO_NOTES || '', jira: jiraOn };
+  // S3: anahtarların kendisi gönderilmez, yalnızca kayıtlı olup olmadıkları
+  out.services.s3 = {
+    endpoint: env.S3_ENDPOINT || '', region: env.S3_REGION || '', bucket: env.S3_BUCKET || '', root: env.S3_ROOT || '',
+    hasAccessKey: Boolean(env.S3_ACCESS_KEY_ID), hasSecret: Boolean(env.S3_SECRET_ACCESS_KEY), write: env.S3_WRITE === '1',
+    connected: Boolean(s3Config(env)),
+  };
   return out;
 }
 
@@ -174,8 +181,10 @@ export const config = (service) => configFromEnv(service, readEnv());
 
 const check = (service) => { if (!SERVICES.includes(service)) throw new Error('Bilinmeyen servis'); };
 
-export function save(service, { url, email, token, write }) {
+export function save(service, body = {}) {
   check(service);
+  if (service === 's3') return saveS3(body || {});
+  const { url, email, token, write } = body || {};
   if (['outlook', 'teams', 'tomcat', 'tempo'].includes(service)) throw new Error('Bu bağlantı buradan kaydedilmez'); // kendi uçları var
   const env = readEnv();
   const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
@@ -197,6 +206,38 @@ export function save(service, { url, email, token, write }) {
   // Oracle: değişiklik yapan ifadelere izin (oracle_execute). Yalnızca açıkça true gelirse açılır; her kayıtta yeniden belirlenir.
   if (service === 'oracle' && write === true) env[envKey(service, 'write')] = '1';
   else delete env[envKey(service, 'write')];
+  writeEnv(env);
+  return status();
+}
+
+export const S3_KEYS = ['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_ROOT', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_WRITE'];
+
+/**
+ * S3 uyumlu nesne depolama. Anahtarlar boş gelirse kayıtlı olanlar korunur (arayüz kayıtlı değeri hiç görmez).
+ * write: yükleme ve silmeye izin (s3_put, s3_delete); yalnızca açıkça true gelirse açılır, her kayıtta yeniden belirlenir.
+ */
+function saveS3({ endpoint, region, bucket, root, accessKeyId, secretAccessKey, write }) {
+  const env = readEnv();
+  const url = String(endpoint || '').trim().replace(/\/+$/, '');
+  let parsed;
+  try { parsed = new URL(url); } catch { /* aşağıda */ }
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) throw Object.assign(new Error('bad-url'), { code: 'bad-url' });
+  const name = String(bucket || '').trim();
+  // S3 bucket adı kuralı (eski kurulumlardaki büyük harf ve alt çizgiye de izin verilir)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,254}$/.test(name)) throw Object.assign(new Error('bad-bucket'), { code: 'bad-bucket' });
+  const dir = normalizeRoot(root);
+  if (dir === null) throw Object.assign(new Error('bad-root'), { code: 'bad-root' });
+  const key = String(accessKeyId || '').trim() || env.S3_ACCESS_KEY_ID;
+  const secret = String(secretAccessKey || '').trim() || env.S3_SECRET_ACCESS_KEY;
+  if (!key || !secret) throw Object.assign(new Error('s3-keys'), { code: 's3-keys' });
+  env.S3_ENDPOINT = url;
+  env.S3_BUCKET = name;
+  env.S3_ACCESS_KEY_ID = key;
+  env.S3_SECRET_ACCESS_KEY = secret;
+  const reg = String(region || '').trim();
+  if (reg) env.S3_REGION = reg; else delete env.S3_REGION;
+  if (dir) env.S3_ROOT = dir; else delete env.S3_ROOT;
+  if (write === true) env.S3_WRITE = '1'; else delete env.S3_WRITE;
   writeEnv(env);
   return status();
 }
@@ -232,6 +273,7 @@ export function setTeams(enabled) {
 export function remove(service) {
   check(service);
   const env = readEnv();
+  if (service === 's3') for (const k of S3_KEYS) delete env[k];
   for (const f of ['url', 'email', 'token', 'enabled', 'write', 'mode']) delete env[envKey(service, f)];
   writeEnv(env);
   return status();

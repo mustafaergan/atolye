@@ -718,6 +718,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       ? msg(lang, 'Oracle adresini sunucu:port/servis-adı biçiminde yazın (ör. db.sirket.com:1521/ORCLPDB1); kullanıcı adı ve parola ayrı alanlara yazılır')
       : msg(lang, 'PostgreSQL adresini postgresql://sunucu:5432/veritabani biçiminde yazın; kullanıcı adı ve parola adrese değil ayrı alanlara yazılır');
     if (err.code === 'no-token') return msg(lang, 'API anahtarı gerekli');
+    if (err.code === 'bad-bucket') return msg(lang, 'Geçerli bir bucket adı girin (harf, rakam, nokta ve tire)');
+    if (err.code === 'bad-root') return msg(lang, 'Kök klasör ".." ya da "." içeremez');
+    if (err.code === 's3-keys') return msg(lang, 'Erişim anahtarı (Access Key ID) ve gizli anahtar (Secret Access Key) gerekli');
     return err.message;
   };
   app.get('/api/integrations', wrap(async (_req, res) => {

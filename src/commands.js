@@ -42,6 +42,7 @@ const LINK_WORDS = {
   weblogic: /\bweblogic/i,
   oracle: /\boracle/i,
   postgres: /\bpostgre/i,
+  s3: /\b(s3|obs|bucket|nesne depo)/i,
 };
 export const LINK_IDS = Object.keys(LINK_WORDS);
 export const MAX_LINKS = 4;

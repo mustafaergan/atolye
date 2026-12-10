@@ -23,7 +23,7 @@ const TITLE_MAX = 90;
 const SERVICES = {
   jira: 'Jira', confluence: 'Confluence', bitbucket: 'Bitbucket', graylog: 'Graylog', jenkins: 'Jenkins', fortify: 'Fortify',
   sonarqube: 'SonarQube', weblogic: 'WebLogic', reportportal: 'ReportPortal', oracle: 'Oracle', postgres: 'PostgreSQL',
-  outlook: 'Outlook', teams: 'Teams', fikirhane: 'Fikirhane', browser: 'Tarayıcı',
+  outlook: 'Outlook', teams: 'Teams', fikirhane: 'Fikirhane', s3: 'S3', browser: 'Tarayıcı',
 };
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch']);
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);

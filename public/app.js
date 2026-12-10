@@ -4187,14 +4187,14 @@ const ROLES = {
   analist: {
     name: () => T('Analist'),
     work: 'ask',
-    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 'tarayici', 'chrome', 'fikirhane', 'repo', 'proxy'],
+    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 's3', 'tarayici', 'chrome', 'fikirhane', 'repo', 'proxy'],
     emptyProject: 'analistProject',
     emptyGeneral: 'analistGeneral',
   },
   gelistirici: {
     name: () => T('Geliştirici'),
     work: 'agent',
-    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 'jenkins', 'fortify', 'sonarqube', 'weblogic', 'tarayici', 'chrome', 'fikirhane', 'tomcat', 'repo', 'proxy'],
+    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 'jenkins', 'fortify', 'sonarqube', 'weblogic', 's3', 'tarayici', 'chrome', 'fikirhane', 'tomcat', 'repo', 'proxy'],
     emptyProject: 'project',
     emptyGeneral: 'general',
   },
@@ -4399,6 +4399,7 @@ const LINK_GROUPS = [
   [() => T('Kod ve kalite'), ['bitbucket', 'jenkins', 'fortify', 'sonarqube']],
   [() => T('Kayıt ve sunucu'), ['graylog', 'graylogprod', 'weblogic', 'tomcat']],
   [() => T('Veritabanı'), ['oracle', 'postgres']],
+  [() => T('Dosya depolama'), ['s3']],
   [() => T('Test'), ['reportportal', 'testotomasyon', 'tarayici', 'chrome', 'fikirhane']],
   [() => T('İletişim'), ['outlook', 'teams']],
   [() => T('Bu bilgisayar'), ['repo', 'proxy']],
@@ -4499,6 +4500,7 @@ function renderLinks() {
   if (links.tab === 'testotomasyon') return renderTestTab();
   if (links.tab === 'outlook') return renderOutlookTab();
   if (links.tab === 'teams') return renderTeamsTab();
+  if (links.tab === 's3') return renderS3Tab();
 
   const id = links.tab;
   const def = LINKS[id];
@@ -7083,6 +7085,114 @@ function renderTempoTab() {
   show(tempoUi.result);
   const f = links.status?.files;
   $('#linksNote').textContent = f ? T('Yalnızca "Tempo açık" bilgisi ve kurallarınız Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Jira anahtarı Jira bağlantısında durur.', f) : '';
+}
+
+// ---------- S3 nesne depolama bağlantısı ----------
+// S3 uyumlu depolar (AWS S3, Huawei OBS, MinIO…). Alanlar ayrıdır; ekiplerin paylaştığı .env biçimindeki ayar bloğu
+// (S3_ENDPOINT=…, AWS_ACCESS_KEY_ID=… satırları) "Ayar bloğunu yapıştırın" kutusuna yapıştırılınca alanlar dolar.
+// Anahtarlar arayüze geri gelmez: kayıtlıysa alanda nokta nokta görünür, boş bırakılırsa kayıtlı değer korunur.
+LINKS.s3 = { name: T('S3 (nesne depolama)') };
+LINK_TOOLS.s3 = 's3_list, s3_get, s3_put, s3_delete';
+HELP_PROMPTS.s3 = () => T('S3 uyumlu bir nesne deposuna (bucket) bağlanmak istiyorum. Uç nokta adresini, bölgeyi (region), bucket adını ve erişim anahtarlarını (Access Key ID, Secret Access Key) kimden ve nasıl isterim, bağlanamazsam neleri kontrol etmeliyim? Adım adım anlat.');
+const s3Ui = { result: null };
+// .env satırı → alan. AWS_* adları da kabul edilir; {{…}} gibi doldurulmamış yer tutucular atlanır.
+const S3_PASTE = { S3_ENDPOINT: 'endpoint', S3_REGION: 'region', S3_BUCKET: 'bucket', S3_ROOT: 'root', AWS_ACCESS_KEY_ID: 'accessKeyId', S3_ACCESS_KEY_ID: 'accessKeyId', AWS_SECRET_ACCESS_KEY: 'secretAccessKey', S3_SECRET_ACCESS_KEY: 'secretAccessKey', AWS_REGION: 'region', AWS_DEFAULT_REGION: 'region' };
+function parseS3Block(text) {
+  const out = {};
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*[=:]\s*(.*?)\s*$/.exec(line);
+    if (!m || !S3_PASTE[m[1]]) continue;
+    const value = m[2].replace(/^(['"])(.*)\1$/, '$2').trim();
+    if (!value || /^\{\{.*\}\}$|^<.*>$|^\$\{.*\}$/.test(value)) continue;
+    out[S3_PASTE[m[1]]] = value;
+  }
+  return out;
+}
+function renderS3Tab() {
+  const st = links.status?.services?.s3 || {};
+  const field = (value, placeholder) => el('input', { type: 'text', value: value || '', placeholder, spellcheck: 'false', autocomplete: 'off' });
+  const f = {
+    endpoint: field(st.endpoint, 'https://s3.sirket.com'),
+    region: field(st.region, 'us-east-1'),
+    bucket: field(st.bucket, 'bucket-adi'),
+    root: field(st.root, T('boşsa bucket\'ın tamamı')),
+    accessKeyId: secretInput(st.hasAccessKey, 'Access Key ID'),
+    secretAccessKey: secretInput(st.hasSecret, 'Secret Access Key'),
+  };
+  const write = el('input', { type: 'checkbox', checked: Boolean(st.write) });
+  const pasteNote = el('small', {});
+  const paste = el('textarea', { rows: '4', spellcheck: 'false', autocomplete: 'off', placeholder: 'S3_ENDPOINT=https://…\nS3_REGION=…\nS3_BUCKET=…\nS3_ROOT=…\nAWS_ACCESS_KEY_ID=…\nAWS_SECRET_ACCESS_KEY=…' });
+  paste.addEventListener('input', () => {
+    const got = parseS3Block(paste.value);
+    const names = Object.keys(got);
+    if (!names.length) { pasteNote.textContent = T('Tanınan satır yok. Satırlar AD=değer biçiminde olmalı (ör. S3_BUCKET=bucket-adi).'); return; }
+    for (const k of names) f[k].value = got[k];
+    // Anahtarlar yapıştırılan kutuda açıkta kalmasın
+    paste.value = '';
+    const missing = ['endpoint', 'bucket', 'accessKeyId', 'secretAccessKey'].filter((k) => !got[k] && !(k === 'accessKeyId' ? st.hasAccessKey : k === 'secretAccessKey' ? st.hasSecret : f[k].value));
+    pasteNote.textContent = T('{n} alan dolduruldu.', { n: names.length }) + (missing.length ? ` ${T('Eksik kalanları elle yazın (yer tutucu olan değerler atlandı).')}` : '');
+  });
+  const result = el('div', { class: 'links-result' });
+  const show = (r) => {
+    s3Ui.result = r;
+    result.hidden = !r;
+    if (!r) return;
+    result.className = `links-result ${r.ok ? 'ok' : r.pending ? '' : 'err'}`;
+    result.textContent = r.pending ? T('Bağlantı sınanıyor…') : r.ok ? T('Bağlantı başarılı: {user}', { user: r.user }) : T('Bağlanılamadı: {error}', { error: r.error });
+    if (!r.ok && !r.pending) result.append(el('div', {}, askErrorButton(T('S3 bağlantısını kurma'), r.error)));
+  };
+  const runTest = async () => {
+    show({ pending: true });
+    const r = await fetch(`/api/integrations/s3/test?lang=${getLang()}`, { method: 'POST' }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
+    s3Ui.result = r;
+    if (links.tab === 's3') renderLinks();
+  };
+  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet ve sına'), onclick: async () => {
+    saveBtn.disabled = true;
+    try {
+      const body = { endpoint: f.endpoint.value, region: f.region.value, bucket: f.bucket.value, root: f.root.value, accessKeyId: secretValue(f.accessKeyId), secretAccessKey: secretValue(f.secretAccessKey), write: write.checked };
+      const res = await fetch(`/api/integrations/s3?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await res.json();
+      if (!res.ok) return show({ ok: false, error: data.error });
+      await loadLinks();
+      await runTest();
+    } finally { saveBtn.disabled = false; }
+  } });
+  const removeBtn = el('button', { class: 'btn ghost', type: 'button', text: T('Bağlantıyı kaldır'), onclick: async () => {
+    if (!confirm(T('{name} bağlantısı ve kayıtlı API anahtarı silinsin mi?', { name: 'S3' }))) return;
+    await fetch('/api/integrations/s3', { method: 'DELETE' });
+    s3Ui.result = null;
+    await loadLinks();
+    renderLinks();
+  } });
+  const label = (text, input, hint) => el('label', { class: 'links-field' }, el('span', { text }), input, typeof hint === 'string' ? el('small', { text: hint }) : hint);
+  $('#linksBody').replaceChildren(...[
+    el('ol', { class: 'links-steps' },
+      el('li', { text: T('S3 uyumlu bir nesne deposuna (AWS S3, Huawei OBS, MinIO ve benzerleri) bağlanır: yapay zekâ klasörleri listeler, dosyaları indirip okur; izin verirseniz dosya yükler ve siler.') }),
+      el('li', { text: T('Ekibinizin verdiği ayar bloğunu (S3_ENDPOINT=…, AWS_ACCESS_KEY_ID=… satırları) aşağıdaki kutuya yapıştırırsanız alanlar kendiliğinden dolar; ya da alanları tek tek doldurun.') }),
+      el('li', { text: T('Kök klasör bir sınırdır: yapay zekâ yalnızca onun altındaki nesneleri görür ve yollar ona göre yazılır.') }),
+      el('li', { text: T('"Kaydet ve sına" deyin.') })),
+    label(T('Ayar bloğunu yapıştırın (isteğe bağlı)'), paste, null),
+    pasteNote,
+    label(T('Uç nokta (endpoint)'), f.endpoint, T('Bucket adı alt alan adında ise (https://bucket.sunucu) o biçimde de yazılabilir.')),
+    label(T('Bölge (region)'), f.region, T('Boşsa us-east-1. Şirket içi depolarda yöneticinin verdiği değeri yazın.')),
+    label('Bucket', f.bucket, null),
+    label(T('Kök klasör'), f.root, null),
+    label('Access Key ID', f.accessKeyId, null),
+    label('Secret Access Key', f.secretAccessKey, links.status?.files ? savedWhere(T('Kayıt yeri: {claude} ve {copilot}', links.status.files)) : null),
+    el('label', { class: 'links-field' },
+      el('span', {}, write, el('span', { text: ` ${T('Yükleme ve silmeye izin ver')}` })),
+      el('small', { text: T('Kapalıyken bağlantı yalnızca okur. Açıkken yapay zekâ kök klasörün altına dosya yükleyebilir ve tek tek dosya silebilir; her işlem çalışmadan önce size gösterilir ve onayınız istenir. Var olan dosyanın üstüne yalnızca siz isterseniz yazılır.') })),
+    el('div', { class: 'links-actions' }, saveBtn,
+      st.connected ? el('button', { class: 'btn', type: 'button', text: T('Bağlantıyı sına'), onclick: runTest }) : null,
+      st.endpoint || st.hasSecret ? removeBtn : null,
+      helpButton('s3')),
+    result,
+    el('p', { class: 'links-intro', text: T('Örnek: "S3\'teki raporlar klasöründe en son yüklenen dosyayı bul ve özetle".') }),
+  ].filter(Boolean));
+  show(s3Ui.result);
+  const files = links.status?.files;
+  $('#linksNote').textContent = files ? T('Bilgiler yalnızca bu bilgisayarda, Atölye ve Copilot CLI ayar dosyalarında saklanır: {claude} ve {copilot}. API anahtarı bu dosyalarda düz metin olarak durur; anahtara gereğinden geniş izin vermeyin.', files) : '';
 }
 
 // ---------- Outlook bağlantısı ----------

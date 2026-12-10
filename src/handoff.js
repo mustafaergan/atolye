@@ -70,7 +70,7 @@ export function userTexts(messages) {
 const TOOL_LINKS = [
   ['graylog_prod_', 'graylogprod'], ['graylog_', 'graylog'], ['jira_', 'jira'], ['confluence_', 'confluence'], ['bitbucket_', 'bitbucket'],
   ['reportportal_', 'reportportal'], ['jenkins_', 'jenkins'], ['fortify_', 'fortify'], ['sonarqube_', 'sonarqube'], ['weblogic_', 'weblogic'],
-  ['oracle_', 'oracle'], ['postgres_', 'postgres'], ['outlook_', 'outlook'], ['teams_', 'teams'],
+  ['oracle_', 'oracle'], ['postgres_', 'postgres'], ['outlook_', 'outlook'], ['teams_', 'teams'], ['s3_', 's3'],
 ];
 
 /** Konuşmada araçları çağrılan bağlantılar (ilk kullanım sırasıyla): oturumdan çıkarılan komut ve işe öneri olur */

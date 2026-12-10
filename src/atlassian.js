@@ -17,6 +17,7 @@ import { chromeClient } from './chrome-client.js';
 import { tomcatClient } from './tomcat-client.js';
 import { tempoClient } from './tempo.js';
 import { oracle, postgres } from './database.js';
+import { s3Client, s3Config } from './s3.js';
 import * as fikirhane from './fikirhane.js';
 import { extractText, MAX_FILE_BYTES, saveAttachments } from './attachments.js';
 
@@ -31,7 +32,7 @@ function trustSystemCertificates() {
   } catch { /* eski Node */ }
 }
 
-export const SERVICES = ['jira', 'confluence', 'bitbucket', 'graylog', 'jenkins', 'fortify', 'weblogic', 'sonarqube', 'reportportal', 'outlook', 'teams', 'graylogprod', 'oracle', 'postgres', 'fikirhane', 'chrome', 'tomcat', 'tempo'];
+export const SERVICES = ['jira', 'confluence', 'bitbucket', 'graylog', 'jenkins', 'fortify', 'weblogic', 'sonarqube', 'reportportal', 'outlook', 'teams', 'graylogprod', 'oracle', 'postgres', 'fikirhane', 'chrome', 'tomcat', 'tempo', 's3'];
 export const envKey = (service, field) => `${service.toUpperCase()}_${field.toUpperCase()}`;
 
 /** Yalnızca yerel LLM oturumlarında (ATOLYE_YEREL_OTURUM=1) sunulan bağlantılar */
@@ -71,6 +72,8 @@ export function configFromEnv(service, env = process.env) {
   }
   // Fikirhane bu bilgisayarda çalışan ayrı bir uygulamadır: adres ya da anahtar yoktur, yalnızca açık/kapalı (bkz. fikirhane.js)
   if (service === 'fikirhane') return fikirhane.fikirhaneConfig(env);
+  // S3 uyumlu nesne depolama: uç nokta, bölge, bucket, kök klasör ve iki anahtar ayrı değişkenlerde durur (bkz. s3.js)
+  if (service === 's3') return s3Config(env);
   // Chrome: kullanıcının Chrome'undaki Atölye eklentisi. Araç sunucusu isteği Atölye sunucusunun iç kapısına iletir
   // (bkz. chrome.js); kapının adresi ve anahtarı sunucu açılırken kendi ortamına yazılır, bütün motorların oturumlarına geçer.
   if (service === 'chrome') {
@@ -1142,4 +1145,4 @@ export const reportportal = {
 };
 
 // Graylog iki ortamla bağlanır: 'graylog' test, 'graylogprod' canlı (prod); istemci aynıdır, adres ve belirteç ayrıdır
-export const clients = { jira, confluence, bitbucket, graylog, graylogprod: graylog, jenkins, fortify, weblogic, sonarqube, reportportal, outlook, teams: teamsClient, oracle, postgres, fikirhane, chrome: chromeClient, tomcat: tomcatClient, tempo: tempoClient(call) };
+export const clients = { jira, confluence, bitbucket, graylog, graylogprod: graylog, jenkins, fortify, weblogic, sonarqube, reportportal, outlook, teams: teamsClient, oracle, postgres, fikirhane, chrome: chromeClient, tomcat: tomcatClient, tempo: tempoClient(call), s3: s3Client({ trust: trustSystemCertificates }) };
