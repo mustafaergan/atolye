@@ -462,7 +462,8 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   getirir → veri yapay zekâya geri gönderilir ve soru yanıtlanır. İşlemlerin çoğu yalnızca okur; her istek için onay
   sorulur (okuma için oturum boyunca izin verilebilir). Değişiklik yapan işlemler (Jira'da kayda yorum ekleme
   `jira_add_comment`, kayıt açma `jira_create_issue` ve kaydın durumunu değiştirme `jira_transition`; Bitbucket'ta dal
-  oluşturma ve silme `bitbucket_create_branch`, `bitbucket_delete_branch`) aynı
+  oluşturma ve silme `bitbucket_create_branch`, `bitbucket_delete_branch`; Confluence'ta sayfa oluşturma, güncelleme ve
+  alt sayfalarıyla kopyalama `confluence_create_page`, `confluence_update_page`, `confluence_copy_page`) aynı
   yoldan istenir, ama yapılacak işlem her seferinde gösterilir ve siz onaylamadan hiçbir şey yapılmaz; "sormadan"
   seçeneği yoktur. Claude Code'da aynı iş MCP araçlarıyla doğrudan yapılır.
 - **Tarayıcı** sekmesi, yapay zekânın bir tarayıcıyı sürmesini sağlar (sayfa açma, tıklama, form doldurma, ekran
@@ -568,6 +569,12 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   söylediği alanlar aktarılır), `jira_transition` (kaydın durumunu değiştirir: "ABC-123'ü Start Development yap" gibi;
   geçiş adıyla ya da varılacak durumun adıyla verilir, o an yapılabilecek geçişler `jira_get_issue` çıktısında yazar,
   geçişin zorunlu tuttuğu alanlar eksikse seçenekleriyle söylenir), `confluence_search`, `confluence_get_page`,
+  `confluence_create_page` (yeni sayfa: alanın köküne ya da bir üst sayfanın altına; içerik düz metin, basit Markdown ya da
+  Confluence'ın kendi sayfa biçimi), `confluence_update_page` (içeriği ya da başlığı değiştirir, yeni sürüm olarak kaydedilir;
+  `append` ile sona ekler), `confluence_copy_page` (sayfayı istenirse bütün alt sayfalarıyla, yapısı korunarak kopyalar:
+  "Canlı 91 → Canlı 92" gibi başlıklardaki metin `replaceFrom`/`replaceTo` ile değiştirilir, istenirse içerikte de; önce
+  bütün başlıklar denetlenir, çakışma varsa hiçbir sayfa oluşturulmaz; ekler kopyalanmaz). Bu üçü için erişim
+  belirtecinin alanda **yazma** izni olmalıdır,
   `confluence_list_attachments` (sayfanın ekleri), `confluence_get_attachment` (ekin içeriği: dosya bu bilgisayara,
   `~/.atolye/ekler` altına indirilir; Excel, Word, PowerPoint, PDF, CSV ve metin dosyaları metne çevrilir, en fazla 10 MB),
   `bitbucket_list_repos`, `bitbucket_my_review_prs` (reviewer olduğunuz açık PR'lar), `bitbucket_list_pull_requests`, `bitbucket_get_pull_request`, `bitbucket_pr_build_status`, `bitbucket_get_file`,
@@ -647,8 +654,8 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   - **WebLogic** (REST yönetim arayüzü; kullanıcı adı + parola, yalnızca okuma): `weblogic_servers`,
     `weblogic_applications`, `weblogic_deployments`, `weblogic_datasources`. Parola düz metin saklandığı için
     yönetici hesabı yerine "Monitor" rolünde bir kullanıcı kullanın.
-  Atlassian araçlarından yalnızca `jira_add_comment`, `jira_create_issue`, `jira_transition`, `bitbucket_create_branch` ve
-  `bitbucket_delete_branch` yazar; diğer yazan araçlar gibi önce izin sorarlar.
+  Atlassian araçlarından yalnızca `jira_add_comment`, `jira_create_issue`, `jira_transition`, `bitbucket_create_branch`,
+  `bitbucket_delete_branch`, `confluence_create_page`, `confluence_update_page` ve `confluence_copy_page` yazar; diğer yazan araçlar gibi önce izin sorarlar.
 - Bilgiler Atölye'de ayrıca saklanmaz; Claude Code ve Copilot CLI'ın MCP sunucularını tuttuğu kendi dosyalarına
   `atolye` adıyla yazılır (`~/.claude.json` ve `~/.copilot/mcp-config.json`). Böylece aynı araçlar terminaldeki
   `claude` ve `copilot` komutlarında da çalışır. API anahtarı bu dosyalarda düz metin olarak durur ve tarayıcıya

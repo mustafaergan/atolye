@@ -446,8 +446,148 @@ export const confluence = {
     if (!parts.length) return `${head}\n\nBu dosya metne çevrilemedi (görsel, taranmış PDF ya da desteklenmeyen biçim olabilir). Gerekirse kaydedilen dosyayı kendi araçlarınla aç.`;
     return cut(`${head}\n\n${parts.map((p) => `${p.label ? `## ${p.label}${p.rows ? ` (${p.rows} satır)` : ''}\n` : ''}${p.text}`).join('\n\n')}`);
   },
+  /** Yeni sayfa: alan anahtarıyla ya da üst sayfanın altına (alan üst sayfadan bulunur) */
+  async createPage(cfg, { space, title, body, parent }) {
+    const name = String(title || '').trim();
+    if (!name) throw new Error('"title" gerekli');
+    const up = parent ? await pageMeta(cfg, parent) : null;
+    const key = up?.space?.key || String(space || '').trim();
+    if (!key) throw new Error('"space" (alan anahtarı) ya da "parent" (üst sayfa kimliği) gerekli');
+    await noSameTitle(cfg, key, name);
+    const p = await call(cfg, `${wiki(cfg)}/rest/api/content`, {
+      method: 'POST',
+      body: { type: 'page', title: name, space: { key }, ...(up ? { ancestors: [{ id: String(up.id) }] } : {}), body: { storage: { value: toStorage(body), representation: 'storage' } } },
+    });
+    return `Sayfa oluşturuldu: ${p.title} (kimlik ${p.id}, alan ${key}${up ? `, üst sayfa: ${up.title}` : ''})\nAdres: ${wiki(cfg)}${p._links?.webui || ''}`;
+  },
+  /** Sayfanın içeriğini (ve istenirse başlığını) değiştirir: yeni sürüm olarak kaydedilir; append ile sona ekler */
+  async updatePage(cfg, { id, body, title, append }) {
+    const p = await pageMeta(cfg, id, 'body.storage,version,space,ancestors');
+    const name = String(title || '').trim() || p.title;
+    if (body === undefined && name === p.title) throw new Error('"body" ya da yeni "title" gerekli');
+    if (name !== p.title) await noSameTitle(cfg, p.space?.key, name);
+    const old = p.body?.storage?.value || '';
+    const value = body === undefined ? old : append ? `${old}${toStorage(body)}` : toStorage(body);
+    const parent = (p.ancestors || []).at(-1);
+    const u = await call(cfg, `${wiki(cfg)}/rest/api/content/${enc(id)}`, {
+      method: 'PUT',
+      body: { id: String(id), type: 'page', title: name, space: { key: p.space?.key }, ...(parent ? { ancestors: [{ id: String(parent.id) }] } : {}), version: { number: (p.version?.number || 1) + 1 }, body: { storage: { value, representation: 'storage' } } },
+    });
+    return `Sayfa güncellendi: ${u.title || name} (sürüm ${u.version?.number ?? (p.version?.number || 1) + 1})\nAdres: ${wiki(cfg)}${u._links?.webui || p._links?.webui || ''}`;
+  },
+  /**
+   * Sayfayı (istenirse bütün alt sayfalarıyla) kopyalar. Confluence aynı alanda aynı başlığa izin vermediği için alt
+   * sayfaların başlıklarında replaceFrom → replaceTo değiştirilir (ör. "91" → "92"); ekler kopyalanmaz.
+   */
+  async copyPage(cfg, { id, title, parent, space, includeChildren, replaceFrom, replaceTo, replaceInBody }) {
+    const src = await pageMeta(cfg, id, 'body.storage,space,ancestors');
+    const from = String(replaceFrom ?? ''); const to = String(replaceTo ?? '');
+    const rename = (t) => (from ? t.split(from).join(to) : t);
+    const content = (v) => (from && replaceInBody ? String(v || '').split(from).join(to) : v || '');
+    const rootTitle = String(title || '').trim() || rename(src.title);
+    const up = parent ? await pageMeta(cfg, parent) : null;
+    const target = up?.space?.key || String(space || '').trim() || src.space?.key;
+    // Üst sayfa verilmezse kopya kaynağın yanına konur; başka alana kopyalanıyorsa o alanın köküne
+    const above = up ? String(up.id) : target === src.space?.key ? String((src.ancestors || []).at(-1)?.id || '') : '';
+    // Önce bütün ağaç okunur ve başlıklar denetlenir: yarıda kalmış bir kopya bırakılmaz
+    const tree = { page: src, title: rootTitle, kids: [] };
+    let count = 1;
+    const walk = async (node) => {
+      for (const k of await childPages(cfg, node.page.id)) {
+        if (++count > 200) throw new Error('Kopyalanacak sayfa 200\'ü aşıyor; daha küçük bir dal seçin.');
+        const page = await pageMeta(cfg, k.id, 'body.storage');
+        const kid = { page, title: rename(page.title), kids: [] };
+        node.kids.push(kid);
+        await walk(kid);
+      }
+    };
+    if (includeChildren) await walk(tree);
+    const titles = [];
+    const collect = (n) => { titles.push(n.title); n.kids.forEach(collect); };
+    collect(tree);
+    const dup = titles.find((t, i) => titles.indexOf(t) !== i);
+    if (dup) throw new Error(`Kopyada "${dup}" başlığı birden fazla kez çıkıyor; "replaceFrom"/"replaceTo" ile başlıkları ayırın.`);
+    if (target === src.space?.key && !from && titles.length > 1) {
+      throw new Error(`Alt sayfalar aynı alana aynı başlıkla kopyalanamaz (ör. "${titles[1]}"). Başlıklarda neyin neyle değişeceğini "replaceFrom" ve "replaceTo" ile verin (ör. "91" → "92"); bilmiyorsanız kullanıcıya sorun.`);
+    }
+    for (const t of titles) await noSameTitle(cfg, target, t);
+    const made = [];
+    const create = async (node, under, depth) => {
+      const p = await call(cfg, `${wiki(cfg)}/rest/api/content`, {
+        method: 'POST',
+        body: { type: 'page', title: node.title, space: { key: target }, ...(under ? { ancestors: [{ id: under }] } : {}), body: { storage: { value: content(node.page.body?.storage?.value), representation: 'storage' } } },
+      });
+      made.push(`${'  '.repeat(depth)}- ${p.title} (kimlik ${p.id})`);
+      for (const k of node.kids) await create(k, String(p.id), depth + 1);
+      return p;
+    };
+    let root;
+    try {
+      root = await create(tree, above, 0);
+    } catch (err) {
+      throw new Error(`${err.message}${made.length ? `\nKopyalama yarıda kaldı; oluşturulan sayfalar:\n${made.join('\n')}` : ''}`);
+    }
+    return `Kopyalandı: "${src.title}" → "${root.title}" (alan ${target}, ${made.length} sayfa; ekler kopyalanmaz)\nAdres: ${wiki(cfg)}${root._links?.webui || ''}\n${made.join('\n')}`;
+  },
 };
-const kb = (bytes) => `${Math.max(1, Math.round((Number(bytes) || 0) / 1024))} KB`;
+/** Sayfanın başlığı, alanı, sürümü (expand ile gövde, üst sayfalar) */
+const pageMeta = (cfg, id, expand = 'space,version') => {
+  if (!String(id || '').trim()) throw new Error('Sayfa kimliği gerekli');
+  return call(cfg, `${wiki(cfg)}/rest/api/content/${enc(String(id).trim())}?expand=${expand}`);
+};
+/** Alt sayfalar (en fazla 500) */
+async function childPages(cfg, id) {
+  const out = [];
+  for (let start = 0; start < 500; start += 100) {
+    const data = await call(cfg, `${wiki(cfg)}/rest/api/content/${enc(id)}/child/page?limit=100&start=${start}`);
+    out.push(...(data.results || []));
+    if ((data.results || []).length < 100) break;
+  }
+  return out;
+}
+/** Confluence bir alanda aynı başlıkta iki sayfaya izin vermez: istek atmadan açıkça söylenir */
+async function noSameTitle(cfg, space, title) {
+  const hit = (await call(cfg, `${wiki(cfg)}/rest/api/content?type=page&spaceKey=${enc(space)}&title=${enc(title)}&limit=1`)).results?.[0];
+  if (hit) throw new Error(`"${title}" başlıklı bir sayfa ${space} alanında zaten var (kimlik ${hit.id}). Başka bir başlık verin ya da o sayfayı confluence_update_page ile güncelleyin.`);
+}
+const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/**
+ * Sayfa gövdesi: "<" ile başlıyorsa Confluence'ın kendi biçimi (storage, XHTML) olarak aynen kullanılır; değilse düz metin
+ * ve basit Markdown (#, -, *, 1., **kalın**, `kod`, | tablo |) sayfa biçimine çevrilir.
+ */
+export function toStorage(body) {
+  const src = String(body ?? '').replace(/\r\n?/g, '\n');
+  if (/^\s*</.test(src)) return src.trim();
+  const inline = (t) => xml(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  const out = []; let list = null; let para = []; let table = null;
+  const flush = () => {
+    if (para.length) { out.push(`<p>${para.map(inline).join('<br />')}</p>`); para = []; }
+    if (list) { out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; }
+    if (table) {
+      const rows = table.filter((r) => !/^\|?\s*:?-{2,}/.test(r)).map((r) => r.replace(/^\||\|$/g, '').split('|').map((c) => c.trim()));
+      out.push(`<table><tbody>${rows.map((r, i) => `<tr>${r.map((c) => (i === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`)).join('')}</tr>`).join('')}</tbody></table>`);
+      table = null;
+    }
+  };
+  for (const line of src.split('\n')) {
+    let m;
+    if (!line.trim()) { flush(); continue; }
+    if (/^\s*\|.*\|\s*$/.test(line)) { if (!table) flush(); table = table || []; table.push(line.trim()); continue; }
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) { flush(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); continue; }
+    if ((m = line.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/))) {
+      const tag = m[1] ? 'ol' : 'ul';
+      if (para.length || table || (list && list.tag !== tag)) flush();
+      list = list || { tag, items: [] };
+      list.items.push(m[2]);
+      continue;
+    }
+    if (list || table) flush();
+    para.push(line);
+  }
+  flush();
+  return out.join('');
+}
+const kb =(bytes) => `${Math.max(1, Math.round((Number(bytes) || 0) / 1024))} KB`;
 /** Sayfanın bütün ekleri (sayfa sayfa; en fazla 500) */
 async function pageAttachments(cfg, id) {
   const out = [];
