@@ -661,10 +661,31 @@ function pickEngine(o) {
 }
 /** Seçilen motora geçer; açık oturum başka motordaysa (ya da zorla) yeni oturum açar */
 function switchEngine(o, force = false) {
-  state.engine = o.engine; // yalnızca bu sayfa açıkken geçerli; bir sonraki açılışta yine Copilot gelir
+  state.engine = o.engine; // yalnızca bu sayfa açıkken geçerli; bir sonraki açılışta Kişisel'deki motor (yoksa Copilot) gelir
   const changed = o.engine !== state.sessionEngine || (hasSub(o.engine) && o.local !== state.sessionLocal);
   if (o.local) { if (o.engine === 'acp') state.motorId = o.local; else state.localId = o.local; }
   if (changed || force) newSession(state.cwd);
+}
+
+/** Bu motor (yerel/eklenen motorda: bu kayıt) şu an oturum açabilir mi? */
+function engineUsable(engine, local) {
+  if (engine === 'copilot') return Boolean(state.engines.copilot?.available);
+  if (engine === 'yerel') return localModels().length > 0;
+  if (engine === 'acp') return acpMotors().some((m) => m.id === local);
+  return claudeReady();
+}
+/** Yeni oturumlar bu motorla açılsın (yalnızca bu sayfa açıkken; bkz. switchEngine) */
+function useEngine(engine, local) {
+  state.engine = engine;
+  if (engine === 'yerel' && localModels().some((m) => m.id === local)) state.localId = local;
+  if (engine === 'acp' && local) state.motorId = local;
+}
+/** Ayarlar > Kişisel'de seçilen motor: sayfa açılırken uygulanır; kullanılamıyorsa Atölye'nin varsayılanı kalır */
+function applyDefaultEngine() {
+  const o = state.kisisel?.motor && engineOptions().find((x) => x.key === state.kisisel.motor);
+  if (!o || !engineUsable(o.engine, o.local)) return;
+  useEngine(o.engine, o.local);
+  applyEngineUi();
 }
 
 function applyEngineUi() {
@@ -697,11 +718,36 @@ document.addEventListener('click', (e) => { if (!dom.engineMenu.hidden && !e.com
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dom.engineMenu.hidden) { toggleEngineMenu(false); dom.engineBtn.focus(); } });
 
 function rememberOpen() {
-  remember({ open: { liveId: state.liveId, sessionId: state.sessionId, cwd: state.cwd, engine: state.sessionEngine } });
+  remember({ open: { liveId: state.liveId, sessionId: state.sessionId, cwd: state.cwd, engine: state.sessionEngine, local: state.sessionLocal || null } });
 }
 
 // Sunucu oturumu açtığında ekranı baştan kurar: önce diskteki eski geçmiş,
 // sonra bu çalışmada oluşan olaylar (akış, araçlar, bekleyen izinler).
+// ---------- Atölye kapanırken yarıda kalan tur ----------
+// Sunucu kapanırken tur sürüyorsa ya da onay bekleniyorsa (bkz. store.js setAcikOturumlar) oturum açılınca kart çıkar.
+// Hiçbir şey kendiliğinden sürmez: kullanıcı devam etmeyi ya da kartı kapatmayı seçer.
+const yaridaKaldi = (id) => Boolean(id && state.kapanis?.oturumlar?.some((s) => s.sessionId === id && s.yarida));
+function yaridaGoruldu(id) {
+  for (const s of state.kapanis?.oturumlar || []) if (s.sessionId === id) s.yarida = false;
+  api('/api/state/kapanis-goruldu', { sessionId: id }).catch(() => {});
+  renderSessions();
+}
+function renderYaridaCard(id) {
+  const card = el('div', { class: 'notice info yarida-card' },
+    el('span', { text: T('Atölye kapanırken bu oturumdaki tur yarıda kaldı. Kendiliğinden devam edilmedi.') }),
+    el('span', { class: 'yarida-actions' },
+      el('button', { class: 'btn', type: 'button', text: T('Kaldığı yerden devam et'), onclick: () => {
+        card.remove();
+        yaridaGoruldu(id);
+        const taslak = dom.input.value; // kullanıcının yazmakta olduğu metin kaybolmasın
+        dom.input.value = T('Atölye kapandığı için önceki tur yarıda kaldı. Kaldığın yerden devam et; tamamlanmış adımları yineleme, önce neyin bittiğini denetle.');
+        send();
+        if (taslak) { dom.input.value = taslak; autoGrow(); }
+      } }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Kapat'), onclick: () => { card.remove(); yaridaGoruldu(id); } })));
+  append(card);
+}
+
 function applyOpened(ev) {
   clearTimeout(openWatch);
   state.contextFull = false;
@@ -732,6 +778,7 @@ function applyOpened(ev) {
   // Başka bir motordan aktarılan özet: açılan ilk (boş) oturuma bağlanır, o oturuma dönüldüğünde kartı yeniden çizilir
   if (state.handoff && !state.handoff.liveId && !ev.sessionId && !(ev.history || []).length) state.handoff.liveId = ev.liveId;
   if (state.handoff && state.handoff.liveId === ev.liveId) renderHandoffCard();
+  if (!ev.busy && yaridaKaldi(ev.sessionId)) renderYaridaCard(ev.sessionId);
 
   const s = sessionsOf(state.cwd).find((x) => x.id === state.sessionId);
   dom.sessionTitle.textContent = s?.title || ev.title || T(state.sessionId ? 'Oturum' : 'Yeni oturum');
@@ -1869,6 +1916,7 @@ function withGeneralFirst(list) {
 /** Sunucudaki durumu uygular (açılışta ve başka bir sekme değişiklik yaptığında) */
 function applyServerState(st, { load = true, render = true } = {}) {
   if (!st || !Array.isArray(st.projects)) return;
+  if (st.kisisel) state.kisisel = st.kisisel;
   setJobs(st.jobs);
   setFlows(st.flows, st.flowRuns);
   const before = new Set(state.projects.map(pathKey));
@@ -2020,7 +2068,9 @@ function sessionRows(dir) {
 function sessionRow(s) {
   const active = s.draft || (s.liveId && s.liveId === state.liveId) || (s.id && s.id === state.sessionId) || (s.run && s.run.liveId === state.liveId);
   const working = Boolean(s.run && (s.run.busy || s.run.tasks));
-  const status = s.run
+  const status = !s.run && yaridaKaldi(s.id)
+    ? el('span', { class: 's-badge wait', title: T('Atölye kapanırken bu oturumdaki tur yarıda kaldı'), text: T('yarıda') })
+    : s.run
     ? s.run.waiting
       ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') })
       : s.run.busy
@@ -2111,7 +2161,7 @@ function renderSessions() {
     }
     const showAll = state.expanded.has(k);
     // Aktif, çalışan ve favori oturumlar sınırın dışında kalsa da görünür
-    const visible = showAll ? rows : rows.filter((r, i) => i < SESSIONS_PER_PROJECT || r.run || r.draft || r.id === state.sessionId || isFavorite(r.id));
+    const visible = showAll ? rows : rows.filter((r, i) => i < SESSIONS_PER_PROJECT || r.run || r.draft || r.id === state.sessionId || isFavorite(r.id) || yaridaKaldi(r.id));
     group.append(...visible.map(sessionRow));
     if (rows.length > visible.length || showAll) {
       group.append(el('button', { class: 'more-btn', type: 'button',
@@ -2642,7 +2692,7 @@ loadCommands();
 // ayarları, yerel LLM, skill klasörleri ve eski oturumların temizliği (bkz. src/settings.js).
 const settingsDlg = $('#settingsDialog');
 const settingsUi = { tab: 'app', data: null, busy: false, note: null };
-const SETTINGS_TABS = [['app', () => T('Uygulama')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
+const SETTINGS_TABS = [['app', () => T('Uygulama')], ['kisisel', () => T('Kişisel')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
 const sField = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint && el('small', { text: hint }));
 const sInput = (value, attrs = {}) => { const i = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', ...attrs }); i.value = value || ''; return i; };
 const sNote = (text, kind = '') => el('div', { class: `links-result ${kind}`, text });
@@ -2655,7 +2705,7 @@ function renderSettings() {
   $('#settingsTabs').replaceChildren(...SETTINGS_TABS.map(([id, name]) => el('button', { type: 'button', class: 'links-tab', role: 'tab', 'aria-selected': String(id === settingsUi.tab), text: name(), onclick: () => { settingsUi.tab = id; settingsUi.note = null; renderSettings(); } })));
   const body = $('#settingsBody');
   if (!settingsUi.data) { body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err')); return; }
-  const parts = { app: settingsApp, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, skills: settingsSkills, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
+  const parts = { app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, skills: settingsSkills, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
   body.replaceChildren(...[...parts.flat(), settingsUi.note && sNote(settingsUi.note.text, settingsUi.note.kind)].filter(Boolean));
 }
 const setNote = (text, kind = '') => { settingsUi.note = text ? { text, kind } : null; renderSettings(); };
@@ -2704,6 +2754,45 @@ function settingsApp() {
       el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
       rollbackButton()),
     ...settingsGecis(),
+  ];
+}
+
+// Kişiselleştirme: Atölye açılınca ne olacağı ve yeni oturumların varsayılanları (sunucu: store.js normalizeKisisel).
+// Varsayılanlar Atölye açılırken uygulanır; sayfada yapılan seçim (motor menüsü, izin modu) o pencere açıkken geçerlidir.
+function settingsKisisel() {
+  const k = { acilis: 'son', motor: '', klasor: 'secili', izin: 'default', ...(state.kisisel || {}) };
+  const kaydet = async (degisen) => {
+    const r = await sCall('/api/state/kisisel', degisen);
+    if (r.ok) state.kisisel = r.kisisel;
+    setNote(r.ok ? T('Kaydedildi. Atölye bir sonraki açılışında bu seçimlerle başlar.') : (r.error || T('Kaydedilemedi')), r.ok ? 'ok' : 'err');
+  };
+  const secim = (deger, secenekler, alan) => {
+    const s = el('select', { class: 'links-select', onchange: () => kaydet({ [alan]: s.value }) }, secenekler.map(([v, t]) => el('option', { value: v, text: t })));
+    s.value = secenekler.some(([v]) => v === deger) ? deger : secenekler[0][0];
+    return s;
+  };
+  const radyo = (deger, baslik, aciklama) => {
+    const r = el('input', { type: 'radio', name: 'kisiselAcilis', value: deger, onchange: () => kaydet({ acilis: deger }) });
+    r.checked = k.acilis === deger;
+    return el('label', { class: 'settings-toggle' }, r, el('span', {}, el('strong', { text: baslik }), el('small', { text: aciklama })));
+  };
+  const motorlar = [['', T("Atölye'nin varsayılanı (GitHub Copilot)")], ...engineOptions().map((o) => [o.key, o.name])];
+  const klasorler = [['secili', T('Kenar çubuğunda seçili proje')], ['klasorsuz', T('Klasörsüz sohbet')],
+    ...state.projects.filter((p) => !isGeneral(p)).map((p) => [p, projectLabel(p)])];
+  if (k.klasor && !klasorler.some(([v]) => v === k.klasor)) klasorler.push([k.klasor, k.klasor]); // listeden kaldırılmış klasör
+  const bolum = (baslik, ...parcalar) => el('div', { class: 'settings-section' }, el('div', { class: 'command-head', text: baslik }), ...parcalar);
+  return [
+    bolum(T('Atölye açılınca'),
+    radyo('son', T('Son oturuma dön'), T('En son baktığınız oturum, hangi motorda olursa olsun açılır.')),
+    radyo('yeni', T('Yeni oturum aç'), T('Aşağıdaki klasör ve motorla boş bir oturum açılır.')),
+    sNote(T('Atölye kendini yeniden başlattıysa (güncelleme, yedekten geri yükleme) her zaman son oturuma dönülür. Atölye kapanırken yarıda kalan bir tur kendiliğinden sürmez; o oturumu açınca ne yapılacağını siz seçersiniz.'))),
+    bolum(T('Yeni oturum'),
+    sField(T('Motor'), secim(k.motor, motorlar, 'motor'), T('Atölye açılınca seçili gelen motor. Motor menüsünden yaptığınız seçim pencere açıkken geçerlidir.')),
+    sField(T('Klasör'), secim(k.klasor, klasorler, 'klasor'), T('"Yeni oturum aç" seçiliyken açılışta kullanılır.')),
+    sField(T('İzin modu'), secim(k.izin, [['default', T('Her işlemde sor')], ['acceptEdits', T('Düzenlemeleri kabul et')]], 'izin'),
+      T('"İzinleri atla" burada seçilemez; gerekiyorsa her açılışta oturumdan bilerek seçin.'))),
+    el('div', { class: 'links-actions' },
+      el('button', { type: 'button', class: 'btn ghost', text: T('Varsayılana dön'), onclick: () => kaydet({ acilis: 'son', motor: '', klasor: 'secili', izin: 'default' }) })),
   ];
 }
 
@@ -8383,18 +8472,32 @@ if (new URLSearchParams(location.search).has('debug')) window.atolyeDebug = { ha
   }
   for (const k of ['atolye:projects', 'atolye:collapsed', 'atolye:cwd', 'atolye:selected', 'atolye:open']) store.del(k);
   applyServerState(saved || { projects: [] }, { load: false, render: false }); // klasörsüz sohbet en üstte
+  // Kişiselleştirme (Ayarlar > Kişisel) ve önceki çalışmanın kapanışı (yarıda kalan oturumların kartı için)
+  state.kisisel = saved?.kisisel || {};
+  state.kapanis = saved?.kapanis || { neden: 'kullanici', oturumlar: [] };
+  // Atölye kendini yeniden başlattıysa (geri yükleme, güncelleme) seçim ne olursa olsun kalınan yere dönülür
+  const acilis = state.kapanis.neden !== 'kullanici' ? 'son' : state.kisisel.acilis || 'son';
   // Aktarım yapılan açılışta eski kayıttaki son klasör/oturum önceliklidir
   setCwdLabel((migrating && legacyCwd) || saved?.cwd || legacyCwd || state.projects[0] || state.config.defaultCwd);
-  // Sayfa yenilendiyse ya da tarayıcı yeniden açıldıysa en son bakılan oturuma dön
   if (saved?.role) state.role = saved.role;
+  // Açılıştaki izin modu ("İzinleri atla" kalıcı varsayılan olamaz; sunucu da kabul etmez)
+  if (state.kisisel.izin === 'acceptEdits') state.agentMode = 'acceptEdits';
   applyRole();
-  let last = (migrating && legacyOpen) || saved?.open || legacyOpen;
-  // Motor hiç seçilmediyse varsayılan (Copilot) geçerlidir: eski bir Claude oturumuna değil, yeni oturuma açılır
+  let last = acilis === 'son' ? (migrating && legacyOpen) || saved?.open || legacyOpen : null;
   await loadEngines(); // Copilot kurulu değilse seçim Claude'a düşer
-  // Sayfa her açıldığında Copilot gelir (kurulu değilse Claude Code): son oturum başka motordaysa ona dönülmez,
-  // yeni bir oturum açılır. O oturum kaybolmaz; motoru değiştirince listede görünür.
-  if (last && (last.engine || 'claude') !== state.engine) last = null;
-  if (last && samePath(last.cwd, state.cwd)) { state.liveId = last.liveId; state.sessionId = last.sessionId; state.sessionEngine = last.engine || 'claude'; }
+  applyDefaultEngine(); // Kişisel'de seçilen motor (yoksa Atölye'nin varsayılanı: Copilot)
+  // Son oturum başka motordaysa o motora geçilir (kullanılamıyorsa yeni oturum açılır; o oturum kaybolmaz, motoru
+  // değiştirince listede görünür)
+  if (last && !engineUsable(last.engine || 'claude', last.local)) last = null;
+  if (last && samePath(last.cwd, state.cwd)) {
+    useEngine(last.engine || 'claude', last.local);
+    state.liveId = last.liveId; state.sessionId = last.sessionId; state.sessionEngine = last.engine || 'claude'; state.sessionLocal = last.local || null;
+  } else if (acilis === 'yeni') {
+    // Yeni oturumun klasörü: seçili proje (kayıttaki), klasörsüz sohbet ya da Kişisel'de seçilen klasör
+    const k = state.kisisel.klasor;
+    const dir = k === 'klasorsuz' ? state.config.generalDir : k && k !== 'secili' ? k : saved?.selected;
+    if (dir) setCwdLabel(dir);
+  }
   applyEngineUi();
   // Son oturum Copilot'tu ama Copilot artık yoksa: hata göstermek yerine Claude (girişsizse yerel model) ile temiz başla
   if (state.sessionEngine === 'copilot' && !state.engines.copilot?.available) {

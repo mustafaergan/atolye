@@ -28,12 +28,14 @@ const key = (p) => {
 };
 const strings = (v) => (Array.isArray(v) ? v.filter((s) => typeof s === 'string' && s) : []);
 const str = (v) => (typeof v === 'string' && v ? v : null);
+const now = () => Date.now();
 
 function normalize(d = {}) {
   const projects = [];
   for (const p of strings(d.projects)) if (!projects.some((q) => key(q) === key(p))) projects.push(p);
   const open = d.open && typeof d.open === 'object'
-    ? { liveId: str(d.open.liveId), sessionId: str(d.open.sessionId), cwd: str(d.open.cwd), engine: ['copilot', 'yerel', 'acp'].includes(d.open.engine) ? d.open.engine : 'claude' }
+    // local: yerel modelin ya da eklenen motorun kimliği (son oturum açılışta aynı modelle açılsın diye)
+    ? { liveId: str(d.open.liveId), sessionId: str(d.open.sessionId), cwd: str(d.open.cwd), engine: ['copilot', 'yerel', 'acp'].includes(d.open.engine) ? d.open.engine : 'claude', local: str(d.open.local) }
     : null;
   // GitHub Copilot oturumları (Claude oturumlarını Claude Code kendisi saklar; Copilot'unkileri biz listeleriz)
   const copilotSessions = (Array.isArray(d.copilotSessions) ? d.copilotSessions : [])
@@ -67,8 +69,45 @@ function normalize(d = {}) {
   // artık olmayanlar atılır)
   const runIds = new Set(flowRuns.map((r) => r.id));
   const collapsed = [...new Set(strings(d.collapsed))].filter((k) => !k.startsWith(FLOW_KEY) || runIds.has(k.slice(FLOW_KEY.length)));
-  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns };
+  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar) };
 }
+
+// ---------- Kişiselleştirme (Ayarlar > Kişisel) ----------
+// acilis: Atölye açılınca son oturuma mı dönülür, yeni oturum mu açılır. motor: yeni oturumların motoru, arayüzdeki
+// anahtarıyla ("copilot", "yerel:<kimlik>", "acp:<kimlik>"; boş = Atölye'nin varsayılanı). klasor: yeni oturumun
+// klasörü ("secili" = kenar çubuğunda seçili proje, "klasorsuz" ya da bir yol). izin: açılıştaki izin modu; "İzinleri
+// atla" kalıcı varsayılan olamaz (her açılışta bilerek seçilsin).
+export const KISISEL_VARSAYILAN = Object.freeze({ acilis: 'son', motor: '', klasor: 'secili', izin: 'default' });
+export function normalizeKisisel(k) {
+  const v = k && typeof k === 'object' ? k : {};
+  const motor = typeof v.motor === 'string' && /^(copilot|(yerel|acp):[\w.-]{1,64})$/.test(v.motor) ? v.motor : '';
+  const klasor = v.klasor === 'klasorsuz' || (typeof v.klasor === 'string' && v.klasor.length <= 1024 && path.isAbsolute(v.klasor)) ? v.klasor : 'secili';
+  return {
+    acilis: v.acilis === 'yeni' ? 'yeni' : 'son',
+    motor,
+    klasor,
+    izin: v.izin === 'acceptEdits' ? 'acceptEdits' : 'default',
+  };
+}
+
+// ---------- Kapanırken açık olan oturumlar ----------
+// Sunucu canlı oturum listesi her değiştiğinde yazar; Atölye beklenmedik biçimde kapansa (bilgisayar kapanması,
+// güncelleme betiğinin süreci durdurması) da son hâl diskte kalır. yarida: o an tur sürüyordu ya da onay bekleniyordu.
+// neden: kapanışı Atölye kendisi başlattıysa ("yeniden-baslat", "guncelleme") ve ne zaman.
+export const KAPANIS_NEDENLERI = ['yeniden-baslat', 'guncelleme'];
+const ENGINES = ['claude', 'copilot', 'yerel', 'acp'];
+function normalizeAcik(a) {
+  const v = a && typeof a === 'object' ? a : {};
+  const oturumlar = (Array.isArray(v.oturumlar) ? v.oturumlar : [])
+    .filter((s) => s && str(s.sessionId) && str(s.cwd))
+    .slice(0, 50)
+    .map((s) => ({ sessionId: s.sessionId, cwd: s.cwd, engine: ENGINES.includes(s.engine) ? s.engine : 'claude', local: str(s.local), title: str(s.title), yarida: Boolean(s.yarida) }));
+  const neden = KAPANIS_NEDENLERI.includes(v.neden) ? v.neden : null;
+  return { oturumlar, neden, nedenZamani: neden ? Number(v.nedenZamani) || 0 : 0 };
+}
+// Atölye'nin başlattığı kapanış ancak yakın zamanda olduysa sayılır (ör. güncelleme başlayıp yarıda kaldıysa, günler
+// sonraki olağan açılış "yeniden başlatma" sayılmasın)
+export const KAPANIS_NEDEN_SURESI_MS = 15 * 60 * 1000;
 
 export class StateStore {
   constructor(file = FILE) {
@@ -79,10 +118,45 @@ export class StateStore {
     } catch {
       this.data = normalize();
     }
+    // Önceki çalışmanın kapanışı: bu süreç boyunca arayüze bildirilir (yarıda kalan oturumun kartı, açılış kararı).
+    // Diskteki kayıt bu sürecin canlı listesiyle değişir.
+    const a = this.data.acikOturumlar;
+    const nedenGecerli = a.neden && now() - a.nedenZamani < KAPANIS_NEDEN_SURESI_MS;
+    this.kapanis = { neden: nedenGecerli ? a.neden : 'kullanici', oturumlar: a.oturumlar.map((s) => ({ ...s })) };
+    this.data.acikOturumlar = { oturumlar: a.oturumlar, neden: null, nedenZamani: 0 };
   }
 
+  /** Kalıcı durum; `kapanis`: önceki çalışma kapanırken açık olan oturumlar ve kapanışın nedeni */
   get() {
-    return this.data;
+    return { ...this.data, kapanis: this.kapanis };
+  }
+
+  // ---------- Kişiselleştirme ----------
+  setKisisel(k) {
+    this.data.kisisel = normalizeKisisel({ ...this.data.kisisel, ...(k && typeof k === 'object' ? k : {}) });
+    this.#save(true);
+    return this.data.kisisel;
+  }
+
+  // ---------- Kapanış kaydı ----------
+  /** Canlı oturum listesi (sunucu her değişiklikte verir); değişmediyse diske yazılmaz */
+  setAcikOturumlar(list) {
+    const next = normalizeAcik({ ...this.data.acikOturumlar, oturumlar: list }).oturumlar;
+    if (JSON.stringify(next) === JSON.stringify(this.data.acikOturumlar.oturumlar)) return;
+    this.data.acikOturumlar.oturumlar = next;
+    this.#save(false);
+  }
+  /** Atölye kendini kapatmak üzere: bir sonraki açılış bunu bilsin */
+  setKapanisNedeni(neden) {
+    if (!KAPANIS_NEDENLERI.includes(neden)) return;
+    Object.assign(this.data.acikOturumlar, { neden, nedenZamani: now() });
+    this.#save(false);
+  }
+  /** Yarıda kalan oturumun kartı kullanıldı ya da kapatıldı: bir daha gösterilmez */
+  kapanisGoruldu(sessionId) {
+    const s = this.kapanis.oturumlar.find((x) => x.sessionId === sessionId);
+    if (s) s.yarida = false;
+    return this.kapanis;
   }
 
   #save(broadcast) {

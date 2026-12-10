@@ -1771,6 +1771,25 @@ export const EN = {
   'Dosya bu bilgisayarda ya da bağlı bir sürücüdeyse tam yolunu yazabilirsiniz (klasör yazarsanız içindeki "{name}" açılır).': 'If the file is on this computer or on a connected drive you can type its full path (if you type a folder, the "{name}" inside it is opened).',
   'Yedek alınırken yazılan anahtar.': 'The key that was typed when the backup was made.',
   'Yedeği aç': 'Open the backup',
+  // Kişiselleştirme ve yarıda kalan tur
+  "Atölye kapanırken bu oturumdaki tur yarıda kaldı. Kendiliğinden devam edilmedi.": "The turn in this session was cut off when Atölye closed. It was not continued automatically.",
+  "Kaldığı yerden devam et": "Continue where it left off",
+  "Atölye kapandığı için önceki tur yarıda kaldı. Kaldığın yerden devam et; tamamlanmış adımları yineleme, önce neyin bittiğini denetle.": "The previous turn was cut off because Atölye closed. Continue where you left off; do not repeat completed steps, check first what is already done.",
+  "Atölye kapanırken bu oturumdaki tur yarıda kaldı": "The turn in this session was cut off when Atölye closed",
+  "yarıda": "cut off",
+  "Kişisel": "Personal",
+  "Kaydedildi. Atölye bir sonraki açılışında bu seçimlerle başlar.": "Saved. Atölye starts with these choices the next time it opens.",
+  "Atölye'nin varsayılanı (GitHub Copilot)": "Atölye's default (GitHub Copilot)",
+  "Kenar çubuğunda seçili proje": "Project selected in the sidebar",
+  "Atölye açılınca": "When Atölye opens",
+  "Son oturuma dön": "Return to the last session",
+  "En son baktığınız oturum, hangi motorda olursa olsun açılır.": "The session you last looked at opens, whichever engine it uses.",
+  "Aşağıdaki klasör ve motorla boş bir oturum açılır.": "An empty session opens with the folder and engine below.",
+  "Atölye kendini yeniden başlattıysa (güncelleme, yedekten geri yükleme) her zaman son oturuma dönülür. Atölye kapanırken yarıda kalan bir tur kendiliğinden sürmez; o oturumu açınca ne yapılacağını siz seçersiniz.": "If Atölye restarted itself (update, restore from backup), it always returns to the last session. A turn cut off when Atölye closed does not continue on its own; when you open that session, you choose what happens.",
+  "Atölye açılınca seçili gelen motor. Motor menüsünden yaptığınız seçim pencere açıkken geçerlidir.": "The engine selected when Atölye opens. A choice you make in the engine menu applies while the window is open.",
+  "\"Yeni oturum aç\" seçiliyken açılışta kullanılır.": "Used at startup when \"Open a new session\" is selected.",
+  "\"İzinleri atla\" burada seçilemez; gerekiyorsa her açılışta oturumdan bilerek seçin.": "\"Bypass permissions\" can't be chosen here; if you need it, choose it deliberately in the session each time.",
+  "Varsayılana dön": "Reset to defaults",
 };
 
 const STORE_KEY = 'atolye:lang';

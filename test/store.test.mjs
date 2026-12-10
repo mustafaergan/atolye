@@ -124,3 +124,58 @@ test('kenar çubuğunda kapatılan akış grubu hatırlanır; çalıştırması 
   a.setCollapsed('akis:r2', false);
   assert.deepEqual(new StateStore(file).get().collapsed, ['/p/a']);
 });
+
+test('kişisel ayar: geçersiz değerler varsayılana düşer, "İzinleri atla" kalıcı varsayılan olamaz, yeniden açılışta korunur', () => {
+  const file = tmpFile();
+  const a = new StateStore(file);
+  assert.deepEqual(a.get().kisisel, { acilis: 'son', motor: '', klasor: 'secili', izin: 'default' });
+  const klasor = path.resolve(os.tmpdir(), 'proje');
+  a.setKisisel({ acilis: 'yeni', motor: 'yerel:abc-1', klasor, izin: 'acceptEdits' });
+  assert.deepEqual(new StateStore(file).get().kisisel, { acilis: 'yeni', motor: 'yerel:abc-1', klasor, izin: 'acceptEdits' });
+  // Yalnız verilen alan değişir; bilinmeyenler reddedilir
+  const k = a.setKisisel({ izin: 'bypassPermissions', motor: 'rm -rf', klasor: 'goreli/yol', acilis: 'baska' });
+  assert.deepEqual(k, { acilis: 'son', motor: '', klasor: 'secili', izin: 'default' });
+  assert.equal(a.setKisisel({ klasor: 'klasorsuz', motor: 'copilot' }).klasor, 'klasorsuz');
+});
+
+test('kapanış kaydı: açık oturumlar bir sonraki açılışa geçer, yarıda kalan işaretlenir, kart görülünce düşer', () => {
+  const file = tmpFile();
+  const a = new StateStore(file);
+  assert.deepEqual(a.get().kapanis, { neden: 'kullanici', oturumlar: [] });
+  a.setAcikOturumlar([
+    { sessionId: 'S1', cwd: 'C:\\p', engine: 'yerel', local: 'm1', title: 'Bir', yarida: true },
+    { sessionId: 'S2', cwd: 'C:\\p', engine: 'bilinmeyen', yarida: false },
+    { sessionId: '', cwd: 'C:\\p' }, // kimliği olmayan atılır
+  ]);
+  const b = new StateStore(file); // Atölye kapanıp açıldı (bilgisayar kapanması gibi, düzenli kapanış olmadan)
+  assert.equal(b.get().kapanis.neden, 'kullanici');
+  assert.deepEqual(b.get().kapanis.oturumlar.map((s) => [s.sessionId, s.engine, s.local, s.yarida]), [['S1', 'yerel', 'm1', true], ['S2', 'claude', null, false]]);
+  b.kapanisGoruldu('S1');
+  assert.equal(b.get().kapanis.oturumlar[0].yarida, false);
+  // Bu süreçte oturum açılmazsa diskteki liste yerinde kalır (bir sonraki açılış da görür)
+  assert.equal(new StateStore(file).get().kapanis.oturumlar.length, 2);
+  b.setAcikOturumlar([]);
+  assert.deepEqual(new StateStore(file).get().kapanis.oturumlar, []);
+});
+
+test('kapanış nedeni: Atölye kendini yeniden başlattıysa açılış bunu bilir; nedeni bir sonraki açılışa taşınmaz', () => {
+  const file = tmpFile();
+  const a = new StateStore(file);
+  a.setKapanisNedeni('yeniden-baslat');
+  a.setKapanisNedeni('uydurma'); // bilinmeyen neden yok sayılır
+  const b = new StateStore(file);
+  assert.equal(b.get().kapanis.neden, 'yeniden-baslat');
+  b.setAcikOturumlar([{ sessionId: 'S', cwd: 'C:\\p' }]); // yeni süreç diske yazdı: neden silinmiş olmalı
+  assert.equal(new StateStore(file).get().kapanis.neden, 'kullanici');
+  // Eskimiş neden (ör. güncelleme başlayıp Atölye durmadıysa) olağan açılış sayılır
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  raw.acikOturumlar = { ...raw.acikOturumlar, neden: 'guncelleme', nedenZamani: Date.now() - 60 * 60 * 1000 };
+  fs.writeFileSync(file, JSON.stringify(raw));
+  assert.equal(new StateStore(file).get().kapanis.neden, 'kullanici');
+});
+
+test('son oturum kaydı yerel modelin kimliğini de tutar', () => {
+  const file = tmpFile();
+  new StateStore(file).remember({ open: { liveId: 'L', sessionId: 'S', cwd: 'C:\\p', engine: 'yerel', local: 'm1' } });
+  assert.equal(new StateStore(file).get().open.local, 'm1');
+});

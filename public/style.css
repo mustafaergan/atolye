@@ -933,6 +933,8 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 
 /* Oturum açılamadı uyarısı */
 .notice.open-retry { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.notice.yarida-card { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; white-space: normal; }
+.yarida-actions { display: flex; gap: 8px; }
 
 /* ---------- Bağlantılar (Jira / Confluence / Bitbucket) ---------- */
 .links-btn {

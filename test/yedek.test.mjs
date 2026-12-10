@@ -627,6 +627,11 @@ test('yol çevirici, durum birleştirme ve .env birleştirme', () => {
   assert.equal(d.cwd, '/c');
   assert.equal(d.yeniAlan, 1);
   assert.equal(d.baskaAlan, 2);
+  // Kişisel ayarlar yedekten gelir; kapanırken açık oturumlar bu bilgisayarındır
+  const k = durumlariBirlestir({ kisisel: { acilis: 'yeni' }, acikOturumlar: { oturumlar: [{ sessionId: 'Y', cwd: '/a', yarida: true }] } },
+    { kisisel: { acilis: 'son' }, acikOturumlar: { oturumlar: [], neden: 'yeniden-baslat' } });
+  assert.deepEqual(k.kisisel, { acilis: 'yeni' });
+  assert.deepEqual(k.acikOturumlar, { oturumlar: [], neden: 'yeniden-baslat' });
   assert.deepEqual(durumlariBirlestir({ projects: 'bozuk', jobs: [null, 5, { id: 'a' }] }, null).jobs, [{ id: 'a' }]);
 
   // Yeni kurulum (.env'de yalnızca yorum ve port): yedekteki dosya olduğu gibi, port bu kurulumunki

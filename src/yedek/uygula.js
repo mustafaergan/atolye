@@ -124,6 +124,9 @@ export function durumlariBirlestir(yedek, simdiki) {
     jobs: kimlikli(y.jobs, s.jobs),
     flows: kimlikli(y.flows, s.flows),
     flowRuns: yedekSonda(y.flowRuns, s.flowRuns, kimligi),
+    // Kapanırken açık olan oturumlar bu bilgisayarındır (yedeğin alındığı andaki liste yarıda kalan tur gibi görünmesin);
+    // kişisel ayarlar ise yedekten gelir (yukarıdaki ...y)
+    acikOturumlar: s.acikOturumlar, // yoksa yazılmaz (JSON tanımsız alanı atar)
   };
 }
 

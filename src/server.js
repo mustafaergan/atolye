@@ -103,6 +103,26 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Claude oturumunun başlığı Claude Code'un kendi oturum kaydına yazılır (liste oradan okunur)
     onTitle: (entry, title) => { if (entry.agent.sessionId) renameSession(entry.agent.sessionId, title, { dir: entry.cwd }).catch(() => {}); },
   });
+  // Kapanırken açık olan oturumlar (bkz. store.js setAcikOturumlar): canlı liste her değişince yazılır. Zamanlanmış
+  // işlerin ve akış adımlarının oturumları girmez (onları kendi çalıştırıcıları yürütür). Atölye kendini kapatırken
+  // oturumları kapattığı için o andan sonraki değişiklikler yazılmaz (`kapaniyor`).
+  let kapaniyor = false;
+  const acikOturumlariYaz = () => {
+    if (kapaniyor) return;
+    try {
+      const canli = [...manager.entries.values()]
+        .filter((e) => e.sent && e.agent.sessionId && !e.job && !e.flow)
+        .map((e) => ({ sessionId: e.agent.sessionId, cwd: e.cwd, engine: e.engine, local: e.local?.id || e.motor?.id || null, title: e.title,
+          yarida: Boolean(e.agent.busy || e.agent.pending?.size) }));
+      // Önceki kapanışta yarıda kalıp kartı henüz görülmemiş oturumlar da kalır (Atölye yeniden kapanırsa kaybolmasın)
+      const bekleyen = store.kapanis.oturumlar.filter((s) => s.yarida && !canli.some((c) => c.sessionId === s.sessionId));
+      store.setAcikOturumlar([...canli, ...bekleyen]);
+    } catch (err) { console.error(`[oturum] açık oturum listesi yazılamadı: ${err?.message || err}`); }
+  };
+  manager.onChange(acikOturumlariYaz);
+  const kapanisBasliyor = (neden) => { store.setKapanisNedeni(neden); kapaniyor = true; };
+  // Güncelleme betiği Atölye'yi dışarıdan durdurur (oturumlar kapatılmaz, liste olduğu gibi kalır); açılış bunu bilsin
+  const guncellemeyiUygula = (opts) => { const r = applyUpdate(opts); if (r.started) store.setKapanisNedeni('guncelleme'); return r; };
   // Klasörsüz sohbet listede her zaman arayüz tarafından en üste konur; kayda yazılmaz
   const notGeneral = (p) => typeof p === 'string' && p && !samePath(p, GENERAL_DIR);
 
@@ -157,7 +177,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     && !repo.activeClones().length; // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT
     ? null
-    : createAutoUpdater({ journey, check: () => checkUpdate(), apply: () => applyUpdate(), isIdle });
+    : createAutoUpdater({ journey, check: () => checkUpdate(), apply: () => guncellemeyiUygula(), isIdle });
 
   // Tam yedek, geri yükleme ve otomatik yedekleme (bkz. yedek/yedek.js). Otomatik yedekleme varsayılan olarak kapalıdır;
   // açıksa zamanı çeyrek saatte bir denetlenir. Belgeler klasörü (varsayılan yedek yeri) ilk istekte bulunur.
@@ -248,6 +268,10 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const { cwd, selected, open, engine, role } = req.body || {};
     res.json(store.remember({ cwd, selected, open, engine, role }));
   }));
+  // Kişiselleştirme (Ayarlar > Kişisel): açılış davranışı ve yeni oturum varsayılanları
+  app.post('/api/state/kisisel', wrap(async (req, res) => res.json({ ok: true, kisisel: store.setKisisel(req.body) })));
+  // Yarıda kalan oturumun kartı kullanıldı ya da kapatıldı
+  app.post('/api/state/kapanis-goruldu', wrap(async (req, res) => res.json({ ok: true, kapanis: store.kapanisGoruldu(String(req.body?.sessionId || '')) })));
   app.post('/api/state/import', wrap(async (req, res) => {
     const { projects, collapsed } = req.body || {};
     res.json(store.importLocal({ projects: (Array.isArray(projects) ? projects : []).filter(notGeneral), collapsed }));
@@ -540,6 +564,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   const yenidenBaslatilabilir = () => !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_YENIDEN_BASLAT !== '0';
   const yenidenBaslat = () => {
     console.log('[yedek] geri yükleme için Atölye yeniden başlatılıyor');
+    kapanisBasliyor('yeniden-baslat');
     try { scheduler.stop(); } catch { /* kapanırken önemsiz */ }
     for (const e of [...manager.entries.values()]) { try { manager.close(e); } catch { /* kapanırken önemsiz */ } }
     for (const c of wss.clients) { try { c.terminate(); } catch { /* kapanırken önemsiz */ } }
@@ -673,7 +698,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Kullanıcı bilerek istiyor: daha önce geri dönülmüş sürüm olsa da kurulur
     const u = await checkUpdate();
     clearRolledBack();
-    const r = applyUpdate();
+    const r = guncellemeyiUygula();
     if (r.started && u.latest) journey.started(u.latest, { elle: true });
     console.log(`[güncelleme] arayüzden başlatıldı: ${r.started ? 'evet (çıktı: atolye-guncelle.log)' : 'başlatılamadı'}`);
     res.json(r);
@@ -683,7 +708,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const prev = previousVersion();
     const current = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
     if (!prev || prev === current) return res.json({ started: false, error: 'no-previous' });
-    const r = applyUpdate({ command: 'geri-don' });
+    const r = guncellemeyiUygula({ command: 'geri-don' });
     if (r.started) journey.started(prev, { elle: true });
     console.log(`[güncelleme] önceki sürüme dönüş arayüzden başlatıldı (${prev}): ${r.started ? 'evet' : 'başlatılamadı'}`);
     res.json(r);
