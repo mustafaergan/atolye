@@ -2703,6 +2703,8 @@ async function loadSettings() {
 }
 function renderSettings() {
   $('#settingsTabs').replaceChildren(...SETTINGS_TABS.map(([id, name]) => el('button', { type: 'button', class: 'links-tab', role: 'tab', 'aria-selected': String(id === settingsUi.tab), text: name(), onclick: () => { settingsUi.tab = id; settingsUi.note = null; renderSettings(); } })));
+  // Sekmeler sığmayınca yatay kayar: seçili sekme görünür kalsın
+  $('#settingsTabs [aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const body = $('#settingsBody');
   if (!settingsUi.data) { body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err')); return; }
   const parts = { app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, skills: settingsSkills, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
