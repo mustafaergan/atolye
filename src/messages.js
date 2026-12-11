@@ -160,6 +160,18 @@ export const EN = {
   "Kurulum komutu başarısız oldu: {detail}": "The install command failed: {detail}",
   "Kurulum 15 dakikada bitmedi ve durduruldu. {detail}": "The installation did not finish in 15 minutes and was stopped. {detail}",
   "Kurulum komutu çalıştı ama {detail} komutu hâlâ bulunamıyor. Atölye'yi yeniden başlatın ya da komutun tam yolunu yazın.": "The install command ran but the {detail} command still cannot be found. Restart Atölye or write the full path of the command.",
+  "Bağlantı ayar dosyası okunamadı, değiştirilmedi: {detail}": "The connection settings file could not be read and was not changed: {detail}",
+  "Sunucu adı 1-40 karakter olmalı; yalnızca harf, rakam, - ve _ kullanılabilir": "The server name must be 1-40 characters; only letters, digits, - and _ are allowed",
+  "\"{detail}\" adı Atölye'nin kendi bağlantılarına ayrılmış; başka bir ad seçin": "The name \"{detail}\" is reserved for Atölye's own connections; choose another name",
+  "Klasörün tam yolunu yazın ya da seçin": "Type or pick the full path of the folder",
+  "Sunucu türü stdio ya da http olmalı": "The server type must be stdio or http",
+  "Geçerli bir http:// ya da https:// adresi yazın": "Enter a valid http:// or https:// address",
+  "Sunucuyu başlatan komutu yazın": "Enter the command that starts the server",
+  "Bu kapsamda \"{detail}\" adlı bir sunucu zaten var": "A server named \"{detail}\" already exists in this scope",
+  "Bu MCP sunucusu bulunamadı; silinmiş olabilir": "This MCP server was not found; it may have been removed",
+  "En fazla {n} MCP sunucusu eklenebilir": "You can add up to {n} MCP servers",
+  "Sunucuya bağlanılamadı: {detail}": "Could not connect to the server: {detail}",
+  "Başlık satırı geçersiz: {detail}. Her satır Ad: değer biçiminde olmalı.": "Invalid header line: {detail}. Each line must be Name: value.",
 };
 
 export const normalizeLang = (lang) => (lang === 'en' ? 'en' : 'tr');

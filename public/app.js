@@ -2692,7 +2692,7 @@ loadCommands();
 // ayarları, yerel LLM, skill klasörleri ve eski oturumların temizliği (bkz. src/settings.js).
 const settingsDlg = $('#settingsDialog');
 const settingsUi = { tab: 'app', data: null, busy: false, note: null };
-const SETTINGS_TABS = [['app', () => T('Uygulama')], ['kisisel', () => T('Kişisel')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
+const SETTINGS_TABS = [['app', () => T('Uygulama')], ['kisisel', () => T('Kişisel')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['mcp', () => T('MCP sunucuları')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
 const sField = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint && el('small', { text: hint }));
 const sInput = (value, attrs = {}) => { const i = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', ...attrs }); i.value = value || ''; return i; };
 const sNote = (text, kind = '') => el('div', { class: `links-result ${kind}`, text });
@@ -2707,7 +2707,7 @@ function renderSettings() {
   $('#settingsTabs [aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const body = $('#settingsBody');
   if (!settingsUi.data) { body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err')); return; }
-  const parts = { app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, skills: settingsSkills, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
+  const parts = { app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, mcp: settingsMcp, skills: settingsSkills, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
   body.replaceChildren(...[...parts.flat(), settingsUi.note && sNote(settingsUi.note.text, settingsUi.note.kind)].filter(Boolean));
 }
 const setNote = (text, kind = '') => { settingsUi.note = text ? { text, kind } : null; renderSettings(); };
@@ -3046,6 +3046,118 @@ function settingsMotorlar() {
       el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => { settingsUi.motorDraft = null; setNote(''); } })),
   );
   return out;
+}
+
+// Kullanıcının eklediği MCP sunucuları (bkz. src/mcp-sunuculari.js). Kayıt ~/.atolye/baglantilar.json'a gider; ortam
+// değişkeni ve başlık değerleri sunucudan geri gelmez (yalnızca adları). Kapsam: tüm klasörler ya da tek bir klasör.
+function settingsMcp() {
+  if (!settingsUi.mcp) {
+    settingsUi.mcp = { list: null };
+    sCall('/api/settings/mcp-sunuculari', null, 'GET').then((r) => {
+      settingsUi.mcp.list = r.status?.servers || [];
+      settingsUi.mcp.error = r.ok ? '' : r.error;
+      renderSettings();
+    });
+    return [sNote(T('Yükleniyor…'))];
+  }
+  const list = settingsUi.mcp.list || [];
+  const draft = settingsUi.mcpDraft;
+  const applied = (r) => { if (r.status) settingsUi.mcp.list = r.status.servers; };
+  const scopeText = (s) => (s.scope ? T('Yalnızca {dir}', { dir: s.scope }) : T('Tüm klasörler'));
+  const out = [
+    el('p', { class: 'links-intro', text: T('Kendi MCP sunucularınızı ekleyin: araçlarını Atölye\'nin kendi motoruyla açılan oturumlarda kullanabilirsiniz. Bir sunucuyu bütün klasörler için ya da yalnızca seçtiğiniz klasör için tanımlayabilirsiniz. Kayıt yalnızca bu bilgisayarda, ~/.atolye/baglantilar.json içinde durur.') }),
+    settingsUi.mcp.error ? sNote(settingsUi.mcp.error, 'err') : null,
+    list.length ? el('div', { class: 'command-list' }, list.map((s) => {
+      const on = el('input', { type: 'checkbox', title: T('Açık') });
+      on.checked = s.enabled;
+      on.onchange = async () => {
+        const r = await sCall('/api/settings/mcp-sunuculari/enabled', { name: s.name, scope: s.scope, enabled: on.checked });
+        applied(r);
+        setNote(r.ok ? (on.checked ? T('{name} açıldı. Yeni oturumlarda kullanılır.', { name: s.name }) : T('{name} kapatıldı.', { name: s.name })) : r.error, r.ok ? 'ok' : 'err');
+      };
+      const secrets = s.type === 'stdio' ? s.env : s.headers;
+      return el('div', { class: 'command-row' },
+        el('label', { class: 'settings-toggle', title: T('Açık') }, on),
+        el('div', { class: 'c-main' },
+          el('div', { class: 'c-name plain', text: s.name }),
+          el('div', { class: 'c-prompt', text: `${scopeText(s)} · ${s.type} · ${s.type === 'stdio' ? s.command : s.url}${secrets.length ? ` · ${s.type === 'stdio' ? T('ortam') : T('başlıklar')}: ${secrets.join(', ')}` : ''}` })),
+        el('div', { class: 'c-actions' },
+          el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.mcpDraft = { original: { name: s.name, scope: s.scope }, name: s.name, type: s.type === 'stdio' ? 'stdio' : 'http', command: s.command, url: s.url, secrets: '', secretNames: secrets, originalType: s.type === 'stdio' ? 'stdio' : 'http', scope: s.scope, enabled: s.enabled }; setNote(''); } }),
+          el('button', { type: 'button', class: 'btn ghost', text: T('Kaldır'), onclick: async () => {
+            const r = await sCall('/api/settings/mcp-sunuculari/remove', { name: s.name, scope: s.scope });
+            applied(r);
+            if (settingsUi.mcpDraft?.original?.name === s.name && settingsUi.mcpDraft?.original?.scope === s.scope) settingsUi.mcpDraft = null;
+            setNote(r.ok ? T('{name} kaldırıldı.', { name: s.name }) : r.error, r.ok ? 'ok' : 'err');
+          } })));
+    }))
+      : settingsUi.mcp.error ? null : sNote(T('Henüz MCP sunucusu eklemediniz.')),
+  ];
+  if (!draft) {
+    out.push(el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('+ MCP sunucusu ekle'), onclick: () => {
+      settingsUi.mcpDraft = { original: null, name: '', type: 'stdio', command: '', url: '', secrets: '', secretNames: [], scope: '', enabled: true };
+      setNote('');
+    } })));
+    return out;
+  }
+  const editing = Boolean(draft.original);
+  const stdio = draft.type !== 'http';
+  const name = sInput(draft.name, { placeholder: 'ornek-sunucu', maxlength: '40' });
+  const type = el('select', { class: 'links-select' }, el('option', { value: 'stdio', text: T('stdio (bu bilgisayarda çalışan program)') }), el('option', { value: 'http', text: T('http (adresle bağlanılan sunucu)') }));
+  type.value = stdio ? 'stdio' : 'http';
+  const command = sInput(draft.command, { placeholder: 'npx -y paket-adi' });
+  const url = sInput(draft.url, { placeholder: 'https://sunucu.example/mcp' });
+  // Gizli değerler: düzenlerken boş bırakılırsa kayıtlı değerler korunur, "-" hepsini siler
+  const keptNames = editing && draft.type === draft.originalType ? draft.secretNames : [];
+  const secrets = el('textarea', { rows: '3', spellcheck: 'false', autocomplete: 'off',
+    placeholder: keptNames.length ? T('Kayıtlı: {names} (değiştirmek için hepsini yeniden yazın; silmek için - yazın)', { names: keptNames.join(', ') }) : (stdio ? 'API_KEY=...' : 'Authorization: Bearer ...') });
+  secrets.value = draft.secrets || '';
+  const scope = el('select', { class: 'links-select' }, el('option', { value: 'all', text: T('Tüm klasörler') }), el('option', { value: 'dir', text: T('Yalnızca seçilen klasör') }));
+  scope.value = draft.scope || draft.scopeOpen ? 'dir' : 'all';
+  const dir = sInput(draft.scope, { placeholder: T('Klasörün tam yolu') });
+  const enabled = el('input', { type: 'checkbox' });
+  enabled.checked = draft.enabled !== false;
+  const keep = () => Object.assign(draft, { name: name.value, type: type.value, command: command.value, url: url.value, secrets: secrets.value, scope: scope.value === 'dir' ? dir.value.trim() : '', scopeOpen: scope.value === 'dir', enabled: enabled.checked });
+  type.onchange = () => { keep(); renderSettings(); };
+  scope.onchange = () => {
+    keep();
+    if (scope.value === 'dir' && !draft.scope && state.cwd && !isGeneral(state.cwd)) draft.scope = state.cwd;
+    renderSettings();
+  };
+  const body = () => ({ original: draft.original || undefined, name: draft.name, type: draft.type, command: draft.command, url: draft.url, scope: draft.scope, enabled: draft.enabled, ...(draft.type === 'http' ? { headers: draft.secrets } : { env: draft.secrets }) });
+  out.push(
+    el('div', { class: 'command-head', text: editing ? T('{name} düzenleniyor', { name: draft.original.name }) : T('Yeni MCP sunucusu') }),
+    sField(T('Ad'), name, T('Araçlar modele mcp__<ad>__<araç> adıyla gider. Harf, rakam, - ve _ kullanın.')),
+    sField(T('Tür'), type),
+    stdio
+      ? sField(T('Komut'), command, T('Sunucuyu başlatan komut ve argümanları. Program PATH\'te değilse tam yolunu yazın; boşluk içeren parçaları tırnak içine alın.'))
+      : sField(T('Adres'), url),
+    sField(stdio ? T('Ortam değişkenleri (isteğe bağlı)') : T('Başlıklar (isteğe bağlı)'), secrets, stdio
+      ? T('Her satıra bir AD=değer. Değerler gizli tutulur: bu ekrana geri gelmez ve kayıtlara yazılmaz.')
+      : T('Her satıra bir Ad: değer (ör. bir erişim anahtarı). Değerler gizli tutulur: bu ekrana geri gelmez ve kayıtlara yazılmaz.')),
+    sField(T('Kapsam'), scope, T('Yalnızca seçilen klasörde açılan oturumlar bu sunucuyu görür.')),
+    scope.value === 'dir' ? sField(T('Klasör'), dir) : null,
+    scope.value === 'dir' ? el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn', text: T('Klasör seç…'), onclick: async () => {
+      keep();
+      const picked = await pickFolder({ start: dir.value.trim() || (isGeneral(state.cwd) ? '~' : state.cwd), title: T('Sunucunun kullanılacağı klasör'), ok: T('Bu klasörü seç') });
+      if (picked) { draft.scope = picked; renderSettings(); }
+    } })) : null,
+    el('label', { class: 'settings-toggle' }, enabled, el('span', {}, el('strong', { text: T('Açık') }))),
+    el('div', { class: 'links-actions' },
+      el('button', { type: 'button', class: 'btn', text: T('Dene'), onclick: async () => {
+        keep(); setNote(T('Sunucu başlatılıyor ve araçları okunuyor…'));
+        const r = await sCall('/api/settings/mcp-sunuculari/test', body());
+        setNote(r.ok ? (r.tools.length ? T('Sunucu yanıt verdi; {n} araç: {list}', { n: r.tools.length, list: r.tools.join(', ') }) : T('Sunucu yanıt verdi ama hiç araç bildirmedi.')) : r.error, r.ok ? 'ok' : 'err');
+      } }),
+      el('button', { type: 'button', class: 'btn primary', text: editing ? T('Kaydet') : T('Ekle'), onclick: async () => {
+        keep();
+        const r = await sCall('/api/settings/mcp-sunuculari', body());
+        applied(r);
+        if (r.ok) settingsUi.mcpDraft = null;
+        setNote(r.ok ? T('Kaydedildi. Yeni açılan oturumlarda kullanılır.') : r.error, r.ok ? 'ok' : 'err');
+      } }),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => { settingsUi.mcpDraft = null; setNote(''); } })),
+  );
+  return out.filter(Boolean);
 }
 
 function settingsLocal() {
@@ -3691,6 +3803,8 @@ $('#settingsBtn').onclick = async () => {
   settingsUi.usage = null;
   if (!yedekUi.bekleme) Object.assign(yedekUi, { durum: null, boyut: null }); // yedek durumu her açılışta sunucudan okunur
   settingsUi.motorlar = null; // motor listesi her açılışta sunucudan okunur
+  settingsUi.mcp = null; // MCP sunucuları da
+  settingsUi.mcpDraft = null;
   benefitUi.status = null;
   settingsUi.gecis = null;
   settingsUi.gecisDurum = null;

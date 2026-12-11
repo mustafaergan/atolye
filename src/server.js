@@ -65,6 +65,7 @@ import { copilotQuota } from './copilot-quota.js';
 import { checkBrowser, installedMcp, installPlaywrightMcp, playwrightLibrary } from './browser-check.js';
 import { msg, normalizeLang } from './messages.js';
 import * as motorlar from './motorlar.js';
+import * as mcpSunuculari from './mcp-sunuculari.js';
 import { hata as yedekKodu, yedekYonetici } from './yedek/yedek.js';
 import { yeniSurec } from './yeniden-baslat.js';
 import { pathiYenile } from './ortam.js';
@@ -442,6 +443,18 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'motor-install-no-command': msg(lang, 'Kurulum komutu çalıştı ama {detail} komutu hâlâ bulunamıyor. Atölye\'yi yeniden başlatın ya da komutun tam yolunu yazın.', { detail: err.detail || '' }),
     'motor-timeout': msg(lang, 'Motor bir dakika içinde yanıt vermedi. {detail}', { detail: err.detail || '' }),
     'motor-no-acp': msg(lang, 'Program başladı ama ACP konuşmadı ({detail}). Komutun ajanı ACP kipinde başlattığından emin olun (ör. --acp, --experimental-acp).', { detail: err.detail || '' }),
+    'mcp-bad-file': msg(lang, 'Bağlantı ayar dosyası okunamadı, değiştirilmedi: {detail}', { detail: err.detail || '' }),
+    'mcp-bad-name': msg(lang, 'Sunucu adı 1-40 karakter olmalı; yalnızca harf, rakam, - ve _ kullanılabilir'),
+    'mcp-reserved': msg(lang, '"{detail}" adı Atölye\'nin kendi bağlantılarına ayrılmış; başka bir ad seçin', { detail: err.detail || '' }),
+    'mcp-bad-scope': msg(lang, 'Klasörün tam yolunu yazın ya da seçin'),
+    'mcp-bad-type': msg(lang, 'Sunucu türü stdio ya da http olmalı'),
+    'mcp-bad-url': msg(lang, 'Geçerli bir http:// ya da https:// adresi yazın'),
+    'mcp-no-command': msg(lang, 'Sunucuyu başlatan komutu yazın'),
+    'mcp-exists': msg(lang, 'Bu kapsamda "{detail}" adlı bir sunucu zaten var', { detail: err.detail || '' }),
+    'mcp-not-found': msg(lang, 'Bu MCP sunucusu bulunamadı; silinmiş olabilir'),
+    'mcp-too-many': msg(lang, 'En fazla {n} MCP sunucusu eklenebilir', { n: mcpSunuculari.MAX_SERVERS }),
+    'mcp-test-failed': msg(lang, 'Sunucuya bağlanılamadı: {detail}', { detail: err.detail || '' }),
+    'bad-header': msg(lang, 'Başlık satırı geçersiz: {detail}. Her satır Ad: değer biçiminde olmalı.', { detail: err.detail || '' }),
   })[err.code] || err.message;
   const guard = (fn) => wrap(async (req, res) => {
     try { res.json(await fn(req, res)); } catch (err) { res.json({ ok: false, error: settingsError(req.query.lang, err) }); }
@@ -476,6 +489,21 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const kurulum = String(req.body?.kurulum ?? '').trim() || saved?.kurulum || '';
     const r = await motorlar.test({ komut: String(req.body?.komut || ''), kurulum, ortam }, { cwd: defaultCwd });
     console.log(`[ayarlar] motor denendi: ${r.name || '?'} ${r.version || ''}${r.installed ? ' (önce kuruldu)' : ''}`);
+    return r;
+  }));
+  // Kullanıcının eklediği MCP sunucuları (bkz. mcp-sunuculari.js). Ortam değişkeni / başlık değerleri log'a yazılmaz.
+  // Adres /mcp ile bitmez: bazı virüs programlarının ağ denetimi böyle biten yerel yanıtları bozuyor.
+  app.get('/api/settings/mcp-sunuculari', guard(async () => ({ ok: true, status: mcpSunuculari.list() })));
+  app.post('/api/settings/mcp-sunuculari', guard(async (req) => {
+    const st = mcpSunuculari.save(req.body || {});
+    console.log(`[ayarlar] MCP sunucusu kaydedildi: ${req.body?.name} (${req.body?.scope ? 'tek klasör' : 'tüm klasörler'})`);
+    return { ok: true, status: st };
+  }));
+  app.post('/api/settings/mcp-sunuculari/remove', guard(async (req) => { const st = mcpSunuculari.remove(req.body || {}); console.log(`[ayarlar] MCP sunucusu kaldırıldı: ${req.body?.name}`); return { ok: true, status: st }; }));
+  app.post('/api/settings/mcp-sunuculari/enabled', guard(async (req) => { const st = mcpSunuculari.setEnabled(req.body || {}); console.log(`[ayarlar] MCP sunucusu ${req.body?.enabled ? 'açıldı' : 'kapatıldı'}: ${req.body?.name}`); return { ok: true, status: st }; }));
+  app.post('/api/settings/mcp-sunuculari/test', guard(async (req) => {
+    const r = await mcpSunuculari.test(req.body || {}, { cwd: defaultCwd });
+    console.log(`[ayarlar] MCP sunucusu denendi: ${req.body?.name || '?'} (${r.tools.length} araç)`);
     return r;
   }));
   app.post('/api/settings/copilot', guard(async (req) => ({ ok: true, status: settings.saveCopilot(req.body || {}) })));

@@ -31,7 +31,7 @@ const copilotFile = () => process.env.ATOLYE_COPILOT_MCP
   || path.join(process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'), 'mcp-config.json');
 
 /** Dosya yoksa boş nesne; bozuksa hata (üzerine yazıp kullanıcının ayarlarını silmemek için) */
-function readJson(file) {
+export function readJson(file) {
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch (err) {
     if (err.code === 'ENOENT') return {};
@@ -45,7 +45,7 @@ function readJson(file) {
   throw new Error(`Ayar dosyası okunamadı, değiştirilmedi: ${file}`);
 }
 
-function writeJson(file, data) {
+export function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.atolye.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
