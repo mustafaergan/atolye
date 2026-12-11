@@ -229,3 +229,103 @@ export async function test(body = {}, { cwd = process.cwd(), env = process.env, 
     client.close();
   }
 }
+
+// ---------- Klasördeki .mcp.json sunucuları: eklenen motorlar için onay ----------
+// Projenin kendi .mcp.json dosyasındaki sunucular, kullanıcı onaylamadıkça ACP motorlarına (Copilot ve eklenen motorlar)
+// verilmez: klasördeki bir dosya bu yolla onaysız program çalıştıramaz. Onay baglantilar.json'da klasörün kaydında durur:
+//   projects["<klasör>"].enabledMcpjsonServers = ["ad", ...]
+const APPROVED = 'enabledMcpjsonServers';
+
+/** Klasörün .mcp.json sunucuları (okunamazsa boş) */
+function mcpJsonServers(dir) {
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8').replace(/^﻿/, ''));
+    const s = d?.mcpServers;
+    return s && typeof s === 'object' && !Array.isArray(s) ? Object.fromEntries(Object.entries(s).filter(([, v]) => v && typeof v === 'object')) : {};
+  } catch {
+    return {};
+  }
+}
+
+function projectEntry(data, dir) {
+  const projects = data?.projects && typeof data.projects === 'object' ? data.projects : null;
+  const key = projects && Object.keys(projects).find((p) => sameDir(p, dir));
+  return key ? projects[key] : null;
+}
+
+const approvedNames = (data, dir) => {
+  const list = projectEntry(data, dir)?.[APPROVED];
+  return Array.isArray(list) ? list.filter((n) => typeof n === 'string') : [];
+};
+
+/** Arayüz: klasörün .mcp.json sunucuları ve onay durumları (gizli değerlerin yalnızca adları) */
+export function projectServers(dir, env = process.env) {
+  const d = checkScope(dir);
+  if (!d) throw fail('mcp-bad-scope');
+  const approved = approvedNames(load(connectionsFile(env)), d);
+  return {
+    dir: d,
+    servers: Object.entries(mcpJsonServers(d)).map(([name, cfg]) => ({ ...view(name, cfg, d), approved: approved.includes(name) })),
+  };
+}
+
+export function setProjectApproval({ dir, name, approved } = {}, env = process.env) {
+  const d = checkScope(dir);
+  if (!d) throw fail('mcp-bad-scope');
+  const n = String(name || '');
+  if (!(n in mcpJsonServers(d))) throw fail('mcp-not-found');
+  const file = connectionsFile(env);
+  const data = load(file);
+  bucket(data, d, true); // klasör kaydını oluşturur (yoksa)
+  const entry = projectEntry(data, d);
+  const set = new Set(approvedNames(data, d));
+  if (approved) set.add(n); else set.delete(n);
+  if (set.size) entry[APPROVED] = [...set]; else delete entry[APPROVED];
+  prune(data);
+  writeJson(file, data);
+  return projectServers(d, env);
+}
+
+// ---------- ACP motorlarına verilecek sunucular ----------
+const pairs = (obj) => Object.entries(obj && typeof obj === 'object' ? obj : {}).filter(([, v]) => v !== undefined && v !== null).map(([name, value]) => ({ name, value: String(value) }));
+
+/**
+ * ACP oturumunun (session/new, session/load) mcpServers listesi. Sıra Atölye motoruyla aynı (sonraki öncekini ezer):
+ * genel sunucular, klasördeki .mcp.json'un ONAYLANMIŞ sunucuları, bu klasöre özel sunucular; kapalılar atlanır.
+ *   copilot: true  → Atölye'nin kendi bağlantıları (atolye, tarayici) gönderilmez: Copilot onları kendi
+ *                    ~/.copilot/mcp-config.json dosyasından zaten yüklüyor, iki kez görünmesin.
+ *   caps           → ajanın initialize'da bildirdiği mcpCapabilities ({ http, sse }); desteklenmeyen tür atlanır.
+ * Döner: { servers, skipped: [{ name, type }], unapproved: [ad] }. Dosya okunamazsa boş liste (oturum yine açılır).
+ */
+export function acpServers(cwd, { copilot = false, caps = {}, env = process.env } = {}) {
+  let data = {};
+  try { data = readJson(connectionsFile(env)); } catch { /* bozuk dosya: yalnızca .mcp.json'a bakılır */ }
+  const all = {};
+  const unapproved = [];
+  const add = (obj) => { for (const [k, v] of Object.entries(obj || {})) if (v && typeof v === 'object' && v.disabled !== true) all[k] = v; };
+  add(data.mcpServers);
+  if (cwd) {
+    const approved = approvedNames(data, cwd);
+    const project = mcpJsonServers(cwd);
+    for (const [k, v] of Object.entries(project)) {
+      if (approved.includes(k)) add({ [k]: v });
+      else if (v.disabled !== true) unapproved.push(k);
+    }
+    add(projectEntry(data, cwd)?.mcpServers);
+  }
+  const servers = [];
+  const skipped = [];
+  for (const [name, cfg] of Object.entries(all)) {
+    if (copilot && isReserved(name)) continue;
+    const kind = kindOf(cfg);
+    if (kind === 'stdio') {
+      if (typeof cfg.command !== 'string' || !cfg.command) { skipped.push({ name, type: kind }); continue; }
+      servers.push({ name, command: cfg.command, args: (Array.isArray(cfg.args) ? cfg.args : []).map(String), env: pairs(cfg.env) });
+    } else if ((kind === 'http' && caps?.http) || (kind === 'sse' && caps?.sse)) {
+      servers.push({ type: kind, name, url: String(cfg.url || ''), headers: pairs(cfg.headers) });
+    } else {
+      skipped.push({ name, type: kind });
+    }
+  }
+  return { servers, skipped, unapproved };
+}

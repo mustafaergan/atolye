@@ -172,6 +172,7 @@ export const EN = {
   "En fazla {n} MCP sunucusu eklenebilir": "You can add up to {n} MCP servers",
   "Sunucuya bağlanılamadı: {detail}": "Could not connect to the server: {detail}",
   "Başlık satırı geçersiz: {detail}. Her satır Ad: değer biçiminde olmalı.": "Invalid header line: {detail}. Each line must be Name: value.",
+  "{name} şu MCP sunucularının bağlantı türünü desteklemiyor, bu oturuma verilmedi: {list}": "{name} does not support the connection type of these MCP servers; they were not given to this session: {list}",
 };
 
 export const normalizeLang = (lang) => (lang === 'en' ? 'en' : 'tr');

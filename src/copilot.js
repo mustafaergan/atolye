@@ -25,6 +25,7 @@ import { validWork } from './workmode.js';
 import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
 import { ensureInstalled, spawnMotor } from './motorlar.js';
+import { acpServers } from './mcp-sunuculari.js';
 
 export const PROTOCOL_VERSION = 1;
 const isWin = process.platform === 'win32';
@@ -448,6 +449,7 @@ export class CopilotSession {
     this.promptCaps = init?.agentCapabilities?.promptCapabilities || {};
     const tInit = Date.now();
     let opened = null;
+    const mcpServers = this.#mcpServers(init?.agentCapabilities?.mcpCapabilities);
 
     const canLoad = Boolean(init?.agentCapabilities?.loadSession);
     this.canLoad = canLoad;
@@ -456,7 +458,7 @@ export class CopilotSession {
       // Copilot eski konuşmayı session/update mesajlarıyla yeniden gönderir
       this.loading = true;
       try {
-        const res = await this.#withRetry(() => this.conn.request('session/load', { sessionId: this.resume, cwd: this.cwd, mcpServers: [] }));
+        const res = await this.#withRetry(() => this.conn.request('session/load', { sessionId: this.resume, cwd: this.cwd, mcpServers }));
         opened = res;
         this.#readModels(res);
         loaded = true;
@@ -473,7 +475,7 @@ export class CopilotSession {
     if (!loaded) {
       if (this.resume && !canLoad) this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: msg(this.lang, 'Bu Copilot sürümü eski oturumu yüklemeyi desteklemiyor; yeni bir oturum açıldı.') } });
       else if (this.resume && this.hadHistory) this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: msg(this.lang, 'Copilot bu oturumu artık bulamıyor; önceki konuşma ekranda duruyor ama yeni mesajlarınız yeni bir Copilot oturumuyla devam edecek.') } });
-      const res = await this.#withRetry(() => this.conn.request('session/new', { cwd: this.cwd, mcpServers: [] }));
+      const res = await this.#withRetry(() => this.conn.request('session/new', { cwd: this.cwd, mcpServers }));
       this.sessionId = res.sessionId;
       opened = res;
       this.#readModels(res);
@@ -492,6 +494,27 @@ export class CopilotSession {
     if (this.wantContext && this.contextOpt.id && this.wantContext !== this.contextOpt.current) await this.setContext(this.wantContext).catch(() => {});
     this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'init', session_id: this.sessionId, permissionMode: this.permissionMode, model: this.#modelName() } });
     this.#drain();
+  }
+
+  /**
+   * Oturuma verilecek MCP sunucuları (bkz. mcp-sunuculari.js acpServers): Atölye'de tanımlı genel ve bu klasöre özel
+   * sunucular ile klasördeki .mcp.json'un onaylanmış sunucuları. Log'a yalnızca adlar yazılır (ortam değişkeni ve başlık
+   * değerleri yazılmaz). Ajanın desteklemediği türdeki sunucular için oturuma kısa bir not düşülür.
+   */
+  #mcpServers(caps) {
+    const { servers, skipped, unapproved } = acpServers(this.cwd, { copilot: !this.acp, caps: caps || {} });
+    if (servers.length) console.log(`${this.tag} MCP sunucuları: ${servers.map((s) => s.name).join(', ')}`);
+    const notes = [];
+    if (skipped.length) {
+      console.warn(`${this.tag} desteklenmeyen MCP sunucuları atlandı: ${skipped.map((s) => `${s.name} (${s.type})`).join(', ')}`);
+      notes.push(msg(this.lang, '{name} şu MCP sunucularının bağlantı türünü desteklemiyor, bu oturuma verilmedi: {list}', { name: this.agentName, list: skipped.map((s) => `${s.name} (${s.type})`).join(', ') }));
+    }
+    // Onaylanmamış .mcp.json sunucuları yalnızca log'a yazılır: .mcp.json'lu her depoda her yeni oturumda not çıkmasın;
+    // onay Ayarlar > MCP sunucuları'ndaki "Bu klasörün .mcp.json sunucuları" bölümünden verilir.
+    if (unapproved.length) console.log(`${this.tag} onaylanmamış .mcp.json sunucuları verilmedi: ${unapproved.join(', ')}`);
+    if (notes.length && !this.mcpNoted) this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: notes.join('\n') } });
+    this.mcpNoted = true; // yeniden başlatmalarda aynı not tekrar düşülmez
+    return servers;
   }
 
   /** "… beklenmedik şekilde kapandı" iletisi; tail: programın son hata satırları (varsa eklenir) */

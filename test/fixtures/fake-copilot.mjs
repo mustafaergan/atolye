@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
+import { spawn } from 'node:child_process';
 
 // Çöken ajan denemeleri: hata satırını yazıp süreci kapatır (gerçek bir çöküş gibi: yanıt vermeden)
 const crash = (text, code = 9) => process.stderr.write(`${text}\n`, () => process.exit(code));
@@ -37,6 +38,28 @@ if (process.argv.includes('--version')) {
   process.exit(0);
 }
 
+/** stdio MCP sunucusunu başlatıp bir aracını çağırır; metin sonucunu döndürür */
+function mcpCall(srv, tool, args) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, ...Object.fromEntries((srv.env || []).map((e) => [e.name, e.value])) };
+    const child = spawn(srv.command, srv.args || [], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    const write = (m) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d;
+      let at;
+      while ((at = buf.indexOf('\n')) >= 0) {
+        const m = JSON.parse(buf.slice(0, at));
+        buf = buf.slice(at + 1);
+        if (m.id === 1) { write({ jsonrpc: '2.0', method: 'notifications/initialized' }); write({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args } }); }
+        if (m.id === 2) { child.kill(); resolve(m.result?.content?.[0]?.text || ''); }
+      }
+    });
+    child.on('error', (e) => resolve(`hata: ${e.message}`));
+    write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'sahte', version: '1' } } });
+  });
+}
+
 const sessions = new Map(); // sessionId -> { cwd, abort, history: [] }
 let counter = 0;
 
@@ -54,7 +77,8 @@ const MODELS = [
 
 const initResult = {
     protocolVersion: acp.PROTOCOL_VERSION,
-    agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+    // FAKE_MCP_HTTP: ajan HTTP MCP sunucularını da destekler (yoksa yalnızca stdio)
+    agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, ...(process.env.FAKE_MCP_HTTP ? { mcpCapabilities: { http: true } } : {}) },
     agentInfo: { name: 'sahte-copilot', version: '1.0.0' },
 };
 let usageEvents = false;
@@ -74,7 +98,7 @@ acp.agent({ name: 'sahte-copilot' })
   })
   .onRequest('session/new', (ctx) => {
     const sessionId = `sahte-${++counter}-${Date.now()}`;
-    sessions.set(sessionId, { cwd: ctx.params.cwd, history: [] });
+    sessions.set(sessionId, { cwd: ctx.params.cwd, history: [], mcp: ctx.params.mcpServers || [] });
     ctx.client.notify(acp.methods.client.session.update, {
       sessionId,
       update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Konuşmayı özetle' }, { name: 'review', description: 'Kod incelemesi' }] },
@@ -105,6 +129,7 @@ acp.agent({ name: 'sahte-copilot' })
     const { sessionId, cwd } = ctx.params;
     if (sessionId.startsWith("yok-")) throw new acp.RequestError(-32002, `Resource not found: Session ${sessionId} not found`);
     const s = sessions.get(sessionId) || { cwd, history: [{ role: 'user', text: 'önceki soru' }, { role: 'agent', text: 'önceki cevap' }] };
+    s.mcp = ctx.params.mcpServers || [];
     sessions.set(sessionId, s);
     for (const h of s.history) {
       await send(ctx.client, sessionId, { sessionUpdate: h.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text: h.text } });
@@ -130,6 +155,25 @@ acp.agent({ name: 'sahte-copilot' })
       const dirs = process.argv.flatMap((a, i) => (process.argv[i - 1] === '--add-dir' ? [a] : []));
       await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ek: ${JSON.stringify(dirs)} istem: ${JSON.stringify(text)}` } });
       s.history.push({ role: 'agent', text: 'klasörler' });
+      return { stopReason: 'end_turn' };
+    }
+    // MCPLER: oturum açılırken aldığı MCP sunucularını JSON olarak yazar
+    if (text.includes('MCPLER')) {
+      await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(s.mcp) } });
+      return { stopReason: 'end_turn' };
+    }
+    // MCPCAGIR <sunucu>: izin isteyip o stdio sunucusunu başlatır ve "selamla" aracını çağırır (gerçek ajan gibi)
+    const call = /MCPCAGIR (\S+)/.exec(text);
+    if (call) {
+      const srv = s.mcp.find((m) => m.name === call[1] && m.command);
+      const id = 'm1';
+      const tc = { toolCallId: id, title: `${call[1]}: selamla`, kind: 'other', rawInput: { ad: 'Atölye' } };
+      await send(cx, sessionId, { sessionUpdate: 'tool_call', status: 'pending', ...tc });
+      const p = await cx.request(acp.methods.client.session.requestPermission, { sessionId, toolCall: tc, options: [{ optionId: 'izin', name: 'Allow', kind: 'allow_once' }, { optionId: 'red', name: 'Reject', kind: 'reject_once' }] });
+      let out = 'reddedildi';
+      if (p.outcome.outcome === 'selected' && p.outcome.optionId === 'izin') out = srv ? await mcpCall(srv, 'selamla', { ad: 'Atölye' }) : 'sunucu yok';
+      await send(cx, sessionId, { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: out } }] });
+      await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `MCP sonucu: ${out}` } });
       return { stopReason: 'end_turn' };
     }
     // Tur ortasında çöküş: yarım metin ve sonucu gelmemiş bir araç çağrısı bırakıp yanıt vermeden kapanır

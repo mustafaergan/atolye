@@ -501,6 +501,13 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   app.post('/api/settings/mcp-sunuculari/remove', guard(async (req) => { const st = mcpSunuculari.remove(req.body || {}); console.log(`[ayarlar] MCP sunucusu kaldırıldı: ${req.body?.name}`); return { ok: true, status: st }; }));
   app.post('/api/settings/mcp-sunuculari/enabled', guard(async (req) => { const st = mcpSunuculari.setEnabled(req.body || {}); console.log(`[ayarlar] MCP sunucusu ${req.body?.enabled ? 'açıldı' : 'kapatıldı'}: ${req.body?.name}`); return { ok: true, status: st }; }));
+  // Klasördeki .mcp.json sunucuları: Copilot'a ve eklenen motorlara yalnızca onaylananlar verilir
+  app.get('/api/settings/mcp-sunuculari/proje', guard(async (req) => ({ ok: true, status: mcpSunuculari.projectServers(String(req.query.dir || '')) })));
+  app.post('/api/settings/mcp-sunuculari/proje', guard(async (req) => {
+    const st = mcpSunuculari.setProjectApproval(req.body || {});
+    console.log(`[ayarlar] .mcp.json sunucusu ${req.body?.approved ? 'onaylandı' : 'onayı kaldırıldı'}: ${req.body?.name}`);
+    return { ok: true, status: st };
+  }));
   app.post('/api/settings/mcp-sunuculari/test', guard(async (req) => {
     const r = await mcpSunuculari.test(req.body || {}, { cwd: defaultCwd });
     console.log(`[ayarlar] MCP sunucusu denendi: ${req.body?.name || '?'} (${r.tools.length} araç)`);

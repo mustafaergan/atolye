@@ -3058,6 +3058,10 @@ function settingsMcp() {
       settingsUi.mcp.error = r.ok ? '' : r.error;
       renderSettings();
     });
+    // Açık oturumun klasöründeki .mcp.json sunucuları (klasörsüz sohbette yok)
+    if (state.cwd && !isGeneral(state.cwd)) {
+      sCall(`/api/settings/mcp-sunuculari/proje?dir=${encodeURIComponent(state.cwd)}`, null, 'GET').then((r) => { settingsUi.mcp.project = r.ok ? r.status : null; renderSettings(); });
+    }
     return [sNote(T('Yükleniyor…'))];
   }
   const list = settingsUi.mcp.list || [];
@@ -3065,7 +3069,7 @@ function settingsMcp() {
   const applied = (r) => { if (r.status) settingsUi.mcp.list = r.status.servers; };
   const scopeText = (s) => (s.scope ? T('Yalnızca {dir}', { dir: s.scope }) : T('Tüm klasörler'));
   const out = [
-    el('p', { class: 'links-intro', text: T('Kendi MCP sunucularınızı ekleyin: araçlarını Atölye\'nin kendi motoruyla açılan oturumlarda kullanabilirsiniz. Bir sunucuyu bütün klasörler için ya da yalnızca seçtiğiniz klasör için tanımlayabilirsiniz. Kayıt yalnızca bu bilgisayarda, ~/.atolye/baglantilar.json içinde durur.') }),
+    el('p', { class: 'links-intro', text: T('Kendi MCP sunucularınızı ekleyin: araçlarını Atölye\'nin kendi motorunda, GitHub Copilot\'ta ve Motorlar\'dan eklediğiniz motorlarda kullanabilirsiniz. Bir sunucuyu bütün klasörler için ya da yalnızca seçtiğiniz klasör için tanımlayabilirsiniz. Kayıt yalnızca bu bilgisayarda, ~/.atolye/baglantilar.json içinde durur.') }),
     settingsUi.mcp.error ? sNote(settingsUi.mcp.error, 'err') : null,
     list.length ? el('div', { class: 'command-list' }, list.map((s) => {
       const on = el('input', { type: 'checkbox', title: T('Açık') });
@@ -3091,6 +3095,7 @@ function settingsMcp() {
           } })));
     }))
       : settingsUi.mcp.error ? null : sNote(T('Henüz MCP sunucusu eklemediniz.')),
+    ...settingsMcpProject(),
   ];
   if (!draft) {
     out.push(el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('+ MCP sunucusu ekle'), onclick: () => {
@@ -3158,6 +3163,31 @@ function settingsMcp() {
       el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => { settingsUi.mcpDraft = null; setNote(''); } })),
   );
   return out.filter(Boolean);
+}
+
+// Klasördeki .mcp.json sunucuları: GitHub Copilot'a ve eklenen motorlara yalnızca burada onaylananlar verilir (bkz.
+// src/mcp-sunuculari.js acpServers). Atölye'nin kendi motoru bu dosyayı onaydan bağımsız okur.
+function settingsMcpProject() {
+  const p = settingsUi.mcp?.project;
+  if (!p?.servers?.length) return [];
+  return [
+    el('div', { class: 'command-head', text: T('Bu klasörün .mcp.json sunucuları') }),
+    el('p', { class: 'links-intro', text: T('{dir} klasöründeki .mcp.json dosyasında tanımlı. Klasördeki bir dosya onaysız program çalıştırmasın diye bu sunucular GitHub Copilot\'a ve eklenen motorlara yalnızca onaylarsanız verilir.', { dir: p.dir }) }),
+    el('div', { class: 'command-list' }, p.servers.map((s) => {
+      const box = el('input', { type: 'checkbox' });
+      box.checked = s.approved;
+      box.onchange = async () => {
+        const r = await sCall('/api/settings/mcp-sunuculari/proje', { dir: p.dir, name: s.name, approved: box.checked });
+        if (r.ok) settingsUi.mcp.project = r.status;
+        setNote(r.ok ? (box.checked ? T('{name} onaylandı. Yeni oturumlarda kullanılır.', { name: s.name }) : T('{name} onayı kaldırıldı.', { name: s.name })) : r.error, r.ok ? 'ok' : 'err');
+      };
+      return el('div', { class: 'command-row' },
+        el('label', { class: 'settings-toggle', title: T('Onaylı') }, box),
+        el('div', { class: 'c-main' },
+          el('div', { class: 'c-name plain', text: s.name }),
+          el('div', { class: 'c-prompt', text: `${s.type} · ${s.type === 'stdio' ? s.command : s.url}` })));
+    })),
+  ];
 }
 
 function settingsLocal() {
