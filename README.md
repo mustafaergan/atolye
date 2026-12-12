@@ -277,6 +277,16 @@ Sol üstteki dişli **Ayarlar** penceresini açar. Pencere Bağlantılar ile ayn
   aktarılır. API anahtarları dosyada açık durmaz; şifreleme anahtarıyla (değiştirilmezse `atolye`) AES-256-GCM ile
   şifrelenir ve içe aktarırken aynı anahtar sorulur; yanlış anahtarda hiçbir şey eklenmez. Varsayılan anahtar herkesçe
   bilindiği için dosyayı paylaşacaksanız dışa aktarırken kendi anahtarınızı yazın.
+- **Motorlar:** ACP (Agent Client Protocol) destekleyen kodlama ajanları üstteki motor seçicisine eklenir. Bölümün
+  başındaki **Hazır ajanlar** listesi bilinen ajanları (GitHub Copilot CLI, Claude Code, OpenAI Codex, Antigravity CLI,
+  Gemini CLI, OpenCode, Qwen Code, Grok Build, Auggie, Cline, Kilo Code) tek tıkla kurar, kaldırır ve motor olarak
+  ekler. **Kur** üreticinin kendi yolunu çalıştırır (npm paketi; Antigravity'de Google'ın kurulum betiği) ve çalışacak
+  komut satırda yazar; Claude Code ve Codex'te ACP bağdaştırıcısı da kurulur. Kurulum bilgisayarın tamamı içindir:
+  program terminalde de kullanılır, kaldırılınca oradan da gider. **Kaldır** yalnızca Atölye'nin kurabildiğini kaldırır
+  (npm paketi ya da kurucunun koyduğu dosya); başka yolla kurulmuş program gösterilir ama kaldırılmaz, programın kendi
+  ayar ve giriş klasörüne (ör. `~/.codex`) dokunulmaz ve o programla çalışan bir oturum varken kaldırma yapılmaz.
+  **Giriş yap** programın kendi giriş komutunu bir terminal penceresinde açar, **Dene** ACP bağlantısını sınar. Listede
+  olmayan bir ajan **+ Motor ekle** ile başlatma komutu yazılarak eklenir. Hazır ajanların kurulumu için npm gerekir.
 - **Skill'ler:** içinde `SKILL.md` bulunan bir klasör (ya da birden fazla skill içeren üst klasör) eklenir; skill
   `~/.claude/skills` (Claude Code ve yerel LLM oturumları) ve `~/.copilot/skills` (GitHub Copilot; Copilot, Claude'un
   klasörüne bakmaz) altına kopyalanır ve yeni oturumlarda `/` komut listesinde çıkar. **Bilgisayardaki her skill her

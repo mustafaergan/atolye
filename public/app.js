@@ -3111,17 +3111,143 @@ function settingsLocalIo(applied) {
 
 // Kullanıcının eklediği ACP motorları (bkz. src/motorlar.js). Atölye programı kurmaz; kullanıcı kurar, burada başlatma
 // komutunu yazar. Ortam değişkenlerinin değerleri sunucudan geri gelmez (yalnızca adları).
+// Hazır ajanlar: piyasadaki kodlama ajanları için tek tıkla kurulum / kaldırma / motor olarak ekleme (bkz.
+// src/motor-katalogu.js). Çalışacak komut sunucudaki sabit katalogdan gelir ve satırda gösterilir; buradan yalnızca
+// ajanın kimliği gönderilir. Kurulum ve kaldırma sunucuda sürer; bitene kadar durum aralıklarla sorulur.
+let katalogPoll = null;
+async function katalogYukle(refresh = false) {
+  const r = await sCall(`/api/settings/motor-katalogu${refresh ? '?refresh=1' : ''}`, null, 'GET');
+  const m = settingsUi.motorlar;
+  if (!m) return null;
+  if (r.ok) { m.katalog = r.status; m.katalogHata = ''; } else m.katalogHata = r.error || T('Katalog okunamadı');
+  return r.ok ? r.status : null;
+}
+// İş bitince motor listesi ve üstteki motor seçici de yenilenir
+function katalogIzle() {
+  clearInterval(katalogPoll);
+  katalogPoll = setInterval(async () => {
+    const st = await katalogYukle();
+    if (!settingsUi.motorlar) { clearInterval(katalogPoll); return; }
+    if (!st || st.is) return;
+    clearInterval(katalogPoll);
+    const ml = await sCall('/api/settings/motorlar', null, 'GET');
+    if (ml.status && settingsUi.motorlar) settingsUi.motorlar.list = ml.status.motorlar;
+    await loadEngines(true);
+    if (settingsUi.tab === 'motorlar') renderSettings();
+  }, 2500);
+}
+const denemeMetni = (r) => (r.ok
+  ? T('{who} yanıt verdi (ACP {p}).', { who: [r.name, r.version].filter(Boolean).join(' ') || T('Ajan'), p: r.protocol ?? '?' }) + (r.auth?.length ? ` ${T('Giriş yöntemleri: {list}.', { list: r.auth.join(', ') })}` : '')
+  : r.error);
+function settingsKatalog() {
+  const m = settingsUi.motorlar;
+  const st = m.katalog;
+  const head = [
+    el('div', { class: 'command-head', text: T('Hazır ajanlar') }),
+    el('p', { class: 'links-intro', text: T('Bilinen kodlama ajanlarını buradan tek tıkla kurabilir, kaldırabilir ve Atölye\'ye motor olarak ekleyebilirsiniz. Kurulum üreticinin kendi yoluyla yapılır (npm paketi ya da kendi kurulum betiği) ve yalnızca siz düğmeye basınca başlar; çalışacak komut satırda yazar. Program bu bilgisayarın tamamına kurulur: terminalde de kullanılır, kaldırınca oradan da gider.') }),
+  ];
+  if (!st) return [...head, m.katalogHata ? sNote(m.katalogHata, 'err') : sNote(T('Kurulu programlar denetleniyor…'))];
+  if (st.is && !katalogPoll) katalogIzle();
+  const act = async (a, path, wait) => {
+    m.satirNotu = { id: a.id, text: wait || '', kind: '' };
+    m.bekliyor = true; // istek dönene kadar düğmeler kapalı (ikinci tık ikinci iş başlatmasın)
+    renderSettings();
+    const r = await sCall(`/api/settings/motor-katalogu/${path}`, { id: a.id });
+    m.bekliyor = false;
+    if (r.status) m.katalog = r.status;
+    return r;
+  };
+  const fresh = (a) => a.son && Date.now() - a.son.at < 10 * 60_000;
+  const sonuc = (a) => {
+    const s = a.son;
+    const error = s.hata === 'timeout' ? T('süre doldu') : s.hata || '?';
+    if (!s.ok) return [s.islem === 'kur' ? T('Kurulum tamamlanamadı: {error}', { error }) : T('Kaldırılamadı: {error}', { error }), 'err'];
+    if (s.islem === 'kaldir') return [T('Kaldırıldı.') + (s.uyari === 'baska-kurulum' ? ` ${T('{cmd} komutu hâlâ bulunuyor: {path}. O kurulum başka bir yolla yapılmış; Atölye ona dokunmaz.', { cmd: a.komut, path: s.yol })}` : ''), 'ok'];
+    const parts = [s.zatenKurulu ? T('Zaten kurulu.') : T('Kuruldu.')];
+    if (s.motorEklendi) parts.push(T('Üstteki motor seçicisine eklendi.'));
+    if (s.uyari === 'motor-siniri') parts.push(T('Motor sınırı dolduğu için motor olarak eklenemedi; aşağıdan bir motoru kaldırıp "Motor olarak ekle"ye basın.'));
+    if (a.giris.tur === 'terminal') parts.push(T('Kullanmadan önce "Giriş yap" ile programın kendi girişini tamamlayın.'));
+    else if (a.giris.ortam) parts.push(T('Anahtarını aşağıdaki motor kaydında ortam değişkeni olarak ekleyin: {name}', { name: a.giris.ortam }));
+    return [parts.join(' '), 'ok'];
+  };
+  const rows = st.ajanlar.map((a) => {
+    const mine = st.is?.id === a.id;
+    const busy = Boolean(st.is) || Boolean(m.bekliyor);
+    const durum = mine ? (st.is.islem === 'kur' ? T('Kuruluyor… Birkaç dakika sürebilir.') : T('Kaldırılıyor…'))
+      : !a.kurulu ? T('Kurulu değil')
+        : [a.surum ? T('Kurulu (sürüm {v})', { v: a.surum }) : T('Program kurulu'),
+          a.kaynak === 'diger' && T('başka yolla kurulmuş: {path}', { path: a.yol }),
+          a.eksik.length && T('ACP bağdaştırıcısı eksik'),
+          a.yerlesik ? T('yerleşik motor') : a.motor && T('motor seçicide: {name}', { name: a.motor.ad })].filter(Boolean).join(' · ');
+    const btn = (text, cls, onclick, title) => el('button', { type: 'button', class: `btn ${cls}`, text, disabled: busy, title: title || '', onclick });
+    const actions = [];
+    if (!a.hazir && a.kurulabilir) actions.push(btn(a.kurulu ? T('Bağdaştırıcıyı kur') : T('Kur'), 'primary', async () => {
+      const r = await act(a, 'kur', T('Kurulum başlatılıyor…'));
+      if (!r.ok) m.satirNotu = { id: a.id, text: r.error, kind: 'err' };
+      else { m.satirNotu = null; if (r.status.is) katalogIzle(); else { const ml = await sCall('/api/settings/motorlar', null, 'GET'); if (ml.status) m.list = ml.status.motorlar; await loadEngines(true); } }
+      renderSettings();
+    }, a.kurKomutu));
+    if (!a.hazir && !a.kurulabilir && a.adres) actions.push(btn(T('Kurulum sayfası'), '', () => window.open(a.adres, '_blank', 'noopener')));
+    if (a.hazir && a.yerlesik) actions.push(btn(T('Giriş yap'), '', () => { settingsDlg.close(); offerCopilotLogin(); }));
+    if (a.hazir && !a.yerlesik && !a.motor) actions.push(btn(T('Motor olarak ekle'), 'primary', async () => {
+      const r = await act(a, 'ekle');
+      if (r.ok) { const ml = await sCall('/api/settings/motorlar', null, 'GET'); if (ml.status) m.list = ml.status.motorlar; await loadEngines(true); }
+      m.satirNotu = { id: a.id, text: r.ok ? T('Üstteki motor seçicisine eklendi.') : r.error, kind: r.ok ? 'ok' : 'err' };
+      renderSettings();
+    }));
+    if (a.hazir && a.motor) actions.push(btn(T('Dene'), '', async () => {
+      m.satirNotu = { id: a.id, text: T('Deneniyor… Program ilk kez çalışıyorsa bir dakika kadar sürebilir.'), kind: '' };
+      renderSettings();
+      const r = await sCall('/api/settings/motorlar/test', { id: a.motor.id, komut: (m.list || []).find((x) => x.id === a.motor.id)?.komut || a.acp });
+      m.satirNotu = { id: a.id, text: denemeMetni(r), kind: r.ok ? 'ok' : 'err' };
+      renderSettings();
+    }));
+    if (a.hazir && a.giris.tur === 'terminal') actions.push(btn(T('Giriş yap'), '', async () => {
+      const r = await act(a, 'giris');
+      m.satirNotu = { id: a.id, text: r.ok ? T('Giriş için bir terminal penceresi açıldı ({cmd}). Girişi orada tamamlayın; pencereyi sonra kapatabilirsiniz.', { cmd: a.giris.komut }) : r.error, kind: r.ok ? 'ok' : 'err' };
+      renderSettings();
+    }, a.giris.komut));
+    if (a.kaldirilabilir) actions.push(btn(T('Kaldır'), 'ghost', async () => {
+      const ne = a.kaldirilacak.join(', ');
+      if (!confirm(T('{name} bu bilgisayardan kaldırılacak: {what}. Program Atölye\'de, terminalde ve başka uygulamalarda kullanılamaz olur; bu programla açık oturumlar kapanır ve Atölye\'deki motor kaydı silinir. Programın kendi ayarları ve giriş bilgileri{dir} silinmez. Devam edilsin mi?', { name: a.ad, what: ne, dir: a.veri ? ` (${a.veri})` : '' }))) return;
+      const r = await act(a, 'kaldir', T('Kaldırma başlatılıyor…'));
+      if (!r.ok) m.satirNotu = { id: a.id, text: r.error, kind: 'err' };
+      else { m.satirNotu = null; if (r.status.is) katalogIzle(); }
+      renderSettings();
+    }));
+    const note = m.satirNotu?.id === a.id && m.satirNotu.text ? [m.satirNotu.text, m.satirNotu.kind] : !mine && fresh(a) ? sonuc(a) : null;
+    const neden = !a.hazir && !a.kurulabilir && (a.kurNeden === 'npm-yok' ? T('npm bulunamadı: Node.js (npm ile birlikte) kurulu olmalı.') : a.kurNeden === 'platform' ? T('Bu işletim sisteminde buradan kurulamıyor.') : '');
+    return el('div', { class: 'command-row katalog-row' },
+      el('div', { class: 'c-main' },
+        el('div', { class: 'c-name plain' }, lookIcon('e-acp', { name: a.ad }, ''), a.ad, el('span', { class: 'katalog-by', text: a.yapimci })),
+        el('div', { class: `katalog-durum${a.hazir && !mine ? ' ok' : ''}` }, mine && el('span', { class: 'btn-spin' }), durum),
+        el('div', { class: 'c-prompt', text: [T(a.not), neden, !a.hazir && a.kurKomutu].filter(Boolean).join('\n') }),
+        note && el('div', { class: `links-result ${note[1]}`, text: note[0] })),
+      el('div', { class: 'c-actions' }, actions));
+  });
+  return [
+    ...head,
+    !st.npm && sNote(T('npm bulunamadı; npm ile kurulan ajanlar buradan kurulamaz ve kaldırılamaz. Node.js\'i (npm ile birlikte) kurup Atölye\'yi yeniden başlatın.'), 'err'),
+    el('div', { class: 'command-list' }, rows),
+    el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn ghost', text: T('Yeniden denetle'), disabled: Boolean(st.is), onclick: async () => { m.katalog = null; m.satirNotu = null; renderSettings(); await katalogYukle(true); renderSettings(); } })),
+    el('div', { class: 'command-head', text: T('Eklenen motorlar') }),
+  ].filter(Boolean);
+}
+
 function settingsMotorlar() {
   if (!settingsUi.motorlar) {
-    settingsUi.motorlar = { list: null };
+    settingsUi.motorlar = { list: null, katalog: null };
+    clearInterval(katalogPoll); katalogPoll = null;
     sCall('/api/settings/motorlar', null, 'GET').then((r) => { settingsUi.motorlar.list = r.status?.motorlar || []; renderSettings(); });
+    katalogYukle(true).then(() => { if (settingsUi.tab === 'motorlar') renderSettings(); });
     return [sNote(T('Yükleniyor…'))];
   }
   const list = settingsUi.motorlar.list || [];
   const draft = settingsUi.motorDraft;
   const editing = draft && list.find((m) => m.id === draft.id);
-  const applied = async (r) => { if (r.status) { settingsUi.motorlar.list = r.status.motorlar; await loadEngines(true); } };
+  const applied = async (r) => { if (r.status) { settingsUi.motorlar.list = r.status.motorlar; await loadEngines(true); katalogYukle().then(() => { if (settingsUi.tab === 'motorlar') renderSettings(); }); } };
   const out = [
+    ...settingsKatalog(),
     el('p', { class: 'links-intro', text: T('ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye\'ye motor olarak ekleyin: nasıl başlatılacağını ve isterseniz nasıl kurulacağını siz yazarsınız. Atölye kendiliğinden hiçbir şey kurmaz; program bu bilgisayarda yoksa yalnızca sizin yazdığınız kurulum komutunu çalıştırır. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.') }),
     list.length ? el('div', { class: 'command-list' }, list.map((m) => el('div', { class: 'command-row' },
       el('div', { class: 'c-main' }, el('div', { class: 'c-name plain' }, lookIcon('e-acp', { ...m, name: m.ad }, ''), m.ad), el('div', { class: 'c-prompt', text: m.komut + (m.kurulum ? ` · ${T('kurulum')}: ${m.kurulum}` : '') + (m.ortam.length ? ` · ${T('ortam')}: ${m.ortam.join(', ')}` : '') })),

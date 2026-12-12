@@ -240,6 +240,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .swatch.on { outline: 2px solid var(--text); outline-offset: 2px; }
 .command-row .c-prompt { font-size: 12.5px; color: var(--text-3); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
 .command-row .c-actions { display: flex; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 190px; }
+/* Ayarlar > Motorlar: hazır ajan kataloğu (kur / kaldır) */
+.katalog-row .katalog-by { font-weight: 400; font-size: 12px; color: var(--text-3); }
+.katalog-row .katalog-durum { font-size: 12.5px; color: var(--text-2); margin-top: 3px; overflow-wrap: anywhere; }
+.katalog-row .katalog-durum.ok { color: #2e9e5b; }
+.katalog-row .c-prompt { -webkit-line-clamp: 5; overflow-wrap: anywhere; }
+.katalog-row .links-result { margin-top: 6px; font-size: 12.5px; padding: 6px 10px; }
+.katalog-row .c-actions { max-width: 230px; }
 .command-links { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .command-links .off { color: var(--text-3); }
 .btn.learn { background: var(--learn); border-color: var(--learn); color: #fff; }

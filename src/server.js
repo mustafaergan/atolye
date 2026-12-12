@@ -66,6 +66,7 @@ import { checkBrowser, installedMcp, installPlaywrightMcp, playwrightLibrary } f
 import { msg, normalizeLang } from './messages.js';
 import * as motorlar from './motorlar.js';
 import * as mcpSunuculari from './mcp-sunuculari.js';
+import * as motorKatalogu from './motor-katalogu.js';
 import { hata as yedekKodu, yedekYonetici } from './yedek/yedek.js';
 import { yeniSurec } from './yeniden-baslat.js';
 import { pathiYenile } from './ortam.js';
@@ -443,6 +444,15 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'motor-install-no-command': msg(lang, 'Kurulum komutu çalıştı ama {detail} komutu hâlâ bulunamıyor. Atölye\'yi yeniden başlatın ya da komutun tam yolunu yazın.', { detail: err.detail || '' }),
     'motor-timeout': msg(lang, 'Motor bir dakika içinde yanıt vermedi. {detail}', { detail: err.detail || '' }),
     'motor-no-acp': msg(lang, 'Program başladı ama ACP konuşmadı ({detail}). Komutun ajanı ACP kipinde başlattığından emin olun (ör. --acp, --experimental-acp).', { detail: err.detail || '' }),
+    'katalog-yok': msg(lang, 'Bu ajan katalogda yok'),
+    'katalog-mesgul': msg(lang, 'Başka bir kurulum ya da kaldırma işlemi sürüyor; bitince yeniden deneyin.'),
+    'katalog-npm-yok': msg(lang, 'npm bulunamadı. Kurulum ve kaldırma npm ile yapılır: Node.js\'in (npm ile birlikte) kurulu olduğunu kontrol edin, sonra Atölye\'yi yeniden başlatın.'),
+    'katalog-elle': msg(lang, 'Bu program bu işletim sisteminde Atölye\'den kurulamıyor; üreticinin kurulum sayfasına bakın: {detail}', { detail: err.detail || '' }),
+    'katalog-baska-kurulum': msg(lang, 'Bu program başka bir yolla kurulmuş ({detail}). Atölye yalnızca kendi kurabildiği kurulumu kaldırır; programı kurduğunuz yolla kaldırın.', { detail: err.detail || '' }),
+    'katalog-motor-olmaz': msg(lang, 'Bu ajan motor olarak eklenemez'),
+    'katalog-oturum-calisiyor': msg(lang, 'Bu programla çalışan bir oturum var. Önce o oturumdaki işi durdurun, sonra yeniden deneyin.'),
+    'katalog-giris-yok': msg(lang, 'Bu ajan için giriş komutu tanımlı değil'),
+    'katalog-terminal-yok': msg(lang, 'Bu işletim sisteminde terminal penceresi buradan açılamıyor. Bir terminalde şunu çalıştırın: {detail}', { detail: err.detail || '' }),
     'mcp-bad-file': msg(lang, 'Bağlantı ayar dosyası okunamadı, değiştirilmedi: {detail}', { detail: err.detail || '' }),
     'mcp-bad-name': msg(lang, 'Sunucu adı 1-40 karakter olmalı; yalnızca harf, rakam, - ve _ kullanılabilir'),
     'mcp-reserved': msg(lang, '"{detail}" adı Atölye\'nin kendi bağlantılarına ayrılmış; başka bir ad seçin', { detail: err.detail || '' }),
@@ -491,6 +501,30 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     console.log(`[ayarlar] motor denendi: ${r.name || '?'} ${r.version || ''}${r.installed ? ' (önce kuruldu)' : ''}`);
     return r;
   }));
+  // Hazır ajan kataloğu (bkz. motor-katalogu.js): tek tıkla kurulum / kaldırma / motor olarak ekleme. Çalışan komutlar
+  // sabit katalogdan gelir; istekle yalnızca ajanın kimliği alınır. Kurulum ve kaldırma hemen döner, arayüz durumu sorar.
+  const katalogSonra = async (a) => { if (a.id === 'copilot') await detectCopilot({ force: true }); };
+  app.get('/api/settings/motor-katalogu', guard(async (req) => ({ ok: true, status: await motorKatalogu.durum({ force: req.query.refresh === '1' }) })));
+  app.post('/api/settings/motor-katalogu/kur', guard(async (req) => {
+    await motorKatalogu.kur(String(req.body?.id || ''), { sonra: katalogSonra });
+    return { ok: true, status: await motorKatalogu.durum() };
+  }));
+  app.post('/api/settings/motor-katalogu/kaldir', guard(async (req) => {
+    const id = String(req.body?.id || '');
+    // Kaldırılacak programla açık oturumlar: iş sürüyorsa kaldırma reddedilir; boşta olanlar kapatılır (program dosyaları
+    // kilitli kalmasın). Kayıtları listede durur.
+    const ids = new Set(motorKatalogu.motorKimlikleri(id));
+    const open = () => [...manager.entries.values()].filter((e) => (id === 'copilot' ? e.engine === 'copilot' : e.engine === 'acp' && ids.has(e.motor?.id)));
+    if (open().some((e) => e.agent.busy)) throw Object.assign(new Error('katalog-oturum-calisiyor'), { code: 'katalog-oturum-calisiyor' });
+    await motorKatalogu.kaldir(id, { once: () => { for (const e of open()) manager.close(e); }, sonra: katalogSonra });
+    return { ok: true, status: await motorKatalogu.durum() };
+  }));
+  app.post('/api/settings/motor-katalogu/ekle', guard(async (req) => {
+    const r = motorKatalogu.motorEkle(String(req.body?.id || ''));
+    console.log(`[ayarlar] katalogdan motor ${r.eklendi ? 'eklendi' : 'zaten ekli'}: ${r.motor?.ad || '?'}`);
+    return { ok: true, ...r, status: await motorKatalogu.durum() };
+  }));
+  app.post('/api/settings/motor-katalogu/giris', guard(async (req) => motorKatalogu.girisAc(String(req.body?.id || ''))));
   // Kullanıcının eklediği MCP sunucuları (bkz. mcp-sunuculari.js). Ortam değişkeni / başlık değerleri log'a yazılmaz.
   // Adres /mcp ile bitmez: bazı virüs programlarının ağ denetimi böyle biten yerel yanıtları bozuyor.
   app.get('/api/settings/mcp-sunuculari', guard(async () => ({ ok: true, status: mcpSunuculari.list() })));
