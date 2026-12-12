@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Atölye MSIX manifesti. {{...}} alanlarını paket/derle.mjs doldurur (paket/kimlik.json, package.json sürümü). -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 rescap">
+
+  <Identity Name="{{AD}}" Publisher="{{YAYINCI}}" Version="{{SURUM}}" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>{{GORUNEN_AD}}</DisplayName>
+    <PublisherDisplayName>{{YAYINCI_ADI}}</PublisherDisplayName>
+    <Logo>gorseller\StoreLogo.png</Logo>
+    <Description>{{TANIM}}</Description>
+  </Properties>
+
+  <Dependencies>
+    <!-- uap10:Parameters (ikinci Başlat menüsü kaydı) Windows 10 2004 (19041) ister -->
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="tr-TR" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application Id="Atolye" Executable="Atolye.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="{{GORUNEN_AD}}" Description="{{TANIM}}" BackgroundColor="transparent"
+        Square150x150Logo="gorseller\Square150x150Logo.png" Square44x44Logo="gorseller\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="gorseller\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+    <!-- Sunucu pencere kapanınca da çalışır (zamanlanmış işler); bu kayıt onu durdurur -->
+    <Application Id="AtolyeKapat" Executable="Atolye.exe" EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--kapat">
+      <uap:VisualElements DisplayName="{{GORUNEN_AD}}'yi kapat" Description="Atölye sunucusunu durdurur" BackgroundColor="transparent"
+        Square150x150Logo="gorseller\Square150x150Logo.png" Square44x44Logo="gorseller\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+    <!-- Node.js sunucusu, komutlar ve bağlantı (MCP) alt süreçleri için tam güven gerekir -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

@@ -20,6 +20,7 @@ import path from 'node:path';
 import tls from 'node:tls';
 import { execFile } from 'node:child_process';
 import { msg } from './messages.js';
+import { storeMu } from './dagitim.js';
 
 const CACHE_MS = 60_000;
 const UNSUPPORTED_RETRY_MS = 10 * 60_000;
@@ -169,7 +170,8 @@ export function parseResponse(body, lang = 'tr') {
 }
 
 async function fetchSpend(lang) {
-  if (process.env.ATOLYE_SPEND === '0') return { value: { enabled: false }, ttl: Infinity };
+  // Store paketi ~/.claude'a dokunmaz ve kurumsal Claude gateway'i içermez (bkz. dagitim.js): gösterge yoktur
+  if (process.env.ATOLYE_SPEND === '0' || storeMu()) return { value: { enabled: false }, ttl: Infinity };
   const { token, baseUrl } = await credentials();
   if (!token || !baseUrl) return { value: { enabled: false }, ttl: UNSUPPORTED_RETRY_MS };
 

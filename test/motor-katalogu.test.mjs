@@ -292,6 +292,51 @@ test('kurucusu ayrı olan program PATH\'te başka yerdeyse gösterilir ama Atöl
   assert.equal(katalog.motorEkle('antigravity').eklendi, true);
 });
 
+test('Store paketi: kurulum ve kaldırma kapalı, yalnızca bu bilgisayarda bulunan programlar listelenir', async () => {
+  temizle();
+  // Olağan kurulumda OpenCode ve Claude Code npm ile kurulur, Codex başka yolla kurulmuş durur (bağdaştırıcısı eksik)
+  const env = ortam();
+  await (await katalog.kur('opencode', { env })).bitis;
+  await (await katalog.kur('claude', { env })).bitis;
+  programKoy('codex');
+  const olagan = await katalog.durum({ env, force: true });
+  assert.equal(olagan.dagitim, 'kurulum');
+  assert.equal(olagan.ajanlar.length, katalog.KATALOG.length);
+  assert.equal(olagan.ajanlar.find((a) => a.id === 'claude').hazir, true);
+
+  const store = { ...env, ATOLYE_DAGITIM: 'store' };
+  const st = await katalog.durum({ env: store, force: true });
+  assert.equal(st.dagitim, 'store');
+  // Kurulu olmayan ajan önerilmez; Claude Code kurulu olsa da Store kataloğunda yer almaz (LISANS-KURALLARI bölüm 1 madde 4)
+  assert.deepEqual(st.ajanlar.map((a) => a.id), ['codex', 'opencode']);
+  for (const a of st.ajanlar) {
+    assert.equal(a.kurulabilir, false, a.id);
+    assert.equal(a.kurKomutu, '', a.id);
+    assert.equal(a.kaldirilabilir, false, a.id);
+    assert.equal(a.kaldirNeden, 'store', a.id);
+  }
+  const [codex, opencode] = st.ajanlar;
+  assert.equal(opencode.hazir, true);
+  assert.equal(opencode.kurNeden, '');
+  assert.equal(codex.hazir, false);
+  assert.deepEqual(codex.eksik, ['@agentclientprotocol/codex-acp']);
+  assert.equal(codex.kurNeden, 'store');
+  assert.throws(() => katalog.motorEkle('claude', { env: store }), /katalog-yok/);
+  assert.equal(katalog.motorEkle('opencode', { env: store }).eklendi, false, 'bulunan program motor olarak eklenebilir (burada zaten ekli)');
+
+  // Kur ve kaldır reddedilir: npm hiç çalışmaz, açık oturumları kapatan "once" çağrılmaz, motor kayıtları yerinde kalır
+  const once = kayit(env).length;
+  let kapatildi = 0;
+  await assert.rejects(katalog.kur('codex', { env: store }), /katalog-store/);
+  await assert.rejects(katalog.kur('gemini', { env: store }), /katalog-store/);
+  await assert.rejects(katalog.kaldir('opencode', { env: store, once: () => { kapatildi++; } }), /katalog-store/);
+  assert.equal(kayit(env).length, once);
+  assert.equal(kapatildi, 0);
+  assert.equal((await katalog.durum({ env: store })).is, null);
+  assert.equal(motorlar.status().motorlar.length, 2);
+  assert.equal((await ajan(env, 'opencode')).kaldirilabilir, true, 'olağan kurulumda kaldırma açık kalır');
+});
+
 test('giriş terminali: Windows ve macOS için komut üretilir; kabuk işareti taşıyan metin açılmaz', () => {
   const w = katalog.terminalKomutu('codex login', 'win32');
   assert.equal(w.cmd, 'cmd.exe');

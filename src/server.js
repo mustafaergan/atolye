@@ -37,7 +37,7 @@ import { LOCAL_ONLY_SERVICES } from './atlassian.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
 import { applyUpdate, checkUpdate, clearRolledBack, compareVersions, previousVersion } from './update.js';
-import { createMigration } from './gecis/gecis.js';
+import { createMigration, gecisGerekmez } from './gecis/gecis.js';
 import { createAutoUpdater, createJourney, updateLogReason, updateLogStep } from './guncelleme-yolu.js';
 import { buildReport, readReport, scheduleReport, writeReport } from './gecis/onrapor.js';
 import * as repo from './repo.js';
@@ -71,6 +71,7 @@ import * as motorKatalogu from './motor-katalogu.js';
 import { hata as yedekKodu, yedekYonetici } from './yedek/yedek.js';
 import { yeniSurec } from './yeniden-baslat.js';
 import { pathiYenile } from './ortam.js';
+import { dagitim, storeMu } from './dagitim.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODES = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
@@ -194,7 +195,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   });
   const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive() && !splitRunner.isActive()
     && !repo.activeClones().length; // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
-  const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT
+  // Store paketini Store günceller: Atölye kendi güncellemesini denetlemez ve kurmaz (bkz. dagitim.js)
+  const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT || storeMu()
     ? null
     : createAutoUpdater({ journey, check: () => checkUpdate(), apply: () => guncellemeyiUygula(), isIdle });
 
@@ -214,16 +216,19 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     version: journey.state.sonSurum,
   });
   const surum1 = compareVersions(journey.state.sonSurum, '1.0.0') >= 0;
-  if (!surum1 && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS_RAPORU !== '0') scheduleReport({ build: gecisRaporu, version: journey.state.sonSurum });
+  // Store paketi 1.0 ile başladı: taşınacak 0.5x verisi yoktur ve ~/.claude'a dokunulmaz (bkz. dagitim.js). Geçiş ve
+  // hazırlık raporu hiç çalışmaz.
+  const gecisYok = storeMu();
+  if (!gecisYok && !surum1 && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS_RAPORU !== '0') scheduleReport({ build: gecisRaporu, version: journey.state.sonSurum });
 
   // Atölye 1.0 geçişi (bkz. gecis/gecis.js): 0.5x verileri kendi motorumuza taşınır. Açılıştan birkaç saniye sonra arka
   // planda başlar; Atölye bu sırada kullanılabilir. Kesilirse bir sonraki açılışta kaldığı yerden sürer.
-  const migration = createMigration({
+  const migration = gecisYok ? gecisGerekmez() : createMigration({
     store,
     dirs: () => [...new Set([...store.get().projects, GENERAL_DIR, defaultCwd].filter(Boolean))],
     version: journey.state.sonSurum,
   });
-  if (surum1 && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS !== '0') {
+  if (!gecisYok && surum1 && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS !== '0') {
     setTimeout(() => { migration.onStart({ fromVersion: journey.view().sonBasari?.from || null }); }, 3000).unref?.();
     // Durmuş geçiş (ör. diskte yer yoktu) 15 dakikada bir kendiliğinden yeniden denenir; arayüzde "Yeniden dene" de var
     setInterval(() => { migration.retry(); }, 15 * 60_000).unref?.();
@@ -239,6 +244,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     next();
   });
   app.use(express.json({ limit: '25mb' }));
+  // Store paketi: sayfa dış adreslerden resim yüklemez, modelin cevabındaki markdown resmi dahil (gizlilik; bkz. dagitim.js).
+  // Arayüz o resimleri bağlantıya çevirir (app.js renderMarkdown); bu başlık kaçanı da engeller.
+  app.use((_req, res, next) => { if (storeMu()) res.setHeader('Content-Security-Policy', "img-src 'self' data: blob:"); next(); });
   // Güncellemeden sonra tarayıcının eski dosyaları göstermemesi için her seferinde doğrulat
   app.use(express.static(path.join(ROOT, 'public'), {
     setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
@@ -254,6 +262,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   app.get('/api/config', wrap(async (_req, res) => {
     res.json({
+      // Store paketinin başlatıcısı portta çalışanın Atölye olduğunu "uygulama" alanından anlar (paket/AtolyeStore.cs)
+      uygulama: 'atolye',
+      dagitim: dagitim(),
       defaultCwd,
       generalDir: GENERAL_DIR,
       home: os.homedir(),
@@ -468,6 +479,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'katalog-baska-kurulum': msg(lang, 'Bu program başka bir yolla kurulmuş ({detail}). Atölye yalnızca kendi kurabildiği kurulumu kaldırır; programı kurduğunuz yolla kaldırın.', { detail: err.detail || '' }),
     'katalog-motor-olmaz': msg(lang, 'Bu ajan motor olarak eklenemez'),
     'katalog-oturum-calisiyor': msg(lang, 'Bu programla çalışan bir oturum var. Önce o oturumdaki işi durdurun, sonra yeniden deneyin.'),
+    'katalog-store': msg(lang, 'Microsoft Store sürümünde Atölye başka bir programı kurmaz ve kaldırmaz.'),
     'katalog-giris-yok': msg(lang, 'Bu ajan için giriş komutu tanımlı değil'),
     'katalog-terminal-yok': msg(lang, 'Bu işletim sisteminde terminal penceresi buradan açılamıyor. Bir terminalde şunu çalıştırın: {detail}', { detail: err.detail || '' }),
     'mcp-bad-file': msg(lang, 'Bağlantı ayar dosyası okunamadı, değiştirilmedi: {detail}', { detail: err.detail || '' }),
@@ -520,6 +532,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   // Hazır ajan kataloğu (bkz. motor-katalogu.js): tek tıkla kurulum / kaldırma / motor olarak ekleme. Çalışan komutlar
   // sabit katalogdan gelir; istekle yalnızca ajanın kimliği alınır. Kurulum ve kaldırma hemen döner, arayüz durumu sorar.
+  // Store paketinde kurulum ve kaldırma kapalıdır; katalog yalnızca bu bilgisayarda bulunan programları verir.
   const katalogSonra = async (a) => { if (a.id === 'copilot') await detectCopilot({ force: true }); };
   app.get('/api/settings/motor-katalogu', guard(async (req) => ({ ok: true, status: await motorKatalogu.durum({ force: req.query.refresh === '1' }) })));
   app.post('/api/settings/motor-katalogu/kur', guard(async (req) => {
@@ -528,6 +541,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   app.post('/api/settings/motor-katalogu/kaldir', guard(async (req) => {
     const id = String(req.body?.id || '');
+    // Store paketi kaldırmaz (bkz. dagitim.js): açık oturumlara da dokunulmaz
+    if (storeMu()) throw Object.assign(new Error('katalog-store'), { code: 'katalog-store' });
     // Kaldırılacak programla açık oturumlar: iş sürüyorsa kaldırma reddedilir; boşta olanlar kapatılır (program dosyaları
     // kilitli kalmasın). Kayıtları listede durur.
     const ids = new Set(motorKatalogu.motorKimlikleri(id));
@@ -714,7 +729,10 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Tarayıcı bağlantısı (Playwright MCP): ön koşul denetimi, onay sonrası kurulum, etkinleştirme
   app.get('/api/browser/check', wrap(async (req, res) => res.json(await checkBrowser(String(req.query.browser || 'chrome')))));
   app.get('/api/browser/installed', wrap(async (_req, res) => res.json({ version: (await installedMcp())?.version || null })));
-  app.post('/api/browser/install', wrap(async (_req, res) => {
+  // Store paketi başka yazılım kurmaz (bkz. dagitim.js); arayüz de bu düğmeleri göstermez
+  const STORE_KURMAZ = 'Microsoft Store sürümünde Atölye başka bir programı kurmaz. Programı kendiniz kurduysanız Atölye onu kendiliğinden kullanır.';
+  app.post('/api/browser/install', wrap(async (req, res) => {
+    if (storeMu()) return res.json({ ok: false, error: msg(req.query.lang, STORE_KURMAZ) });
     console.log('[tarayıcı] Playwright MCP kurulumu başlatıldı');
     const r = await installPlaywrightMcp();
     console.log(`[tarayıcı] kurulum: ${r.ok ? `tamam (${r.version})` : r.error}`);
@@ -737,7 +755,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   // Copilot CLI'ı arayüzden kurma (kullanıcı onayıyla): durum 'running' → 'done' / 'failed'
   app.get('/api/copilot/install', wrap(async (_req, res) => res.json(installStatus())));
-  app.post('/api/copilot/install', wrap(async (_req, res) => res.json(startInstall())));
+  app.post('/api/copilot/install', wrap(async (req, res) => res.json(storeMu() ? { status: 'failed', error: msg(req.query.lang, STORE_KURMAZ), version: null } : startInstall())));
 
   // Copilot'a arayüzden giriş (cihaz kodu akışı): kod ve adres ekranda gösterilir, giriş bitince durum 'done' olur
   app.get('/api/copilot/login', wrap(async (_req, res) => res.json(loginStatus())));
@@ -781,6 +799,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Yeni Atölye sürümü var mı? (sağ üstteki "Güncelleme var" bildirimi)
   app.get('/api/update', wrap(async (req, res) => res.json(await checkUpdate({ force: req.query.refresh === '1' }))));
   app.post('/api/update/apply', wrap(async (_req, res) => {
+    if (storeMu()) return res.json({ started: false, error: 'store' });
     // Kullanıcı bilerek istiyor: daha önce geri dönülmüş sürüm olsa da kurulur
     const u = await checkUpdate();
     clearRolledBack();
@@ -791,6 +810,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   // Önceki sürüme dön (atolye.ps1 / atolye.sh geri-don)
   app.post('/api/update/rollback', wrap(async (_req, res) => {
+    if (storeMu()) return res.json({ started: false, error: 'store' });
     const prev = previousVersion();
     const current = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
     if (!prev || prev === current) return res.json({ started: false, error: 'no-previous' });
@@ -816,6 +836,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.post('/api/gecis/kutlama', wrap(async (_req, res) => { migration.markCelebrated(); res.json({ ok: true }); }));
   app.post('/api/gecis/yedek-sil', wrap(async (_req, res) => res.json({ ok: migration.deleteBackup('elle'), ...migration.view() })));
   app.post('/api/gecis/on-rapor', wrap(async (_req, res) => {
+    if (gecisYok) return res.json({ rapor: null });
     const rapor = await gecisRaporu();
     writeReport(rapor);
     console.log(`[geçiş] hazırlık raporu elle hazırlandı: ${rapor.oturumlar.toplam} oturum, ${rapor.sureMs} ms`);
@@ -1455,6 +1476,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       if (engine === 'yerel' && !settings.localConfig()) throw new Error(msg(lang, 'Yerel LLM ayarlı değil. Ayarlar > Yerel LLM bölümünden sunucu adresini ve modeli girin.'));
       if (engine === 'copilot') {
         const cp = await detectCopilot();
+        // Store paketi kurmayı önermez: yalnızca bulunamadığını söyler
+        if (!cp.available && storeMu()) throw new Error(msg(lang, 'GitHub Copilot CLI bu bilgisayarda bulunamadı.'));
         // Hata gösterilir, arayüz altına kurulum kartını koyar (install: 'copilot')
         if (!cp.available) throw Object.assign(new Error(msg(lang, 'GitHub Copilot CLI bulunamadı. Kurmak için: npm install -g @github/copilot ({error})', { error: cp.error })), { install: 'copilot' });
       }

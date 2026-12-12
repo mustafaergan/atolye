@@ -20,6 +20,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { veriKlasoru } from './veri.js';
 import { gorunus } from './gorunus.js';
+import { storeMu } from './dagitim.js';
 
 export const MAX_MOTOR = 10;
 const isWin = process.platform === 'win32';
@@ -228,7 +229,8 @@ export function commandExists(cfg, { env = process.env } = {}) {
  */
 export async function ensureInstalled(cfg, { onStart, timeoutMs = 15 * 60_000, env = process.env } = {}) {
   if (await commandExists(cfg, { env })) return { installed: false };
-  const cmd = String(cfg.kurulum || '').trim();
+  // Store paketi başka yazılım kurmaz: kayıtlı bir kurulum komutu olsa da çalıştırılmaz (bkz. dagitim.js)
+  const cmd = storeMu(env) ? '' : String(cfg.kurulum || '').trim();
   if (!cmd) return { installed: false }; // kurulum komutu yok: başlatma "komut bulunamadı" der
   onStart?.();
   if (!installing.has(cmd)) {

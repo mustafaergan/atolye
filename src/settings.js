@@ -20,6 +20,7 @@ import { gate as teamsGate } from './teams.js';
 import { agFetch } from './ag.js';
 import { gorunus } from './gorunus.js';
 import { klasorKopyala } from './kopya.js';
+import { storeMu } from './dagitim.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
@@ -76,9 +77,10 @@ function defaultRunner(command) {
 let runner = defaultRunner;
 /** Testler için: atolye.ps1 / atolye.sh yerine çağrılacak işlev */
 export function setRunner(fn) { runner = fn || defaultRunner; }
+// Store paketinde bu seçenekler yoktur: pencere ve Başlat menüsü kaydı paketin kendisidir (bkz. dagitim.js)
 const appSupported = () => runner !== defaultRunner
-  || (process.platform === 'win32' && fs.existsSync(PS1()))
-  || (process.platform === 'darwin' && fs.existsSync(SH()));
+  || (!storeMu() && ((process.platform === 'win32' && fs.existsSync(PS1()))
+    || (process.platform === 'darwin' && fs.existsSync(SH()))));
 
 /** Masaüstü uygulaması, kısayol ve otomatik başlatmanın şu anki durumu */
 export async function appStatus() {
@@ -166,7 +168,8 @@ export function claudeSettingsAccess({ env = process.env, home = os.homedir(), f
   let dotenv = {};
   try { dotenv = parseEnvText(fs.readFileSync(file, 'utf8')); } catch { /* .env yok */ }
   let claude = {};
-  try { claude = JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json'), 'utf8'))?.env || {}; } catch { /* yok */ }
+  // Store paketi ~/.claude'a dokunmaz (bkz. dagitim.js): yalnızca Atölye'nin .env'i ve ortam değişkenleri
+  if (!storeMu(env)) try { claude = JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json'), 'utf8'))?.env || {}; } catch { /* yok */ }
   for (const [kaynak, vars] of [['.env', dotenv], ['settings.json', claude], ['ortam', env]]) {
     const key = vars.ANTHROPIC_AUTH_TOKEN || vars.ANTHROPIC_API_KEY;
     if (!key || !String(key).trim()) continue;

@@ -1,0 +1,8 @@
+{
+  "aciklama": "MSIX paket kimliği: Partner Center > Atölye (Store ID 9NZR17DLJVLC) > Ürün kimliği sayfasındaki Package/Identity/Name, Package/Identity/Publisher ve Package/Properties/PublisherDisplayName değerleri. Store bu değerleri birebir ister; değiştirmeyin. gorunenAd Partner Center'da ayrılan adla aynı olmalı.",
+  "ad": "Optona.Atlye",
+  "yayinci": "CN=ACD537A2-6C0D-44D2-9B20-E12194B24BD2",
+  "yayinciAdi": "Optona",
+  "gorunenAd": "Atölye",
+  "tanim": "Yapay zekâ destekli çalışma alanı (kendi model bağlantınızla)"
+}

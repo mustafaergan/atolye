@@ -84,6 +84,9 @@ export const EN = {
     "Could not change the model: '{model}' cannot be used on this connection. Continuing with the previous model. ({error})",
   'GitHub Copilot CLI bulunamadı. Kurmak için: npm install -g @github/copilot ({error})':
     'GitHub Copilot CLI was not found. To install: npm install -g @github/copilot ({error})',
+  'GitHub Copilot CLI bu bilgisayarda bulunamadı.': 'GitHub Copilot CLI was not found on this computer.',
+  'Microsoft Store sürümünde Atölye başka bir programı kurmaz. Programı kendiniz kurduysanız Atölye onu kendiliğinden kullanır.':
+    'The Microsoft Store version of Atölye does not install other programs. If you have installed the program yourself, Atölye uses it automatically.',
   "Copilot'a giriş yapılmamış. Bir terminalde 'copilot login' çalıştırıp tarayıcıdan giriş yapın, sonra yeni bir Copilot oturumu açın. ({error})":
     "Not signed in to Copilot. Run 'copilot login' in a terminal, sign in in the browser, then start a new Copilot session. ({error})",
   "GitHub hesabınızın Copilot kullanma yetkisi yok (lisans tanımlı değil ya da yanlış hesapla giriş yapılmış). Bir terminalde 'copilot login' ile Copilot lisansı olan hesabınızla giriş yapın. ({error})":
@@ -160,6 +163,7 @@ export const EN = {
   'Bu ajan motor olarak eklenemez': 'This agent cannot be added as an engine',
   'Bu programla çalışan bir oturum var. Önce o oturumdaki işi durdurun, sonra yeniden deneyin.': 'A session is working with this program. Stop the work in that session first, then try again.',
   'Bu ajan için giriş komutu tanımlı değil': 'No sign-in command is defined for this agent',
+  'Microsoft Store sürümünde Atölye başka bir programı kurmaz ve kaldırmaz.': 'The Microsoft Store version of Atölye does not install or remove other programs.',
   'Bu işletim sisteminde terminal penceresi buradan açılamıyor. Bir terminalde şunu çalıştırın: {detail}': 'A terminal window cannot be opened from here on this operating system. Run this in a terminal: {detail}',
   "Motor başlatılamadı: {detail}": "The engine could not be started: {detail}",
   "Motor bir dakika içinde yanıt vermedi. {detail}": "The engine did not respond within a minute. {detail}",

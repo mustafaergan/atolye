@@ -619,6 +619,8 @@ input[type="text"]:focus { outline: 2px solid var(--accent-soft); border-color: 
 
 .result-line { font-size: 12px; color: var(--text-3); display: flex; gap: 10px; align-items: center; }
 .result-line.err { color: var(--err); }
+.result-line .report-link { color: var(--text-3); text-decoration: underline dotted; }
+.result-line .report-link:hover { color: var(--text-2); }
 .notice { font-size: 13px; padding: 8px 12px; border-radius: 10px; background: var(--err-soft); color: var(--err); white-space: pre-wrap; }
 .notice.info { background: var(--surface-2); color: var(--text-2); }
 .working { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-3); }

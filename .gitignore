@@ -14,3 +14,6 @@ atolye-guncelle.log
 
 # PowerShell kendi önbelleğini (ModuleAnalysisCache) bazen çalışma klasörüne yazar; depoya girmesin
 /Microsoft/
+
+# MSIX paketi çalışma klasörü (paket/derle.mjs)
+build/

@@ -29,6 +29,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { arsivOku, arsivYaz, baslikOku, hata, yeniAnahtar } from './arsiv.js';
 import * as Y from './yollar.js';
+import { storeMu } from '../dagitim.js';
 
 export { hata };
 export const EN_KISA_ANAHTAR = 8;
@@ -127,7 +128,8 @@ const CLAUDE_ADLARI = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_
  * ~/.claude/settings.json "env", ortam değişkenleri (bkz. settings.js claudeSettingsAccess). Yoksa null.
  */
 export function claudeErisimi({ env = process.env, home = os.homedir() } = {}) {
-  const ayar = jsonOku(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json'))?.env;
+  // Store paketi ~/.claude'a dokunmaz (bkz. dagitim.js)
+  const ayar = storeMu(env) ? null : jsonOku(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json'))?.env;
   for (const [kaynak, v] of [['.env', envOku(Y.envDosyasi(env))], ['settings.json', ayar && typeof ayar === 'object' ? ayar : {}], ['ortam', env]]) {
     const key = v.ANTHROPIC_AUTH_TOKEN || v.ANTHROPIC_API_KEY;
     if (!key || !String(key).trim()) continue;

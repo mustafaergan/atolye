@@ -474,3 +474,26 @@ export function createMigration({ store, dirs, version, env = process.env, home 
     },
   };
 }
+
+/**
+ * Geçişin hiç gerekmediği kurulum: Store paketi 1.0 ile başladı, taşınacak 0.5x verisi yoktur ve ~/.claude'a dokunmaz
+ * (bkz. dagitim.js). createMigration ile aynı arayüz; hiçbir dosya okumaz ya da yazmaz, arayüze "yeni kurulum, tamam" der
+ * (karşılama ekranı ve geçiş şeridi görünmez).
+ */
+export function gecisGerekmez() {
+  const view = {
+    durum: 'tamam', adim: null, oturumlar: null, claudeErisimi: null, claudeSunucu: null, baglantilar: [], isler: null, dogrulama: null,
+    hata: null, hataTur: null, disk: null, kutlama: false, yeniKurulum: true, yedek: null,
+  };
+  return {
+    state: { durum: 'tamam', yeniKurulum: true },
+    run: async () => null,
+    onStart: () => null,
+    deleteBackup: () => false,
+    retry: () => null,
+    restore() { throw new Error('Yedek yok'); },
+    markCelebrated() {},
+    report: () => null,
+    view: () => ({ ...view, baglantilar: [] }),
+  };
+}

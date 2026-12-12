@@ -47,7 +47,7 @@ const BICIM = {
   '.html': { ac: '<!--', on: '  ', kapa: '-->' },
 };
 
-const KLASORLER = ['src', 'public', 'chrome-eklentisi', 'scripts', 'test'];
+const KLASORLER = ['src', 'public', 'chrome-eklentisi', 'scripts', 'test', 'paket'];
 // webview2: Microsoft'un dosyaları, kendi lisansıyla gelir
 const ATLA = new Set(['node_modules', 'webview2']);
 

@@ -170,7 +170,18 @@ const store = {
 
 marked.setOptions({ gfm: true, breaks: false });
 function renderMarkdown(target, text) {
-  target.innerHTML = DOMPurify.sanitize(marked.parse(text || ''));
+  const html = DOMPurify.sanitize(marked.parse(text || ''));
+  if (isStore()) {
+    // Store sürümü dış adreslerden resim yüklemez (gizlilik; sunucu da CSP ile engeller): resmin yerine adresine giden
+    // bağlantı konur. Şablonun içi tarayıcıda etkisizdir, dönüştürme bitmeden hiçbir resim istenmez.
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    for (const img of t.content.querySelectorAll('img')) {
+      const src = img.getAttribute('src') || '';
+      if (/^(https?:)?\/\//i.test(src)) img.replaceWith(el('a', { href: src, text: img.getAttribute('alt') || src }));
+    }
+    target.replaceChildren(t.content);
+  } else target.innerHTML = html;
   for (const a of target.querySelectorAll('a')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
   for (const pre of target.querySelectorAll('pre')) {
     const btn = el('button', { class: 'copy-code', type: 'button', text: T('Kopyala') });
@@ -255,9 +266,11 @@ function dropLiveStream() {
 // açılışında bir kez ve motor seçicide Copilot seçildiğinde gösterilir.
 let installPoll = null;
 let installOffered = false;
+// Microsoft Store paketi (bkz. src/dagitim.js): Atölye başka program kurmaz ve kurmayı önermez, güncellemeyi Store yapar
+const isStore = () => state.config?.dagitim === 'store';
 // Sayfa açıldıktan sonraki ilk boş oturumda, Copilot kurulu değilse kurulum bir kez önerilir
 function maybeOfferCopilotInstall() {
-  if (installOffered || state.engines.copilot?.available !== false || dom.messages.children.length) return;
+  if (isStore() || installOffered || state.engines.copilot?.available !== false || dom.messages.children.length) return;
   // Başka bir motor (yerel model ya da eklenen motor) varsa Copilot bilerek kurulmamış ya da kaldırılmış sayılır
   if (localModels().length || acpMotors().length) return;
   installOffered = true;
@@ -265,6 +278,7 @@ function maybeOfferCopilotInstall() {
 }
 const INSTALL_DISMISS = 'atolye:copilotKurmaSorma';
 function offerCopilotInstall(asked = false) {
+  if (isStore()) { if (asked) notice(T('GitHub Copilot CLI bu bilgisayarda bulunamadı.')); return; }
   if (!asked && store.get(INSTALL_DISMISS, '') === '1') return;
   clearInterval(installPoll);
   dom.messages.querySelectorAll('.install-card').forEach((c) => c.remove());
@@ -1006,6 +1020,18 @@ function renderUserBubble(text, images = [], files = []) {
     text ? el('div', { class: 'bubble', text }) : null));
 }
 
+// Microsoft Store politikası 11.16: kullanıcı uygunsuz yapay zekâ içeriğini yayıncıya bildirebilmeli. Bildirim kullanıcının
+// kendi e-posta programında, son cevaptan bir alıntıyla hazırlanır; Atölye kendisi hiçbir yere bir şey göndermez.
+// (Store başlatıcısı mailto: bağlantısını e-posta programına verir; bkz. paket/AtolyeStore.cs OnNewWindow.)
+const REPORT_ADDRESS = 'info@optona.tr';
+function reportLink() {
+  const body = `${T('Bildirmek istediğim yapay zekâ cevabı:')}\n\n${String(state.lastReply || '').slice(0, 1500)}\n\n${T('Neden uygunsuz:')}\n`;
+  return el('a', {
+    class: 'report-link', href: `mailto:${REPORT_ADDRESS}?subject=${encodeURIComponent(T('Atölye: içerik bildirimi'))}&body=${encodeURIComponent(body)}`,
+    target: '_blank', rel: 'noopener', title: T('Uygunsuz içeriği {a} adresine e-postayla bildirin', { a: REPORT_ADDRESS }), text: T('İçeriği bildir'),
+  });
+}
+
 function renderResult(msg) {
   for (const list of state.live.values()) for (const r of list) r.el.classList.remove('streaming');
   state.live.clear();
@@ -1031,7 +1057,7 @@ function renderResult(msg) {
     if (!/interrupt/i.test(String(msg.terminal_reason || '')) && !/abort/i.test(reason)) failNotice(reason);
     else append(el('div', { class: 'result-line', text: T('Durduruldu') }));
   } else {
-    append(el('div', { class: 'result-line', text: parts.join(' · ') }));
+    append(el('div', { class: 'result-line', text: parts.join(' · ') }, isStore() ? reportLink() : null));
   }
   updateStatus();
   requestContext();
@@ -2809,7 +2835,8 @@ function settingsApp() {
     ] : sNote(T('Masaüstü uygulaması, kısayol ve otomatik başlatma seçenekleri yalnızca Windows ve Mac kurulumunda kullanılabilir.')),
     el('div', { class: 'links-actions' },
       el('span', { class: 'settings-version', text: T('Atölye sürümü: {v}', { v: d.version || '?' }) }),
-      el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
+      // Store paketini Store günceller: elle denetim düğmesi burada da gösterilmez
+      !isStore() && el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
       rollbackButton()),
     ...settingsGecis(),
   ];
@@ -2986,7 +3013,7 @@ function settingsCopilot() {
   return [
     sNote(cp.available ? T('Copilot CLI kurulu (sürüm {v}).', { v: cp.version || '?' }) : T('Copilot CLI bu bilgisayarda kurulu değil.'), cp.available ? 'ok' : ''),
     el('div', { class: 'links-actions' },
-      !cp.available && el('button', { type: 'button', class: 'btn primary', text: T('Copilot CLI\'yi kur'), onclick: () => { settingsDlg.close(); offerCopilotInstall(true); } }),
+      !cp.available && !isStore() && el('button', { type: 'button', class: 'btn primary', text: T('Copilot CLI\'yi kur'), onclick: () => { settingsDlg.close(); offerCopilotInstall(true); } }),
       cp.available && el('button', { type: 'button', class: 'btn', text: T('GitHub\'a giriş yap / hesabı değiştir'), onclick: () => { settingsDlg.close(); offerCopilotLogin(); } })),
     sField(T('Yeni oturumların varsayılan modeli'), model, T('Boş bırakırsanız en yeni GPT modeli seçilir. "copilot" yazarsanız Copilot\'un kendi varsayılanı kullanılır.')),
     el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('Kaydet'), onclick: async () => {
@@ -3154,9 +3181,12 @@ const denemeMetni = (r) => (r.ok
 function settingsKatalog() {
   const m = settingsUi.motorlar;
   const st = m.katalog;
+  // Store paketi kurmaz, kaldırmaz ve kurmayı önermez (bkz. src/dagitim.js): sunucu yalnızca bu bilgisayarda bulunan
+  // programları gönderir; kurulum, kaldırma ve kurulum sayfası düğmeleri ile kurulumu anlatan notlar gösterilmez
+  const storeKipi = isStore();
   const head = [
     el('div', { class: 'command-head', text: T('Hazır ajanlar') }),
-    el('p', { class: 'links-intro', text: T('Bilinen kodlama ajanlarını buradan tek tıkla kurabilir, kaldırabilir ve Atölye\'ye motor olarak ekleyebilirsiniz. Kurulum üreticinin kendi yoluyla yapılır (npm paketi ya da kendi kurulum betiği) ve yalnızca siz düğmeye basınca başlar; çalışacak komut satırda yazar. Program bu bilgisayarın tamamına kurulur: terminalde de kullanılır, kaldırınca oradan da gider.') }),
+    el('p', { class: 'links-intro', text: storeKipi ? T('Bu bilgisayarda bulunan kodlama ajanları aşağıdadır; Atölye\'ye motor olarak ekleyebilirsiniz. Atölye hiçbir programı kurmaz ve kaldırmaz.') : T('Bilinen kodlama ajanlarını buradan tek tıkla kurabilir, kaldırabilir ve Atölye\'ye motor olarak ekleyebilirsiniz. Kurulum üreticinin kendi yoluyla yapılır (npm paketi ya da kendi kurulum betiği) ve yalnızca siz düğmeye basınca başlar; çalışacak komut satırda yazar. Program bu bilgisayarın tamamına kurulur: terminalde de kullanılır, kaldırınca oradan da gider.') }),
   ];
   if (!st) return [...head, m.katalogHata ? sNote(m.katalogHata, 'err') : sNote(T('Kurulu programlar denetleniyor…'))];
   if (st.is && !katalogPoll) katalogIzle();
@@ -3199,7 +3229,7 @@ function settingsKatalog() {
       else { m.satirNotu = null; if (r.status.is) katalogIzle(); else { const ml = await sCall('/api/settings/motorlar', null, 'GET'); if (ml.status) m.list = ml.status.motorlar; await loadEngines(true); } }
       renderSettings();
     }, a.kurKomutu));
-    if (!a.hazir && !a.kurulabilir && a.adres) actions.push(btn(T('Kurulum sayfası'), '', () => window.open(a.adres, '_blank', 'noopener')));
+    if (!a.hazir && !a.kurulabilir && a.adres && !storeKipi) actions.push(btn(T('Kurulum sayfası'), '', () => window.open(a.adres, '_blank', 'noopener')));
     if (a.hazir && a.yerlesik) actions.push(btn(T('Giriş yap'), '', () => { settingsDlg.close(); offerCopilotLogin(); }));
     if (a.hazir && !a.yerlesik && !a.motor) actions.push(btn(T('Motor olarak ekle'), 'primary', async () => {
       const r = await act(a, 'ekle');
@@ -3228,19 +3258,20 @@ function settingsKatalog() {
       renderSettings();
     }));
     const note = m.satirNotu?.id === a.id && m.satirNotu.text ? [m.satirNotu.text, m.satirNotu.kind] : !mine && fresh(a) ? sonuc(a) : null;
-    const neden = !a.hazir && !a.kurulabilir && (a.kurNeden === 'npm-yok' ? T('npm bulunamadı: Node.js (npm ile birlikte) kurulu olmalı.') : a.kurNeden === 'platform' ? T('Bu işletim sisteminde buradan kurulamıyor.') : '');
+    const neden = !a.hazir && !a.kurulabilir && (a.kurNeden === 'store' ? T('Eksik: {list}. Microsoft Store sürümünde Atölye başka bir programı kurmaz.', { list: a.eksik.join(', ') })
+      : a.kurNeden === 'npm-yok' ? T('npm bulunamadı: Node.js (npm ile birlikte) kurulu olmalı.') : a.kurNeden === 'platform' ? T('Bu işletim sisteminde buradan kurulamıyor.') : '');
     return el('div', { class: 'command-row katalog-row' },
       el('div', { class: 'c-main' },
         el('div', { class: 'c-name plain' }, lookIcon('e-acp', { name: a.ad }, ''), a.ad, el('span', { class: 'katalog-by', text: a.yapimci })),
         el('div', { class: `katalog-durum${a.hazir && !mine ? ' ok' : ''}` }, mine && el('span', { class: 'btn-spin' }), durum),
-        el('div', { class: 'c-prompt', text: [T(a.not), neden, !a.hazir && a.kurKomutu].filter(Boolean).join('\n') }),
+        el('div', { class: 'c-prompt', text: [!storeKipi && T(a.not), neden, !a.hazir && a.kurKomutu].filter(Boolean).join('\n') }),
         note && el('div', { class: `links-result ${note[1]}`, text: note[0] })),
       el('div', { class: 'c-actions' }, actions));
   });
   return [
     ...head,
-    !st.npm && sNote(T('npm bulunamadı; npm ile kurulan ajanlar buradan kurulamaz ve kaldırılamaz. Node.js\'i (npm ile birlikte) kurup Atölye\'yi yeniden başlatın.'), 'err'),
-    el('div', { class: 'command-list' }, rows),
+    !st.npm && !storeKipi && sNote(T('npm bulunamadı; npm ile kurulan ajanlar buradan kurulamaz ve kaldırılamaz. Node.js\'i (npm ile birlikte) kurup Atölye\'yi yeniden başlatın.'), 'err'),
+    rows.length ? el('div', { class: 'command-list' }, rows) : sNote(T('Bu bilgisayarda bilinen bir kodlama ajanı bulunamadı.')),
     el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn ghost', text: T('Yeniden denetle'), disabled: Boolean(st.is), onclick: async () => { m.katalog = null; m.satirNotu = null; renderSettings(); await katalogYukle(true); renderSettings(); } })),
     el('div', { class: 'command-head', text: T('Eklenen motorlar') }),
   ].filter(Boolean);
@@ -3260,7 +3291,9 @@ function settingsMotorlar() {
   const applied = async (r) => { if (r.status) { settingsUi.motorlar.list = r.status.motorlar; await loadEngines(true); katalogYukle().then(() => { if (settingsUi.tab === 'motorlar') renderSettings(); }); } };
   const out = [
     ...settingsKatalog(),
-    el('p', { class: 'links-intro', text: T('ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye\'ye motor olarak ekleyin: nasıl başlatılacağını ve isterseniz nasıl kurulacağını siz yazarsınız. Atölye kendiliğinden hiçbir şey kurmaz; program bu bilgisayarda yoksa yalnızca sizin yazdığınız kurulum komutunu çalıştırır. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.') }),
+    el('p', { class: 'links-intro', text: isStore()
+      ? T('ACP (Agent Client Protocol) destekleyen, bu bilgisayarda kurulu bir kodlama ajanını Atölye\'ye motor olarak ekleyin: nasıl başlatılacağını siz yazarsınız. Atölye hiçbir programı kurmaz. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.')
+      : T('ACP (Agent Client Protocol) destekleyen bir kodlama ajanını Atölye\'ye motor olarak ekleyin: nasıl başlatılacağını ve isterseniz nasıl kurulacağını siz yazarsınız. Atölye kendiliğinden hiçbir şey kurmaz; program bu bilgisayarda yoksa yalnızca sizin yazdığınız kurulum komutunu çalıştırır. Eklenen her motor üstteki motor seçicisinde ayrı bir seçenek olur.') }),
     list.length ? el('div', { class: 'command-list' }, list.map((m) => el('div', { class: 'command-row' },
       el('div', { class: 'c-main' }, el('div', { class: 'c-name plain' }, lookIcon('e-acp', { ...m, name: m.ad }, ''), m.ad), el('div', { class: 'c-prompt', text: m.komut + (m.kurulum ? ` · ${T('kurulum')}: ${m.kurulum}` : '') + (m.ortam.length ? ` · ${T('ortam')}: ${m.ortam.join(', ')}` : '') })),
       el('div', { class: 'c-actions' },
@@ -3288,7 +3321,8 @@ function settingsMotorlar() {
     sField(T('Komut'), komut, T('Ajanı ACP kipinde başlatan komut. Örnekler: gemini --experimental-acp · opencode acp · goose acp · copilot --acp --stdio. Program PATH\'te değilse tam yolunu yazın.')),
     sField(T('Ad'), ad),
     sLookPicker(draft, 'e-acp'),
-    sField(T('Kurulum komutu (isteğe bağlı)'), kurulum, T('Program bu bilgisayarda bulunamazsa Atölye bu komutu bir kez çalıştırır (ör. npm install -g paket-adı). Program zaten kuruluysa hiç çalıştırılmaz.')),
+    // Store paketinde kurulum komutu çalıştırılmaz (sunucu da çalıştırmaz); alan gösterilmez
+    ...(isStore() ? [] : [sField(T('Kurulum komutu (isteğe bağlı)'), kurulum, T('Program bu bilgisayarda bulunamazsa Atölye bu komutu bir kez çalıştırır (ör. npm install -g paket-adı). Program zaten kuruluysa hiç çalıştırılmaz.'))]),
     sField(T('Ortam değişkenleri (isteğe bağlı)'), ortam, T('Her satıra bir AD=değer. Ajanın istediği API anahtarı gibi değerler yalnızca bu bilgisayarda, ~/.atolye/motorlar.json içinde durur.')),
     el('div', { class: 'links-actions' },
       el('button', { type: 'button', class: 'btn', text: T('Bağlantıyı dene'), onclick: async () => {
@@ -8224,6 +8258,7 @@ async function renderBrowserTab() {
       if (check.browser === 'missing') return show({ ok: false, text: T('Seçtiğiniz tarayıcı bu bilgisayarda bulunamadı. Kurulu olan bir tarayıcıyı ya da Playwright\'ın kendi tarayıcılarından birini seçin.') });
       let version = check.installed;
       if (!version) {
+      if (isStore()) return show({ ok: false, text: T('Tarayıcı bağlantısı için Playwright MCP gerekir; bu bilgisayarda bulunamadı. Microsoft Store sürümünde Atölye başka bir programı kurmaz.') });
       if (!check.available) return show({ ok: false, text: T('Playwright MCP paketine ulaşılamadı: npm kayıt defterine erişilemiyor. Şirket ağı npm\'e izin vermiyor olabilir; kurulum yapılamadı.') });
       // Kurulum gerektiği kullanıcıya bildirilir; onay vermeden hiçbir şey indirilmez
       const ownBrowser = check.browser === 'managed';
@@ -9134,6 +9169,8 @@ if (new URLSearchParams(location.search).has('debug')) window.atolyeDebug = { ha
 // ---------- Başlangıç ----------
 (async function init() {
   state.config = await fetch('/api/config').then((r) => r.json());
+  // Store paketini Store günceller: elle denetim düğmesi gösterilmez
+  if (isStore()) $('#checkUpdateBtn').hidden = true;
   // Eski sürümler Copilot etiketini Claude model seçimi olarak kaydedebiliyordu
   if (store.get('atolye:model', '') === 'GitHub Copilot') store.del('atolye:model');
   // Kalıcı durum sunucudan gelir. Eski sürümler listeyi tarayıcıda tutuyordu: bulunursa

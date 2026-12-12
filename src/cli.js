@@ -16,6 +16,7 @@ import { installLogCapture, recordUpdateLog } from './log.js';
 import { useSystemCA } from './ag.js';
 import { ilkOrtamiSakla, oncekiniBekle, portuBekle } from './yeniden-baslat.js';
 import { uygula as geriYuklemeyiUygula } from './yedek/uygula.js';
+import { storeMu } from './dagitim.js';
 // Sunucu (./server.js) aşağıda, bekleyen geri yükleme uygulandıktan ve .env okunduktan SONRA yüklenir.
 
 // Atölye kendini yeniden başlatırsa yeni süreç bu ortamla açılır (.env'den okunacak değerler hariç)
@@ -99,8 +100,13 @@ const url = `http://127.0.0.1:${port}`;
 // Teşhis için: sürüm, Node ve kurulum türü; varsa son güncelleme denemesinin çıktısı
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  console.log(`[atölye] sürüm ${pkg.version}, Node ${process.version}, ${process.platform}, kurulum: ${fs.existsSync(path.join(ROOT, '.git')) ? 'git' : 'paket'}`);
+  console.log(`[atölye] sürüm ${pkg.version}, Node ${process.version}, ${process.platform}, kurulum: ${storeMu() ? 'store' : fs.existsSync(path.join(ROOT, '.git')) ? 'git' : 'paket'}`);
 } catch { /* yoksay */ }
+// Store paketinin başlatıcısı sunucuyu bu dosyadaki süreç numarasıyla durdurur (paket/AtolyeStore.cs "--kapat").
+// Sunucu kendini yeniden başlatırsa yeni süreç kendi numarasını yazar.
+if (process.env.ATOLYE_PID_FILE) {
+  try { fs.writeFileSync(process.env.ATOLYE_PID_FILE, String(process.pid)); } catch (err) { console.warn(`[atölye] süreç numarası yazılamadı: ${err?.message || err}`); }
+}
 recordUpdateLog(path.join(ROOT, 'atolye-guncelle.log'), fs.readFileSync);
 console.log(`\n  Atölye çalışıyor → ${url}`);
 console.log(`  Varsayılan klasör: ${defaultCwd}`);

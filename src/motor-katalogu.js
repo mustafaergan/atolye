@@ -19,11 +19,15 @@
 //   Başka yolla kurulmuş program (winget, brew, elle) gösterilir ama ona dokunulmaz. Programın kendi ayar ve giriş
 //   klasörü (ör. ~/.codex) hiçbir durumda silinmez.
 // - Kurulan ajan ACP konuşuyorsa motor olarak da eklenir (bkz. motorlar.js); Copilot Atölye'nin yerleşik motorudur.
+// - Microsoft Store paketinde (bkz. dagitim.js) kurulum ve kaldırma kapalıdır: Atölye başka bir yazılımı kurmaz,
+//   kaldırmaz ve kurmayı önermez. Katalog yalnızca bu bilgisayarda bulunan programları gösterir; onlar motor olarak
+//   eklenebilir, denenebilir ve girişleri açılabilir.
 import fs from 'node:fs';
 import path from 'node:path';
 import { exec, execFile, spawn } from 'node:child_process';
 import * as motorlar from './motorlar.js';
 import { npmEnv } from './browser-check.js';
+import { dagitim, storeMu } from './dagitim.js';
 
 const fail = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
 const npm = (...paketler) => ({ tur: 'npm', paketler });
@@ -39,6 +43,9 @@ const npm = (...paketler) => ({ tur: 'npm', paketler });
  *   giris    { komut: terminalde çalıştırılacak giriş komutu, ortam: anahtarla girişte kullanılan ortam değişkeni }
  *   veri     programın kendi ayar / giriş klasörü (kaldırınca silinmez; kullanıcıya söylenir)
  *   not      arayüzde gösterilen kısa açıklama (Türkçe anahtar; İngilizcesi public/i18n.js'te)
+ *   storeDisi  Microsoft Store paketinde katalogda yer almaz (bkz. paket/LISANS-KURALLARI.md bölüm 1 madde 4: Store
+ *            sürümünün arayüzünde Claude / Anthropic adı hazır seçenek olarak kullanılmaz). Kullanıcı programı kendisi
+ *            kurduysa "+ Motor ekle" ile komutunu yazarak yine ekleyebilir.
  * Komutların kaynağı: üreticilerin kurulum belgeleri ve ACP kayıt defteri (agentclientprotocol.com), Aralık 2026.
  */
 export const KATALOG = Object.freeze([
@@ -49,7 +56,7 @@ export const KATALOG = Object.freeze([
     not: "Atölye'nin yerleşik motoru. GitHub girişi buradan yapılır; Copilot lisansı olan bir hesap gerekir.",
   },
   {
-    id: 'claude', ad: 'Claude Code', yapimci: 'Anthropic', komut: 'claude',
+    id: 'claude', ad: 'Claude Code', yapimci: 'Anthropic', komut: 'claude', storeDisi: true,
     kurulum: npm('@anthropic-ai/claude-code', '@agentclientprotocol/claude-agent-acp'), acp: 'claude-agent-acp',
     giris: { ortam: 'ANTHROPIC_API_KEY' }, veri: '~/.claude', site: 'https://code.claude.com/docs/en/setup',
     not: "Claude Code ve ACP bağdaştırıcısı (claude-agent-acp) kurulur. API anahtarı ya da şirket gateway'i ile kullanın: Anthropic, claude.ai abonelik girişinin başka arayüzlerde kullanılmasını kısıtlıyor.",
@@ -118,9 +125,10 @@ export const KATALOG = Object.freeze([
   },
 ]);
 
-const bulAjan = (id) => {
+// Store paketinde storeDisi ajanlar katalogda yokmuş gibi davranılır
+const bulAjan = (id, env = process.env) => {
   const a = KATALOG.find((x) => x.id === String(id || ''));
-  if (!a) throw fail('katalog-yok');
+  if (!a || (a.storeDisi && storeMu(env))) throw fail('katalog-yok');
   return a;
 };
 
@@ -238,7 +246,9 @@ async function ajanDurumu(a, genel, env) {
   // Eksik paketler: ana program başka yolla kuruluysa yalnızca bağdaştırıcı eksik sayılır
   const eksik = paketler.filter((p) => !(p in genel.paketler) && !(p === ana && kaynak === 'diger'));
   const betikKomutu = npmTur ? '' : a.kurulum.kur[process.platform] || '';
-  const kurulabilir = npmTur ? genel.var && eksik.length > 0 : !kurulu && Boolean(betikKomutu);
+  // Store paketi kurmaz ve kaldırmaz (bkz. dagitim.js): iki işlem de kapalı görünür, komut gösterilmez
+  const store = storeMu(env);
+  const kurulabilir = !store && (npmTur ? genel.var && eksik.length > 0 : !kurulu && Boolean(betikKomutu));
   const kaldirilacak = npmTur ? npmde : kaynak === 'betik' ? [yol] : [];
   const m = motorlari(a)[0] || null;
   return {
@@ -249,29 +259,35 @@ async function ajanDurumu(a, genel, env) {
     hazir: kurulu && !eksik.length,
     motor: m ? { id: m.id, ad: m.ad } : null,
     kurulabilir,
-    kurNeden: kurulabilir || (kurulu && !eksik.length) ? '' : npmTur ? (genel.var ? '' : 'npm-yok') : (betikKomutu ? '' : 'platform'),
+    kurNeden: kurulabilir || (kurulu && !eksik.length) ? '' : store ? 'store' : npmTur ? (genel.var ? '' : 'npm-yok') : (betikKomutu ? '' : 'platform'),
     kurKomutu: !kurulabilir ? '' : npmTur ? npmKur(eksik, env) : betikKomutu,
-    kaldirilabilir: kaldirilacak.length > 0 && (!npmTur || genel.var),
-    kaldirNeden: kurulu && !kaldirilacak.length ? 'baska-kurulum' : '',
+    kaldirilabilir: !store && kaldirilacak.length > 0 && (!npmTur || genel.var),
+    kaldirNeden: !kurulu ? '' : store ? 'store' : !kaldirilacak.length ? 'baska-kurulum' : '',
     kaldirilacak,
     son: son.get(a.id) || null,
   };
 }
 
-/** Kataloğun bütün durumu: her ajan için kurulu mu, sürümü, motor olarak ekli mi, ne yapılabilir */
+/**
+ * Kataloğun bütün durumu: her ajan için kurulu mu, sürümü, motor olarak ekli mi, ne yapılabilir.
+ * Store paketinde yalnızca bu bilgisayarda bulunan programlar döner (kurulu olmayan önerilmez).
+ */
 export async function durum({ env = process.env, force = false } = {}) {
   const genel = await npmGenel(env, { force });
+  const store = storeMu(env);
+  const ajanlar = await Promise.all(KATALOG.filter((a) => !(store && a.storeDisi)).map((a) => ajanDurumu(a, genel, env)));
   return {
     platform: process.platform,
+    dagitim: dagitim(env),
     npm: genel.var,
     is: is ? { id: is.id, islem: is.islem } : null,
-    ajanlar: await Promise.all(KATALOG.map((a) => ajanDurumu(a, genel, env))),
+    ajanlar: store ? ajanlar.filter((a) => a.kurulu) : ajanlar,
   };
 }
 
 /** Ajanı motor olarak ekler (zaten ekliyse dokunmaz). Dönüş: { motor, eklendi } */
-export function motorEkle(id) {
-  const a = bulAjan(id);
+export function motorEkle(id, { env = process.env } = {}) {
+  const a = bulAjan(id, env);
   if (!a.acp || a.yerlesik) throw fail('katalog-motor-olmaz');
   const kayitli = motorlari(a)[0];
   if (kayitli) return { motor: { id: kayitli.id, ad: kayitli.ad }, eklendi: false };
@@ -303,6 +319,7 @@ function baslat(a, islem, govde) {
  * algıla). calistir: komutu çalıştıran işlev (testler gerçek kurulum betiğini çalıştırmasın diye).
  */
 export async function kur(id, { env = process.env, sonra, calistir = run } = {}) {
+  if (storeMu(env)) throw fail('katalog-store');
   const a = bulAjan(id);
   if (is) throw fail('katalog-mesgul');
   const npmTur = a.kurulum.tur === 'npm';
@@ -336,6 +353,7 @@ export async function kur(id, { env = process.env, sonra, calistir = run } = {})
  * once: kaldırma kesinleşince, komut çalışmadan hemen önce çağrılır (ör. bu programla açık duran oturumları kapatmak için).
  */
 export async function kaldir(id, { env = process.env, once, sonra, calistir = run } = {}) {
+  if (storeMu(env)) throw fail('katalog-store');
   const a = bulAjan(id);
   if (is) throw fail('katalog-mesgul');
   const npmTur = a.kurulum.tur === 'npm';
@@ -376,7 +394,7 @@ export function terminalKomutu(komut, platform = process.platform) {
   return null;
 }
 export function girisAc(id, { env = process.env } = {}) {
-  const a = bulAjan(id);
+  const a = bulAjan(id, env);
   const komut = a.giris?.komut || '';
   if (!komut) throw fail('katalog-giris-yok');
   const t = terminalKomutu(komut);

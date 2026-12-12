@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { httpsGet } from './oracle-client.js';
 import { parseProxy } from './proxy.js';
+import { storeMu } from './dagitim.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rawUrl = (branch) => `https://raw.githubusercontent.com/mustafaergan/atolye/${branch}/package.json`;
@@ -59,8 +60,9 @@ export function compareVersions(a, b) {
 
 // Windows'ta atolye.ps1 hem git hem paket kurulumunu günceller (paket kurulumunda son sürümü zip olarak indirir);
 // macOS'ta atolye.sh aynı işi yapar (git ya da arşiv)
-const canApply = () => (process.platform === 'win32' && fs.existsSync(path.join(ROOT, 'atolye.ps1')))
-  || (process.platform === 'darwin' && fs.existsSync(path.join(ROOT, 'atolye.sh')));
+// Store paketini Store günceller: Atölye kendini güncelleyemez (kurulum klasörü salt okunur)
+const canApply = () => !storeMu() && ((process.platform === 'win32' && fs.existsSync(path.join(ROOT, 'atolye.ps1')))
+  || (process.platform === 'darwin' && fs.existsSync(path.join(ROOT, 'atolye.sh'))));
 
 /**
  * Güncellemeyi başlatır: "atolye.ps1 guncelle" son sürümü çeker, paketleri kurar ve Atölye'yi yeniden başlatır.
@@ -117,12 +119,12 @@ export async function checkUpdate({ force = false } = {}) {
   const pkg = readPkg();
   const current = pkg.version;
   // Git ile indirilmişse "atolye.ps1 guncelle", paketten kurulmuşsa yeni paket
-  const how = fs.existsSync(path.join(ROOT, '.git')) ? 'git' : 'paket';
+  const how = storeMu() ? 'store' : fs.existsSync(path.join(ROOT, '.git')) ? 'git' : 'paket';
   const branch = updateBranch(pkg);
   // Önceki sürüm kaydı şimdiki sürümü gösteriyorsa (eski bir güncelleyicinin artığı) dönülecek bir şey yoktur
   const prev = previousVersion();
   const base = { current, latest: null, available: false, how, canApply: canApply(), branch, previous: prev && prev !== current ? prev : null, rolledBack: rolledBackVersion() || null };
-  if (process.env.ATOLYE_UPDATE_CHECK === '0') return base;
+  if (process.env.ATOLYE_UPDATE_CHECK === '0' || storeMu()) return base;
   if (!force && cache && Date.now() - cache.at < CACHE_MS) return { ...base, ...cache.value };
   let value = {};
   try {
