@@ -258,6 +258,8 @@ let installOffered = false;
 // Sayfa açıldıktan sonraki ilk boş oturumda, Copilot kurulu değilse kurulum bir kez önerilir
 function maybeOfferCopilotInstall() {
   if (installOffered || state.engines.copilot?.available !== false || dom.messages.children.length) return;
+  // Başka bir motor (yerel model ya da eklenen motor) varsa Copilot bilerek kurulmamış ya da kaldırılmış sayılır
+  if (localModels().length || acpMotors().length) return;
   installOffered = true;
   offerCopilotInstall();
 }
@@ -478,8 +480,8 @@ function aiName() {
 function engineOptions() {
   const cp = state.engines.copilot || {};
   return [
-    // Kurulu değilken de seçilebilir: seçilince kurulum önerilir (terminale dönmek gerekmez)
-    { key: 'copilot', engine: 'copilot', name: 'GitHub Copilot', label: cp.available ? 'GitHub Copilot' : T('GitHub Copilot (kurulu değil: kur…)'), title: cp.available ? `Copilot CLI ${cp.version || ''}` : cp.error || '' },
+    // Kurulu değilse seçicide yer almaz (kurulum Ayarlar > Motorlar'dan yapılır); açık oturum Copilot'taysa yine görünür
+    (cp.available || activeEngineKey() === 'copilot') && { key: 'copilot', engine: 'copilot', name: 'GitHub Copilot', label: cp.available ? 'GitHub Copilot' : T('GitHub Copilot (kurulu değil: kur…)'), title: cp.available ? `Copilot CLI ${cp.version || ''}` : cp.error || '' },
     ...localModels().map((m) => ({ key: `yerel:${m.id}`, engine: 'yerel', local: m.id, name: T('Yerel: {name}', { name: m.name }), label: T('Yerel: {name}', { name: m.name }), title: m.model })),
     ...acpMotors().map((m) => ({ key: `acp:${m.id}`, engine: 'acp', local: m.id, name: m.name, label: m.name, title: m.command })),
   ].filter(Boolean);
@@ -487,7 +489,7 @@ function engineOptions() {
 
 /** Oturum listesinde gösterilen motorlar: işaretlenenler ve (her zaman) açık oturumun motoru */
 function shownEngines() {
-  const valid = new Set([...(claudeReady() ? ['claude'] : []), 'copilot', ...localModels().map((m) => `yerel:${m.id}`), ...acpMotors().map((m) => `acp:${m.id}`)]);
+  const valid = new Set([...(claudeReady() ? ['claude'] : []), ...(state.engines.copilot?.available ? ['copilot'] : []),...localModels().map((m) => `yerel:${m.id}`), ...acpMotors().map((m) => `acp:${m.id}`)]);
   const shown = new Set([...state.listEngines].filter((k) => valid.has(k)));
   shown.add(activeEngineKey());
   return shown;
@@ -573,7 +575,8 @@ async function loadEngines(refresh = false) {
   if (!acpMotors().some((m) => m.id === state.motorId)) state.motorId = acpMotors()[0]?.id || null;
   if (!acpMotors().length && state.engine === 'acp') state.engine = 'claude';
   // Claude Code'a giriş yoksa yeni oturumlar yerel modelle açılır (o da yoksa Claude'da kalınır: girişi kendisi ister)
-  if (state.engine === 'claude') state.engine = locals.length ? 'yerel' : 'copilot';
+  // Copilot kaldırılmışsa eklenen motorlardan ilkine geçilir
+  if (state.engine === 'claude') state.engine = locals.length ? 'yerel' : !state.engines.copilot?.available && acpMotors().length ? 'acp' : 'copilot';
   applyEngineUi();
 }
 
