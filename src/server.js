@@ -32,6 +32,7 @@ import { detectCopilot, startLogin, loginStatus, cancelLogin, startInstall, inst
 import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js';
 import { cleanFlow, createFlowRunner, flowProblem, isWait, MAX_FLOWS } from './akis.js';
 import { flowDraft, flowRevise } from './akis-taslak.js';
+import { createSplitRunner, splitDraft } from './bolme.js';
 import { LOCAL_ONLY_SERVICES } from './atlassian.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
@@ -164,6 +165,22 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     },
   });
 
+  // Alt ajanlara bölme (bkz. bolme.js): alt görevler aynı anda, her biri kendi oturumunda çalışır; bitince sonuçlar ana
+  // oturuma gönderilir. Her alt görev başlamadan önce motoru ve klasörü denetlenir.
+  const splitRunner = createSplitRunner({
+    manager,
+    store,
+    general: (cwd) => samePath(cwd, GENERAL_DIR),
+    canRun: async (task, run) => {
+      if (samePath(run.cwd, GENERAL_DIR)) await fs.mkdir(GENERAL_DIR, { recursive: true });
+      if (!(await fs.stat(run.cwd).catch(() => null))?.isDirectory()) return msg(run.lang, 'Klasör bulunamadı: {dir}', { dir: run.cwd });
+      if (task.engine === 'copilot' && !(await detectCopilot()).available) return msg(run.lang, 'GitHub Copilot CLI bulunamadı.');
+      if (task.engine === 'yerel' && settings.localConfig(task.local)?.id !== task.local) return msg(run.lang, 'Bu alt görevin yerel modeli artık tanımlı değil (Ayarlar > Yerel LLM).');
+      if (task.engine === 'acp' && !motorlar.motorConfig(task.local)) return msg(run.lang, 'Bu alt görevin motoru artık tanımlı değil (Ayarlar > Motorlar).');
+      return null;
+    },
+  });
+
   // Güncelleme yolculuğu (bkz. guncelleme-yolu.js): adımlar kaydedilir, kesilirse kaldığı yerden sürer; "otomatik"
   // işaretli sürüm Atölye boştayken kendiliğinden kurulur. Boşta: sohbet turu, onay bekleyen soru, arka plan işi ve
   // çalışan zamanlanmış iş yok (güncelleme sunucuyu yeniden başlatır; yarıdaki işler kesilmesin).
@@ -175,7 +192,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Sürmekte olan güncellemenin adımı: ekranda gösterilir, her yeni adım ve uzun süren adım kayda yazılır
     step: (since) => updateLogStep(path.join(ROOT, 'atolye-guncelle.log'), since),
   });
-  const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive()
+  const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive() && !splitRunner.isActive()
     && !repo.activeClones().length; // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT
     ? null
@@ -1176,6 +1193,34 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     }
   }));
   app.delete('/api/flows/:id', wrap(async (req, res) => { store.deleteFlow(req.params.id); res.json({ ok: true }); }));
+
+  // ---------- Alt ajanlara bölme (bkz. bolme.js) ----------
+  // Taslak ("alt ajanlara böl" oturumda yazıldığında): açık oturumun konuşması ve kullanıcının notu, oturumu yürüten
+  // yapay zekâya gider; dönen alt görevler bölme penceresinde açılır. Hiçbir şey kendiliğinden başlamaz.
+  app.post('/api/splits/draft', wrap(async (req, res) => {
+    const lang = req.query.lang;
+    const { sessionId, note, title } = req.body || {};
+    try {
+      const draft = await splitDraft({
+        messages: sessionId ? await sessionRecord(req.body) : [], note: typeof note === 'string' ? note : '', lang,
+        title: typeof title === 'string' ? title : '', ask: oneShot, target: askTarget(req.body),
+      });
+      console.log(`[bölme] taslak çıkarıldı (${draft.ai ? `yapay zekâ${draft.retried ? ', ikinci istekte' : ''}` : `yedek; neden: ${draft.reason || 'bilinmiyor'}${draft.detail ? ` (${draft.detail})` : ''}`}): "${draft.name}" (${draft.tasks.length} alt görev)`);
+      res.json({ ok: true, split: draft });
+    } catch (err) {
+      res.json({ ok: false, error: err.code === 'no-job' ? msg(lang, 'Bölünecek işi yazın.') : String(err?.message || err) });
+    }
+  }));
+  app.get('/api/splits', wrap(async (_req, res) => res.json({ runs: splitRunner.runs() })));
+  app.post('/api/splits', wrap(async (req, res) => {
+    const r = await splitRunner.start(req.body || {}, { lang: normalizeLang(req.query.lang), mode: req.body?.mode });
+    if (r.ok && notGeneral(r.run.cwd)) store.addProject(r.run.cwd);
+    res.json(r);
+  }));
+  app.post('/api/splits/:id/stop', wrap(async (req, res) => res.json(await splitRunner.stop(req.params.id))));
+  app.post('/api/splits/:id/retry', wrap(async (req, res) => res.json(await splitRunner.retry(req.params.id))));
+  app.post('/api/splits/:id/send', wrap(async (req, res) => res.json(await splitRunner.send(req.params.id))));
+  app.delete('/api/splits/:id', wrap(async (req, res) => res.json(splitRunner.remove(req.params.id))));
   app.post('/api/flows/:id/run', wrap(async (req, res) => res.json(await flowRunner.start(req.params.id, req.body?.inputs, { lang: normalizeLang(req.query.lang), mode: req.body?.mode }))));
   app.post('/api/flow-runs/:id/approve', wrap(async (req, res) => res.json(await flowRunner.approve(req.params.id, { output: req.body?.output, decision: req.body?.decision }))));
   app.post('/api/flow-runs/:id/stop', wrap(async (req, res) => res.json(await flowRunner.stop(req.params.id))));

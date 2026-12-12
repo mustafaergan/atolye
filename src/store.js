@@ -15,12 +15,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadJob } from './jobs.js';
 import { loadFlow, loadRun, MAX_FLOWS, MAX_RUNS } from './akis.js';
+import { loadSplitRun, MAX_SPLIT_RUNS } from './bolme.js';
 
 const DIR = path.join(os.homedir(), '.atolye');
 // ATOLYE_STATE_FILE: testlerde gerçek proje listesine dokunmamak için
 const FILE = process.env.ATOLYE_STATE_FILE || path.join(DIR, 'durum.json');
 // Kenar çubuğunda kapatılan akış çalıştırmasının "collapsed" listesindeki anahtarı: akis:<çalıştırma kimliği>
 const FLOW_KEY = 'akis:';
+const SPLIT_KEY = 'bolme:';
 
 const key = (p) => {
   const r = path.resolve(p).replace(/[\\/]+$/, '');
@@ -65,11 +67,14 @@ function normalize(d = {}) {
   // Akışlar ve çalıştırmaları (bkz. akis.js)
   const flows = (Array.isArray(d.flows) ? d.flows : []).map(loadFlow).filter(Boolean).slice(0, MAX_FLOWS);
   const flowRuns = (Array.isArray(d.flowRuns) ? d.flowRuns : []).map(loadRun).filter(Boolean).slice(-MAX_RUNS);
-  // Kapalı gruplar: klasör anahtarları ve kenar çubuğunda kapatılan akış çalıştırmaları ("akis:<kimlik>"; çalıştırması
-  // artık olmayanlar atılır)
+  // Alt ajanlara bölmeler (bkz. bolme.js)
+  const splitRuns = (Array.isArray(d.splitRuns) ? d.splitRuns : []).map(loadSplitRun).filter(Boolean).slice(-MAX_SPLIT_RUNS);
+  // Kapalı gruplar: klasör anahtarları ve kenar çubuğunda kapatılan akış ve bölme çalıştırmaları ("akis:<kimlik>",
+  // "bolme:<kimlik>"; çalıştırması artık olmayanlar atılır)
   const runIds = new Set(flowRuns.map((r) => r.id));
-  const collapsed = [...new Set(strings(d.collapsed))].filter((k) => !k.startsWith(FLOW_KEY) || runIds.has(k.slice(FLOW_KEY.length)));
-  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar) };
+  const splitIds = new Set(splitRuns.map((r) => r.id));
+  const collapsed = [...new Set(strings(d.collapsed))].filter((k) => (!k.startsWith(FLOW_KEY) || runIds.has(k.slice(FLOW_KEY.length))) && (!k.startsWith(SPLIT_KEY) || splitIds.has(k.slice(SPLIT_KEY.length))));
+  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns, splitRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar) };
 }
 
 // ---------- Kişiselleştirme (Ayarlar > Kişisel) ----------
@@ -224,6 +229,23 @@ export class StateStore {
     this.data.collapsed = this.data.collapsed.filter((k) => k !== `${FLOW_KEY}${id}`);
     if (this.data.flowRuns.length !== before) this.#save(true);
   }
+  splitRuns() {
+    return structuredClone(this.data.splitRuns);
+  }
+  /** Bölme çalıştırmasını ekler ya da değiştirir; her değişiklik açık sekmelere bildirilir */
+  setSplitRun(run) {
+    const at = this.data.splitRuns.findIndex((r) => r.id === run.id);
+    if (at >= 0) this.data.splitRuns[at] = structuredClone(run);
+    else this.data.splitRuns.push(structuredClone(run));
+    this.#save(true);
+    return run;
+  }
+  deleteSplitRun(id) {
+    const before = this.data.splitRuns.length;
+    this.data.splitRuns = this.data.splitRuns.filter((r) => r.id !== id);
+    this.data.collapsed = this.data.collapsed.filter((k) => k !== `${SPLIT_KEY}${id}`);
+    if (this.data.splitRuns.length !== before) this.#save(true);
+  }
 
   addProject(dir) {
     if (!str(dir) || this.data.projects.some((p) => key(p) === key(dir))) return this.data;
@@ -274,6 +296,7 @@ export class StateStore {
     // Yeniden düzeltme "çalışıyor" durumunu "yarım kaldı"ya çevirir; süren akışın kaydı olduğu gibi kalır
     merged.flows = this.data.flows;
     merged.flowRuns = this.data.flowRuns;
+    merged.splitRuns = this.data.splitRuns;
     this.data = merged;
     if (changed) this.#save(true);
     return this.data;

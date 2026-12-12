@@ -221,7 +221,7 @@ function looseParse(text, at) {
  * (kod çiti, açıklama ya da düşünme metni eklenmiş, JSON bozuk ya da yarıda kesilmiş) "steps" taşıyan nesne hoşgörülü
  * okuyucuyla aranır (bkz. looseParse); cut: yanıtın tamamı okunamadı.
  */
-function jsonOf(raw) {
+export function jsonOf(raw, field = 'steps') {
   const text = String(raw || '').replace(/<think(?:ing)?>[^]*?<\/think(?:ing)?>/gi, '');
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -230,7 +230,7 @@ function jsonOf(raw) {
   // Açıklama ya da düşünme metnindeki süslü parantezler atlanır: aranan, adımları taşıyan nesnedir
   for (let at = start, tries = 0; at >= 0 && tries < 12; at = text.indexOf('{', at + 1), tries++) {
     const r = looseParse(text, at);
-    if (Array.isArray(r.value.steps) && r.value.steps.length) return r;
+    if (Array.isArray(r.value[field]) && r.value[field].length) return r;
   }
   return null;
 }

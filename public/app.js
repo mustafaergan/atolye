@@ -1686,7 +1686,7 @@ function send() {
     if (state.busy && sessionReady()) { notice(T('Şu an bir işlem sürüyor; bitince yeniden yazın.'), 'info'); return; }
     dom.input.value = '';
     autoGrow();
-    ({ command: teachFromSession, job: jobFromSession, flow: flowFromSession })[intent.kind](intent.note);
+    ({ command: teachFromSession, job: jobFromSession, flow: flowFromSession, split: splitFromSession })[intent.kind](intent.note);
     return;
   }
   // Bağlam taşmışken /compact da aynı sınıra takılır ve takılıp kalır: gönderilmez, taşıma seçenekleri gösterilir
@@ -1922,6 +1922,7 @@ function applyServerState(st, { load = true, render = true } = {}) {
   if (st.kisisel) state.kisisel = st.kisisel;
   setJobs(st.jobs);
   setFlows(st.flows, st.flowRuns);
+  setSplits(st.splitRuns);
   const before = new Set(state.projects.map(pathKey));
   state.projects = withGeneralFirst(st.projects);
   // Bu sekmede açık olan klasör listede kalsın (başka sekmede kaldırılmış olsa bile)
@@ -2130,7 +2131,10 @@ function renderSessions() {
     const k = pathKey(dir);
     // Akış adımlarının oturumları akışın altında toplanır (bkz. flowSidebar); kalanlar sıradan satırdır
     const flow = flowSidebar(dir, sessionRows(dir));
-    const rows = flow.rest;
+    // Süren bölmenin alt ajanları da bölmenin altında toplanır (bkz. splitSidebar)
+    const split = splitSidebar(dir, flow.rest);
+    flow.nodes.push(...split.nodes);
+    const rows = split.rest;
     const collapsed = state.collapsed.has(k);
     const runningCount = state.running.filter((r) => samePath(r.cwd, dir) && (r.busy || r.waiting || r.tasks)).length;
     const isSelected = samePath(dir, state.selectedProject);
@@ -2177,6 +2181,7 @@ function renderSessions() {
   const cur = sessionsOf(state.cwd).find((s) => s.id === state.sessionId);
   if (cur) dom.sessionTitle.textContent = cur.title;
   renderFlowStrip(); // açık oturum değiştiyse adım şeridi de değişir
+  renderSplitStrip();
 }
 
 async function renameSession(s) {
@@ -2482,8 +2487,11 @@ const INTENTS = [
   ['flow', new RegExp(`^${THIS_SESSION}\\s+(?:bir\\s+)?(?:akış|akis)(?:\\s+olarak)?\\s+yap${INTENT_END}`)],
   ['flow', new RegExp(`^add(?:\\s+this)?\\s+to\\s+(?:the\\s+)?flows?${INTENT_END}`)],
   ['flow', new RegExp(`^(?:add|define|create|design)(?:\\s+(?:a|this\\s+as\\s+a))?\\s+flow${INTENT_END}`)],
+  // "alt ajanlara böl", "bunu alt görevlere ayır", "işi ajanlara dağıt", "split into sub-agents" (bkz. splitFromSession)
+  ['split', new RegExp(`^(?:${THIS_SESSION}\\s+)?(?:(?:bu\\s+)?(?:işi|isi)\\s+)?(?:alt\\s+(?:ajanlara|görevlere|gorevlere)|ajanlara)\\s+(?:böl|bol|ayır|ayir|dağıt|dagit)${INTENT_END}`)],
+  ['split', new RegExp(`^split(?:\\s+(?:this|it|the\\s+(?:job|work|task)))?\\s+(?:into|across|among)\\s+(?:sub\\s?agents|agents|subtasks)${INTENT_END}`)],
 ];
-/** Mesaj "komut öğret" / "job tanımla" / "akışlara ekle" isteği mi? { kind: 'command' | 'job' | 'flow', note } ya da null */
+/** Mesaj "komut öğret" / "job tanımla" / "akışlara ekle" / "alt ajanlara böl" isteği mi? { kind: 'command' | 'job' | 'flow' | 'split', note } ya da null */
 function sessionIntent(text) {
   const raw = String(text || '').trim();
   if (!raw || raw.length > 600 || /\?\s*$/.test(raw)) return null;
@@ -2502,6 +2510,7 @@ const sessionSlash = () => [
   { name: T('komut-öğret'), description: T('Bu oturumdaki konuşmadan komut çıkar') },
   { name: T('job-tanımla'), description: T('Bu oturumdaki konuşmadan zamanlanmış iş çıkar') },
   { name: T('akışa-ekle'), description: T('Adımlarını tarif ederek akış kur') },
+  { name: T('alt-ajanlara-böl'), description: T('Bu oturumdaki işi aynı anda çalışan alt ajanlara böl') },
 ];
 /** Açık oturumda kayda geçmiş bir konuşma var mı? */
 const sessionReady = () => Boolean(state.sessionId) && hasConversation();
@@ -7282,6 +7291,299 @@ $('#flowsBtn').onclick = () => openFlows();
 $('#flowsClose').onclick = () => flowsDlg.close();
 flowsDlg.addEventListener('close', () => { fromSessionRun++; }); // bekleyen akış taslağı artık açılmaz
 flowsDlg.addEventListener('click', (e) => { if (e.target === flowsDlg) flowsDlg.close(); });
+
+// ---------- Alt ajanlara bölme (bkz. src/bolme.js) ----------
+// Açık oturumda mesaj kutusuna "alt ajanlara böl" (ya da /alt-ajanlara-böl) yazılınca mesaj yapay zekâya gitmez: oturumun
+// konuşmasından alt görev taslağı çıkarılır ve bölme penceresinde açılır. Arkasına yazılanlar ek istek olarak gider
+// ("alt ajanlara böl ön yüz, arka uç ve testler"). Kullanıcı alt görevleri düzeltir, her birinin yapay zekâsını ve kipini
+// seçer, başlatır; hiçbir şey kendiliğinden başlamaz. Alt görevler aynı anda ayrı oturumlarda çalışır (kenar çubuğunda
+// bölmenin altında toplanır); bitince sonuçlar ana oturuma gönderilir. Ana oturumda ve alt ajanlarda üstte şerit görünür.
+const splitDlg = $('#splitDialog');
+const splitUi = { form: null, note: '', error: '', errorTask: -1, busy: false };
+state.splitRuns = [];
+ICONS.split = '<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="19" r="2.2"/><path d="M6 7.2v9.6M6 11h8a4 4 0 0 1 4 4v1.8"/>';
+const SPLIT_MAX = 6;
+const splitLive = (r) => r.status === 'running' || r.status === 'compiling';
+$('#splitClose').onclick = () => splitDlg.close();
+
+function setSplits(runs) {
+  state.splitRuns = Array.isArray(runs) ? runs : [];
+  renderSplitStrip();
+}
+/** Sunucunun bir işlemin cevabında verdiği çalıştırmayı hemen uygular (ardından "state" olayı da gelir) */
+function applySplitRun(run) {
+  if (!run?.id) return;
+  const runs = [...state.splitRuns];
+  const at = runs.findIndex((r) => r.id === run.id);
+  if (at >= 0) runs[at] = run; else runs.push(run);
+  setSplits(runs);
+  renderSessions();
+}
+
+/**
+ * Oturum bir bölmenin alt ajanı mı, ana oturumu mu? { run, index } (index -1: ana oturum). Ana oturumda yalnızca süren ya
+ * da sonuçları gönderilmeden kalmış (durdurulan, hata veren) bölme sayılır: gönderilmiş sonuç konuşmanın içindedir.
+ */
+function splitOf(sessionId, liveId) {
+  if ((!sessionId && !liveId) || !state.splitRuns) return null;
+  for (let n = state.splitRuns.length - 1; n >= 0; n--) {
+    const run = state.splitRuns[n];
+    const i = run.tasks.findIndex((t) => (sessionId && t.sessionId === sessionId) || (liveId && t.liveId === liveId));
+    if (i >= 0) return { run, index: i };
+  }
+  for (let n = state.splitRuns.length - 1; n >= 0; n--) {
+    const run = state.splitRuns[n];
+    if (sessionId && run.parent.sessionId === sessionId && (splitLive(run) || !run.compiled)) return { run, index: -1 };
+  }
+  return null;
+}
+
+/** Alt ajanın (index -1: ana oturumun) oturumunu açar; henüz oturum açılmadıysa false */
+function openSplitPart(run, index) {
+  const t = index < 0 ? { sessionId: run.parent.sessionId, engine: run.parent.engine, local: run.parent.local } : run.tasks[index];
+  if (!t || (!t.sessionId && !t.liveId)) return false;
+  const live = state.running.find((r) => (t.sessionId && r.sessionId === t.sessionId) || (t.liveId && r.liveId === t.liveId));
+  if (splitDlg.open) splitDlg.close();
+  openSession({ sessionId: t.sessionId || live?.sessionId || null, liveId: live?.liveId || t.liveId || null, cwd: run.cwd, engine: t.engine, local: t.local });
+  return true;
+}
+
+const SPLIT_STATE = { pending: 'Sırada', running: 'Çalışıyor', done: 'Bitti', error: 'Hata verdi', stopped: 'Durduruldu', interrupted: 'Atölye kapandığı için yarım kaldı' };
+const splitEngineName = (t) => engineOptions().find((o) => o.engine === t.engine && (o.local || null) === (t.local || null))?.name || (t.engine === 'copilot' ? 'GitHub Copilot' : t.local || t.engine);
+const splitTaskMeta = (t) => `${splitEngineName(t)} · ${t.work === 'agent' ? 'Agent' : 'Ask'}`;
+function splitDot(t, i) {
+  const inner = t.status === 'done' ? icon(ICONS.check) : t.status === 'running' ? el('span', { class: 'spin' }) : t.status === 'error' ? '!' : String(i + 1);
+  return el('span', { class: `flow-dot ${t.status}`, title: T(SPLIT_STATE[t.status] || SPLIT_STATE.pending) }, inner);
+}
+
+// ----- Kenar çubuğu: süren bölmenin alt ajanları bölmenin adı altında toplanır; biten bölmenin oturumları sıradan satırdır -----
+function splitSidebar(dir, rows) {
+  const mine = (state.splitRuns || []).filter((r) => samePath(r.cwd, dir) && splitLive(r));
+  if (!mine.length) return { nodes: [], rest: rows };
+  const here = splitOf(state.sessionId, state.liveId);
+  const nodes = [];
+  const taken = new Set();
+  for (const run of [...mine].reverse()) {
+    const key = `bolme:${run.id}`;
+    const closed = state.collapsed.has(key);
+    const done = run.tasks.filter((t) => t.status === 'done').length;
+    const liveOf = (t) => state.running.find((r) => (t.sessionId && r.sessionId === t.sessionId) || (t.liveId && r.liveId === t.liveId));
+    for (const r of rows) if (run.tasks.some((t) => (t.sessionId && r.id === t.sessionId) || (t.liveId && (r.liveId === t.liveId || r.run?.liveId === t.liveId)))) taken.add(r);
+    const asking = run.tasks.some((t) => t.status === 'running' && liveOf(t)?.waiting);
+    const toggle = (e) => { e.stopPropagation(); setCollapsed(key, !closed); renderSessions(); };
+    nodes.push(el('button', { class: `session-item flow-head ${closed && here?.run.id === run.id && here.index >= 0 ? 'active' : ''}`, type: 'button', title: T('{name}\nAna oturuma dönmek için tıklayın', { name: run.name }), onclick: () => openSplitPart(run, -1) },
+      el('span', { class: `p-chevron flow-chevron ${closed ? '' : 'open'}`, role: 'button', title: T(closed ? 'Aç' : 'Kapat'), 'aria-expanded': String(!closed), onclick: toggle }, icon(ICONS.chevron)),
+      el('span', { class: 's-job' }, icon(ICONS.split)), el('span', { class: 's-title', text: run.name }),
+      asking ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') }) : closed ? el('span', { class: 's-badge run', title: T('Çalışıyor') }, el('span', { class: 'spin' })) : null,
+      el('span', { class: 's-time', text: `${done}/${run.tasks.length}` })));
+    if (closed) continue;
+    run.tasks.forEach((t, i) => {
+      const live = liveOf(t);
+      nodes.push(el('button', { class: `session-item flow-item ${here?.run.id === run.id && here.index === i ? 'active' : ''}`, type: 'button', disabled: !(t.sessionId || t.liveId),
+        title: `${t.name}\n${splitTaskMeta(t)} · ${T(SPLIT_STATE[t.status] || SPLIT_STATE.pending)}`, onclick: () => openSplitPart(run, i) },
+        splitDot(t, i), el('span', { class: 's-title', text: t.name }),
+        live?.waiting && t.status === 'running' ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') }) : null));
+    });
+  }
+  return { nodes, rest: rows.filter((r) => !taken.has(r)) };
+}
+
+// ----- Oturumun üstündeki şerit: alt ajanların durumu ve bölmenin düğmeleri -----
+function renderSplitStrip() {
+  const box = $('#splitStrip');
+  const hit = splitOf(state.sessionId, state.liveId);
+  if (!hit) { box.hidden = true; box.replaceChildren(); delete box.dataset.sig; return; }
+  const { run, index } = hit;
+  const sig = JSON.stringify([run.id, run.status, run.error, run.compiled, index, getLang(), run.tasks.map((t) => [t.name, t.status, t.sessionId, t.liveId, t.error])]);
+  if (!box.hidden && box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  const act = (text, onclick, cls = 'btn small') => el('button', { class: cls, type: 'button', text, onclick });
+  const steps = el('div', { class: 'flow-steps' });
+  run.tasks.forEach((t, i) => {
+    if (i) steps.append(el('span', { class: 'flow-line' }));
+    steps.append(el('button', {
+      class: `flow-step ${t.status} ${i === index ? 'current' : ''}`, type: 'button', disabled: !(t.sessionId || t.liveId),
+      title: `${t.name}\n${T(SPLIT_STATE[t.status] || SPLIT_STATE.pending)}${t.error ? `: ${t.error}` : ''}`, onclick: () => openSplitPart(run, i),
+    }, splitDot(t, i), el('span', { class: 'flow-step-text' }, el('b', { text: t.name }), el('small', { text: splitTaskMeta(t) }))));
+  });
+  const done = run.tasks.filter((t) => t.status === 'done').length;
+  const total = run.tasks.length;
+  const back = index >= 0 ? act(T('Ana oturuma dön'), () => openSplitPart(run, -1)) : null;
+  const buttons = [];
+  let title;
+  let hint = '';
+  let kind = '';
+  if (run.status === 'running') {
+    title = T('Alt ajanlar çalışıyor: {done}/{total} bitti', { done, total });
+    hint = T('Alt görevler aynı anda, her biri kendi oturumunda çalışıyor. Hepsi bitince sonuçlar ana oturuma gönderilir.');
+    buttons.push(act(T('Durdur'), () => splitAction(run, 'stop')));
+  } else if (run.status === 'compiling') {
+    title = T('Sonuçlar ana oturuma gönderiliyor');
+    hint = T('Ana oturumda bir işlem sürüyorsa bitmesi bekleniyor.');
+    buttons.push(act(T('Durdur'), () => splitAction(run, 'stop')));
+  } else if (run.status === 'done' && run.compiled) {
+    title = T('Sonuçlar ana oturuma gönderildi ({done}/{total})', { done, total });
+    kind = 'ok';
+  } else {
+    kind = run.status === 'stopped' ? 'wait' : 'err';
+    title = run.status === 'stopped' ? T('Bölme durduruldu: {done}/{total} alt ajan bitti', { done, total })
+      : run.status === 'interrupted' ? T('Atölye kapandığı için bölme yarım kaldı: {done}/{total} alt ajan bitti', { done, total })
+        : run.error ? T('Bölme tamamlanamadı: {error}', { error: run.error }) : T('Hiçbir alt ajan sonuç üretmedi');
+    hint = done ? T('Kalan alt görevleri yeniden deneyebilir ya da bitenlerin sonuçlarını şimdi ana oturuma gönderebilirsiniz.') : T('Alt görevleri yeniden deneyebilirsiniz.');
+    if (done < total) buttons.push(act(T('Kalanları yeniden dene'), () => splitAction(run, 'retry')));
+    if (done) buttons.push(act(T('Bitenleri gönder'), () => splitAction(run, 'send')));
+    buttons.push(act(T('Kaldır'), () => splitAction(run, 'remove'), 'btn small ghost'));
+  }
+  if (back) buttons.unshift(back);
+  box.replaceChildren(
+    el('div', { class: `flow-banner ${kind}` },
+      el('div', { class: 'flow-banner-text' }, el('b', { text: `${run.name} · ${title}` }), hint && el('small', { text: hint })),
+      el('div', { class: 'flow-banner-actions' }, ...buttons)),
+    steps);
+  box.hidden = false;
+}
+
+async function splitAction(run, what) {
+  const r = what === 'remove' ? await sCall(`/api/splits/${run.id}`, null, 'DELETE') : await sCall(`/api/splits/${run.id}/${what}`, {});
+  if (!r.ok) return notice(r.error === 'running' ? T('Alt ajanlar hâlâ çalışıyor.') : r.error || T('İşlem yapılamadı'));
+  if (what === 'remove') { setSplits(state.splitRuns.filter((x) => x.id !== run.id)); renderSessions(); return; }
+  applySplitRun(r.run);
+  if (r.waiting) notice(T('Ana oturumda bir işlem sürüyor; bitince sonuçlar gönderilecek.'), 'info');
+}
+
+// ----- Pencere: taslak ve alt görev formu -----
+let splitDraftRun = 0; // bekleyen taslak isteği: pencere kapanırsa sonucu kullanılmaz
+/** Alt görevin yapay zekâ seçenekleri: Copilot, yerel modeller ve eklenen motorlar */
+const splitEngineOptions = () => engineOptions();
+function splitDefaultKey() {
+  const opts = splitEngineOptions();
+  const own = opts.find((o) => o.key === activeEngineKey());
+  return (own || opts.find((o) => o.engine !== 'copilot' || state.engines.copilot?.available) || opts[0])?.key || '';
+}
+
+/** Açık oturumdaki işi alt görevlere ayıran taslağı çıkarır ve bölme penceresinde açar. note: komutun arkasına yazılanlar */
+async function splitFromSession(note = '') {
+  if (!sessionReady()) {
+    notice(T('Alt ajanlara bölmek için önce bir oturumda işi anlatın: alt ajanların sonuçları o oturuma gönderilir.'), 'info');
+    return;
+  }
+  const run = ++splitDraftRun;
+  const stage = (...kids) => {
+    $('#splitTitle').textContent = T('Alt ajanlara böl');
+    $('#splitBody').replaceChildren(...kids.flat().filter(Boolean),
+      el('div', { class: 'links-actions' },
+        el('button', { class: 'btn', type: 'button', text: T('Kendim böleceğim'), onclick: () => { splitDraftRun++; openSplitForm({ name: dom.sessionTitle.textContent || '', goal: note, tasks: [{ name: '', prompt: '', work: 'ask' }, { name: '', prompt: '', work: 'ask' }] }, ''); } }),
+        el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => splitDlg.close() })));
+    if (!splitDlg.open) splitDlg.showModal();
+  };
+  stage(
+    el('p', { class: 'links-intro', text: T('Bu oturumdaki iş, aynı anda çalışacak alt görevlere bölünüyor. Konuşma kaydını {model} okur; alt görevleri başlatmadan önce görür ve düzeltirsiniz.', { model: aiName() }) }),
+    note && el('div', { class: 'links-result', text: T('Ek isteğiniz: {note}', { note }) }),
+    handoffWaitLine(T('{model} işi alt görevlere ayırıyor; bir iki dakika sürebilir.', { model: aiName() })));
+  const r = await sCall('/api/splits/draft', { ...sessionRef(), note, title: dom.sessionTitle.textContent || '' });
+  if (run !== splitDraftRun || !splitDlg.open) return;
+  if (!r.ok) return stage(sNote(r.error || T('Taslak çıkarılamadı'), 'err'));
+  const d = r.split;
+  openSplitForm(d, d.ai
+    ? T('Bu taslak oturumdaki konuşmadan çıkarıldı. Alt görevleri, yapay zekâlarını ve kiplerini gözden geçirin; siz Başlat\'a basana kadar hiçbir şey çalışmaz.')
+    : T('Yapay zekâ işi bölemedi; son isteğiniz tek alt görev olarak alındı. Alt görevleri kendiniz ekleyip düzenleyin.'));
+}
+
+function openSplitForm(d, note) {
+  const key = splitDefaultKey();
+  splitUi.form = {
+    name: d.name || '', goal: d.goal || '',
+    tasks: (d.tasks || []).slice(0, SPLIT_MAX).map((t) => ({ name: t.name || '', prompt: t.prompt || '', work: t.work === 'agent' ? 'agent' : 'ask', key })),
+  };
+  if (!splitUi.form.tasks.length) splitUi.form.tasks.push({ name: '', prompt: '', work: 'ask', key });
+  splitUi.note = note;
+  splitUi.error = '';
+  splitUi.errorTask = -1;
+  renderSplitForm();
+  if (!splitDlg.open) splitDlg.showModal();
+}
+
+function renderSplitForm() {
+  const f = splitUi.form;
+  const opts = splitEngineOptions();
+  const agents = f.tasks.filter((t) => t.work === 'agent').length;
+  const field = (label, input) => el('label', { class: 'split-field' }, el('span', { text: label }), input);
+  const text = (value, oninput, attrs = {}) => { const i = el('input', { type: 'text', class: 'input', value, ...attrs }); i.oninput = () => oninput(i.value); return i; };
+  const area = (value, oninput, attrs = {}) => { const a = el('textarea', { class: 'input', rows: 3, ...attrs }); a.value = value; a.oninput = () => oninput(a.value); return a; };
+  const tasks = f.tasks.map((t, i) => {
+    const engine = el('select', { class: 'input' }, ...opts.map((o) => el('option', { value: o.key, text: o.label, title: o.title || '', ...(o.key === t.key ? { selected: '' } : {}) })));
+    engine.onchange = () => { t.key = engine.value; };
+    const work = el('select', { class: 'input' },
+      el('option', { value: 'ask', text: T('Ask: okur, araştırır, rapor verir'), ...(t.work === 'ask' ? { selected: '' } : {}) }),
+      el('option', { value: 'agent', text: T('Agent: dosya değiştirir, komut çalıştırır'), ...(t.work === 'agent' ? { selected: '' } : {}) }));
+    work.onchange = () => { t.work = work.value; renderSplitForm(); };
+    return el('div', { class: `split-task ${splitUi.errorTask === i ? 'bad' : ''}` },
+      el('div', { class: 'split-task-head' },
+        el('b', { text: T('{n}. alt görev', { n: i + 1 }) }),
+        f.tasks.length > 1 ? el('button', { class: 'btn small ghost', type: 'button', text: T('Kaldır'), onclick: () => { f.tasks.splice(i, 1); splitUi.errorTask = -1; renderSplitForm(); } }) : null),
+      field(T('Ad'), text(t.name, (v) => { t.name = v; }, { maxlength: 60, placeholder: T('Ör. Arka uç rotalarını incele') })),
+      field(T('Ne yapacak'), area(t.prompt, (v) => { t.prompt = v; }, { maxlength: 8000, rows: 4, placeholder: T('Alt ajan bu oturumu görmez: ne yapacağını, nereye bakacağını ve sonunda neyi raporlayacağını açıkça yazın.') })),
+      el('div', { class: 'split-row' }, field(T('Yapay zekâ'), engine), field(T('Kip'), work)));
+  });
+  $('#splitTitle').textContent = T('Alt ajanlara böl');
+  $('#splitBody').replaceChildren(...[
+    el('p', { class: 'links-intro', text: T('Alt görevler aynı anda, her biri ayrı bir oturumda çalışır. Hepsi bitince sonuçlar bu oturuma gönderilir ve burada derlenir.') }),
+    splitUi.note && sNote(splitUi.note),
+    field(T('Bölmenin adı'), text(f.name, (v) => { f.name = v; }, { maxlength: 80 })),
+    field(T('İşin amacı (her alt ajana bağlam olarak verilir)'), area(f.goal, (v) => { f.goal = v; }, { maxlength: 2000, rows: 2 })),
+    ...tasks,
+    f.tasks.length < SPLIT_MAX ? el('button', { class: 'btn small', type: 'button', text: T('+ Alt görev ekle'), onclick: () => { f.tasks.push({ name: '', prompt: '', work: 'ask', key: splitDefaultKey() }); renderSplitForm(); } }) : null,
+    agents > 1 ? sNote(T('{n} alt görev Agent kipinde ve aynı klasörde aynı anda çalışacak. Aynı dosyaları değiştirirlerse birbirlerinin işini bozabilirler; mümkünse yalnızca birini Agent yapın.', { n: agents }), 'warn') : null,
+    agents > 0 && state.agentMode === 'bypassPermissions' ? sNote(T('Agent alt görevleri bu oturumda seçili izin moduyla (İzinleri atla) çalışır: dosya ve komut işlemleri size sorulmadan yapılır.'), 'warn') : null,
+    splitUi.error && sNote(splitUi.error, 'err'),
+    el('div', { class: 'links-actions' },
+      el('button', { class: 'btn primary', type: 'button', text: T(splitUi.busy ? 'Başlatılıyor…' : 'Başlat'), disabled: splitUi.busy, onclick: startSplit }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => splitDlg.close() })),
+  ].filter(Boolean));
+  // Hata varsa görünür olsun (uzun formda alttaki satır ekranın dışında kalabilir)
+  if (splitUi.error) $('#splitBody .links-result.err')?.scrollIntoView({ block: 'nearest' });
+}
+
+const SPLIT_ERRORS = {
+  name: 'Bölmeye bir ad verin.',
+  cwd: 'Oturumun klasörü bulunamadı.',
+  parent: 'Ana oturum bulunamadı: oturumda en az bir mesaj olmalı.',
+  tasks: 'En az bir alt görev ekleyin.',
+  'too-many-tasks': 'En fazla 6 alt görev olabilir.',
+  'task-name': 'Alt göreve bir ad verin.',
+  'task-prompt': 'Alt görevin ne yapacağını yazın.',
+  'task-engine': 'Alt görev için bir yapay zekâ seçin.',
+  'task-local': 'Alt görev için bir yapay zekâ seçin.',
+};
+
+async function startSplit() {
+  const f = splitUi.form;
+  if (!f || splitUi.busy) return;
+  const opts = splitEngineOptions();
+  const body = {
+    name: f.name, goal: f.goal, cwd: state.cwd, mode: state.agentMode,
+    parent: { sessionId: state.sessionId, engine: currentEngine(), local: hasSub(currentEngine()) ? state.sessionLocal || defaultSub(currentEngine()) : null, work: state.work },
+    tasks: f.tasks.map((t) => {
+      const o = opts.find((x) => x.key === t.key);
+      return { name: t.name, prompt: t.prompt, work: t.work, engine: o?.engine || '', local: o?.local || null };
+    }),
+  };
+  splitUi.busy = true;
+  renderSplitForm();
+  const r = await sCall('/api/splits', body);
+  splitUi.busy = false;
+  if (!r.ok) {
+    splitUi.errorTask = Number.isInteger(r.task) ? r.task : -1;
+    const why = T(SPLIT_ERRORS[r.error] || r.error || 'Başlatılamadı');
+    splitUi.error = splitUi.errorTask >= 0 ? T('{n}. alt görev: {error}', { n: splitUi.errorTask + 1, error: why }) : why;
+    if (splitDlg.open) renderSplitForm();
+    return;
+  }
+  splitUi.form = null;
+  if (splitDlg.open) splitDlg.close();
+  applySplitRun(r.run);
+  notice(T('{n} alt ajan başlatıldı; hepsi bitince sonuçlar bu oturuma gönderilecek.', { n: r.run.tasks.length }), 'info');
+}
 
 // ---------- Bağlam doldu ----------
 // Konuşma modelin bir seferde okuyabileceğinden uzunsa (ör. çok büyük bir araç çıktısından sonra) her yeni istek aynı

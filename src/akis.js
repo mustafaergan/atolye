@@ -591,7 +591,7 @@ const BUSY = 'Oturum o sırada başka bir işle meşguldü.';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Oturumun olaylarından turun son cevabını toplar: son araç çağrısından sonraki metin (alt ajanların metni sayılmaz) */
-function answerCollector() {
+export function answerCollector() {
   let text = '';
   return {
     reset() { text = ''; },

@@ -25,6 +25,7 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 🔄 **Arka planda çalışma**: başka oturuma geçmek ya da sayfayı yenilemek işi durdurmaz; geri dönünce kaldığı yerden (bekleyen izinler dahil) görünür. Çalışan oturumlar kenar çubuğunda işaretlenir, işi biten ve bakılmayan oturumlar 30 sn sonra bellekten silinir. Claude Code'un arka plana attığı komutlar ve alt ajanlar, tur bitse de yazma kutusunun üstünde listelenir ve tek tek durdurulabilir; arka planda işi süren oturum açık kalır. Çalışan bir oturum açılmadan da kenar çubuğundaki ⏹ ile durdurulabilir
 - 🔁 **İki motor**: sağ üstteki seçiciyle oturumlar Claude Code ya da GitHub Copilot CLI ile çalışır (aşağıya bakın) Copilot CLI kurulu değilse Atölye onu arayüzden kurmayı önerir (onayla `npm install -g @github/copilot`), GitHub girişi de arayüzden yapılır Copilot'ta yeni oturumlar listedeki en güncel GPT modeliyle açılır (`.env` içinde `ATOLYE_COPILOT_MODEL=copilot` ile Copilot'un kendi varsayılanına, ya da bir model kimliğiyle o modele dönülür).
 - 🧭 **Akışlar**: adımları sırayla çalışan işler; her adım kendi oturumunda, kendi yapay zekâsı ve bağlantılarıyla çalışır, çıktısı sıradaki adıma gider; istenirse adımlar arasında onay beklenir; akış bitince çıktılar tek bir sonuç oturumunda derlenir; akış tarif ederek kurulur ve yine tarif ederek güncellenir (aşağıya bakın)
+- 🪓 **Alt ajanlara bölme**: oturumdaki işi aynı anda çalışan alt ajanlara böler; her alt görev kendi oturumunda, kendi yapay zekâsıyla çalışır, hepsi bitince sonuçlar ana oturumda derlenir (aşağıya bakın)
 - 🌐 **Türkçe / İngilizce arayüz**: kenar çubuğundaki TR / EN seçici; ilk açılışta tarayıcının diline göre seçilir
 - 💬 **Klasörsüz sohbet**: projeye bağlı olmadan soru sorma (ör. ağ/sistem sorunları); oturumlar boş bir klasörde (`~/.atolye/genel`) çalışır, gerekirse izinle komut çalıştırılır
 - 🗃️ **Birden fazla proje**: kenar çubuğunda klasörler alt alta, her birinin altında kendi oturumları; farklı projelerde aynı anda çalışma, her projede tek tıkla yeni oturum, daraltma/kaldırma; liste diskte (`~/.atolye/durum.json`) tutulur, tarayıcı verileri silinse, port değişse ya da bilgisayar yeniden başlasa da korunur
@@ -877,6 +878,29 @@ vazgeçerseniz akış olduğu gibi kalır. Dosyadaki klasör bu bilgisayarda yok
 
 Akışlar ve son 20 çalıştırma `~/.atolye/durum.json` içinde saklanır (en fazla 30 akış, akış başına 20 adım). Akışlar elle
 başlatılır; zamanlanmış işlere bağlama, paralel adımlar, döngü ve bir akıştan başka bir akışı başlatma henüz yoktur.
+
+### Alt ajanlara bölme
+
+Büyük bir işi birbirinden bağımsız parçalara ayırıp **aynı anda** çalıştırır. Bir oturumda işi anlattıktan sonra mesaj
+kutusuna **alt ajanlara böl** (ya da `/alt-ajanlara-böl`, `bunu alt görevlere ayır`, `split into sub-agents`) yazın; arkasına
+yazdıklarınız ek istek olarak gider (`alt ajanlara böl: arka uç, ön yüz ve testler ayrı olsun`). Mesaj yapay zekâya
+sohbet olarak gitmez: oturumu yürüten yapay zekâ konuşmayı okur ve işi 2-6 alt göreve ayıran bir taslak çıkarır. Taslak
+**Alt ajanlara böl** penceresinde açılır; her alt görevin adını ve ne yapacağını düzeltir, yapay zekâsını (GitHub Copilot,
+yerel model ya da eklenen bir motor) ve kipini seçer, alt görev ekler ya da çıkarırsınız. **Başlat**'a basana kadar hiçbir
+şey çalışmaz. Yapay zekâ işi bölemezse son isteğiniz tek alt görev olarak gelir ("Kendim böleceğim" ile boş form da açılır).
+
+Her alt görev ayrı bir oturumda çalışan bir **alt ajandır**: yalnızca kendi görevini, işin amacını ve diğer alt görevlerin
+adlarını görür; ana oturumun konuşmasını görmez. Sürerken alt ajanların oturumları kenar çubuğunda bölmenin adı altında
+toplanır, ana oturumun ve alt ajanların üstündeki şerit kaçının bittiğini gösterir; izin kartları her zamanki gibi size
+gelir. Hepsi bitince (biri hata verse de) bitenlerin son mesajları ana oturuma gönderilir ve oradaki yapay zekâ onları tek
+sonuçta derler; çıktıların tamamı `~/.atolye/bolmeler/<kimlik>/` altında dosya olarak da durur. Ana oturumda o sırada bir
+iş sürüyorsa bitmesi beklenir. **Durdur** süren alt ajanları keser; ardından şeritteki **Kalanları yeniden dene** yalnızca
+bitmeyenleri yeniden çalıştırır, **Bitenleri gönder** bitenlerin sonuçlarını beklemeden ana oturuma yollar.
+
+**Çakışma:** alt görevler varsayılan olarak **Ask** kipindedir (okur, araştırır, rapor verir; dosya değiştirmez). **Agent**
+kipini alt görev başına siz seçersiniz; Agent alt görevleri ana oturumda seçili izin moduyla çalışır. Aynı klasörde birden
+fazla Agent alt görevi varsa pencere uyarır ve alt ajanlara da başka ajanların aynı anda aynı klasörde çalıştığı, yalnızca
+kendi dosyalarına dokunmaları söylenir; ayrı git çalışma ağacı açılmaz. En fazla 6 alt görev, son 20 bölme saklanır.
 
 ### Harcama göstergesi
 

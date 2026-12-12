@@ -325,6 +325,19 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .flow-banner-text small { font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; }
 .flow-banner.wait b { color: var(--warn); }
 .flow-banner.err b { color: var(--err); }
+/* Alt ajanlara bölme (bkz. app.js splitFromSession) */
+.flow-banner.ok { background: var(--ok-soft); border-color: transparent; }
+.flow-banner.ok b { color: var(--ok); }
+.links-result.warn { background: var(--warn-soft); color: var(--warn); }
+.split-dialog .links-body { display: flex; flex-direction: column; gap: 10px; }
+.split-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.split-field > span { font-size: 12px; color: var(--text-2); }
+.split-field input, .split-field textarea, .split-field select { width: 100%; box-sizing: border-box; font: inherit; font-size: 13.5px; line-height: 1.45; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+.split-field textarea { resize: vertical; }
+.split-task { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--surface-2); }
+.split-task.bad { border-color: var(--err); }
+.split-task-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.split-row { display: flex; gap: 10px; flex-wrap: wrap; }
 .flow-banner-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Kenar çubuğu: akış başlığı ve altında adımlar */
