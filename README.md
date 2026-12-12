@@ -229,7 +229,7 @@ Sol üstteki **Mod** seçicisi arayüzü kullanan kişiye göre düzenler:
 
 | Mod | Görünen bağlantılar | Öneriler ve anlatım |
 |---|---|---|
-| **Analist** (varsayılan) | Jira, Confluence, Bitbucket, Graylog Test, Graylog Prod, ReportPortal, İlk repom, Proxy | Projeyi sade dille anlatma, iş kurallarını çıkarma, değişiklik etkisi; Claude teknik olmayan dille anlatır ve istenmedikçe bir şeyi değiştirmez |
+| **Analist** (varsayılan) | Jira, Confluence, Bitbucket, Graylog Test, Graylog Prod, ReportPortal, İlk repom | Projeyi sade dille anlatma, iş kurallarını çıkarma, değişiklik etkisi; Claude teknik olmayan dille anlatır ve istenmedikçe bir şeyi değiştirmez |
 | **Proje Sahibi** (Project Owner) | Analistle aynı | Analistle aynı; birden fazla bağlantıyı birlikte ele alma yönergesiyle (ör. Jira + Bitbucket + Confluence) ve yapay zekâ hepsinden veri toplayıp tek bir özet çıkarır; toplu değişikliklerden önce onay ister |
 | **Test** | Analistle aynı | Analistle aynı öneriler; yapay zekâ test edilebilir davranışa odaklanır: test senaryoları, beklenen/gerçekleşen sonuç, yeniden üretme adımları, değişikliğin riskli alanları; hatayı doğrudan kayıt açılabilecek biçimde yazar ve istenmedikçe bir şeyi değiştirmez |
 | **Geliştirici** | Analistteki bağlantılar + Jenkins, Fortify, SonarQube, WebLogic | Test çalıştırma, kod inceleme; Claude kısa ve teknik yanıt verir |
@@ -244,7 +244,8 @@ Bütün modlarda mesaj kutusunun altındaki bağlantı seçicisinden aynı soru 
 
 ### Ayarlar
 
-Sol üstteki dişli **Ayarlar** penceresini açar:
+Sol üstteki dişli **Ayarlar** penceresini açar. Pencere Bağlantılar ile aynı düzendedir: solda gruplara ayrılmış
+(Genel, Yapay zekâ, Araçlar, Ağ, Veri, Rapor) ve aranabilir bölüm listesi, sağda seçili bölüm. Bölümler:
 
 - **Uygulama:** masaüstü uygulaması (kendi penceresi), masaüstü kısayolu ve Windows açılışında başlatma açılıp
   kapatılır; Atölye gerekeni kendisi yapar (Windows kurulumunda).
@@ -285,6 +286,14 @@ Sol üstteki dişli **Ayarlar** penceresini açar:
   `/skill-adı istek` mesajını düz isteğe çevirir ve skill'in yerini bildirir; dosyalar kopyalanmaz, yerinden okunur.
   Ayarlar'da Atölye ile eklenmemiş skill'ler ayrı bir listede gösterilir; yalnızca Atölye'nin eklediği skill'ler buradan kaldırılabilir. Klasör yolu elle yazılabilir ya da **Klasör seç…** ile bilgisayardan seçilebilir. Eski sürümle eklenmiş skill'ler Atölye
   açılırken Copilot klasörüne de kopyalanır.
+- **Proxy:** şirket ağı internete proxy üzerinden çıkıyorsa GitHub Copilot için kullanılır: adres, kullanıcı adı,
+  parola ve proxy kullanılmayacak adresler girilir; **Kaydet ve sına** proxy üzerinden GitHub'a ulaşılabildiğini denetler.
+  Ayar yalnızca Atölye'nin başlattığı Copilot süreçlerine verilir (Claude Code ve diğer programlar etkilenmez) ve `.env`
+  dosyasında `COPILOT_PROXY` / `COPILOT_NO_PROXY` olarak saklanır. Atölye'nin kendi dış istekleri de (kendi motorunun
+  model sunucusuna istekleri, Teams, güncelleme denetimi, Oracle istemcisi indirme) bu proxy'den geçer. Proxy
+  kullanılmayacak adreslere, bu bilgisayara ve adı iç ağdaki bir adrese çözülen sunuculara (ör. şirketin kendi model
+  gateway'i) doğrudan gidilir; proxy üzerinden bağlantı kurulamazsa model ve Teams istekleri bir kez de doğrudan denenir.
+  (Bu bölüm eskiden Bağlantılar penceresindeydi.)
 - **Oturumlar:** "N gündür kullanılmayan" ya da "şu tarihten önce son kez kullanılan" oturumlar toplu silinir. Önce kaç
   oturumun silineceği ve ne kadar yer açılacağı gösterilir. Claude oturumları Claude Code ile ortaktır; silinen geri
   gelmez. Sekmenin başındaki **Disk kullanımı** özeti oturum kayıtlarının toplam boyutunu (motorlara göre), sohbete
@@ -444,13 +453,7 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   adları kodda yoktur, hepsi geçmiş kayıtlardan çalışma anında öğrenilir. Kullanım: mesaj kutusundaki **Bağlantı**
   seçicisinden Tempo'yu seçip "bu haftanın timesheet'ini dolduralım" yazın; yapay zekâ önce önerisini tablo hâlinde
   gösterip sorar, onayınız olmadan kayıt girmez (girerken Atölye ayrıca izin ister).
-- **Proxy** sekmesi, şirket ağı internete proxy üzerinden çıkıyorsa GitHub Copilot için kullanılır: adres, kullanıcı adı,
-  parola ve proxy kullanılmayacak adresler girilir; **Kaydet ve sına** proxy üzerinden GitHub'a ulaşılabildiğini denetler.
-  Ayar yalnızca Atölye'nin başlattığı Copilot süreçlerine verilir (Claude Code ve diğer programlar etkilenmez) ve `.env`
-  dosyasında `COPILOT_PROXY` / `COPILOT_NO_PROXY` olarak saklanır. Atölye'nin kendi dış istekleri de (kendi motorunun
-  model sunucusuna istekleri, Teams, güncelleme denetimi, Oracle istemcisi indirme) bu proxy'den geçer. Proxy
-  kullanılmayacak adreslere, bu bilgisayara ve adı iç ağdaki bir adrese çözülen sunuculara (ör. şirketin kendi model
-  gateway'i) doğrudan gidilir; proxy üzerinden bağlantı kurulamazsa model ve Teams istekleri bir kez de doğrudan denenir.
+- Proxy ayarı bir bağlantı değildir; **Ayarlar > Proxy** bölümündedir (bkz. [Ayarlar](#ayarlar)).
 - Bağlantı kurulduktan sonra mesaj kutusunun altında bir **Bağlantı** seçicisi belirir. Bir bağlantı (ör. Jira) seçiliyken
   yazdığınız soruya, yapay zekânın o bağlantının araçlarını kullanması için kısa bir not eklenir.
 - Copilot oturumunda bir bağlantı seçiliyken görünen **Veri getir** düğmesi, veriyi yapay zekâya bırakmadan Atölye'nin kendisine çektirir:
@@ -619,7 +622,7 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   ve yapay zekâya geri verilmez, Atölye kapanınca silinir; Graph'in reddettiği anahtar saklanmaz. Araçlar Graph'e
   kendileri gitmez; isteği Atölye sunucusuna iletirler ve bunu yalnızca yerel LLM oturumlarına verilen iç anahtarla
   yapabilirler, bu yüzden Claude Code ve GitHub Copilot oturumları Teams'e ulaşamaz. İnternete proxy üzerinden çıkılıyorsa
-  Bağlantılar > Proxy'deki ayar kullanılır. Anahtar hesabınıza erişim sağlar: başka hiçbir yere yapıştırmayın ve
+  Ayarlar > Proxy'deki ayar kullanılır. Anahtar hesabınıza erişim sağlar: başka hiçbir yere yapıştırmayın ve
   kuruluşunuzun kurallarına uyun.
 - Yerel LLM oturumlarında bağlantı araçları modele doğrudan tanımlanır (Claude Code'un araçları sonradan yükleyen
   "araç araması" kapatılır; yerel modeller ertelenmiş araçları çağıramaz).

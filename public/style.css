@@ -947,12 +947,6 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 .links-dialog { width: min(640px, calc(100vw - 32px)); }
 .links-intro, .links-note { margin: 0; font-size: 13px; color: var(--text-2); line-height: 1.5; }
 .links-note { font-size: 12px; color: var(--text-3); overflow-wrap: anywhere; }
-.links-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
-.links-tab {
-  display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
-  background: transparent; color: var(--text-2); font: inherit; font-size: 13.5px; cursor: pointer;
-}
-.links-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .links-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); }
 .links-dot.on { background: #2e9e5b; }
 .links-body { display: flex; flex-direction: column; gap: 12px; max-height: min(62vh, 560px); overflow-y: auto; }
@@ -1003,9 +997,8 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 .links-select { font: inherit; font-size: 13.5px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
 .links-help { margin-left: auto; color: var(--accent); }
 .links-result .btn { margin-top: 6px; }
-.links-tabs { flex-wrap: wrap; }
-/* Bağlantılar penceresi: solda gruplu ve aranabilir liste, sağda seçili bağlantı. Yükseklik sabittir ki bağlantı
-   değiştirirken pencere zıplamasın; liste ve içerik kendi içinde kayar. */
+/* Bağlantılar ve Ayarlar pencereleri: solda gruplu ve aranabilir liste, sağda seçili bağlantı ya da ayar bölümü.
+   Yükseklik sabittir ki bölüm değiştirirken pencere zıplamasın; liste ve içerik kendi içinde kayar. */
 .links-wide { width: min(940px, calc(100vw - 32px)); }
 .links-layout { display: grid; grid-template-columns: 216px minmax(0, 1fr); height: min(68vh, 620px); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
 .links-rail { display: flex; flex-direction: column; min-height: 0; background: var(--surface-2); border-right: 1px solid var(--border); }
@@ -1167,10 +1160,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 #modeWrap[hidden] { display: none; }
 
 /* ---------- Ayarlar ---------- */
-.settings-dialog { width: min(780px, calc(100vw - 32px)); }
-/* Ayarlar sekmeleri tek satırdır: sığmazsa alt satıra düşmez, yatay kayar (dar pencere, İngilizce adlar) */
-.settings-dialog .links-tabs { flex-wrap: nowrap; gap: 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
-.settings-dialog .links-tab { flex: none; padding: 8px 9px; white-space: nowrap; }
+/* Pencerenin düzeni Bağlantılar ile ortaktır (.links-wide, .links-layout); buradakiler bölümlerin içindeki parçalardır. */
 .settings-toggle { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
 .settings-toggle input { margin-top: 3px; accent-color: var(--accent); flex: none; }
 .settings-toggle > span { display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; min-width: 0; }
@@ -1217,7 +1207,6 @@ body.resizing { cursor: col-resize; user-select: none; }
 /* Liste, kaydırılan pencere gövdesinde sıkışıp kaybolmasın */
 .links-body > .command-list { flex-shrink: 0; }
 .settings-dialog .command-list, .commands-dialog .command-list { max-height: none; overflow: visible; }
-.settings-dialog .links-body { max-height: min(66vh, 640px); }
 /* Dar ekran (telefon): oturum başlığı görünür kalsın, seçiciler ikişer ikişer sığsın */
 @media (max-width: 600px) {
   .topbar { gap: 6px; }
@@ -1230,6 +1219,10 @@ body.resizing { cursor: col-resize; user-select: none; }
 }
 /* Uzun pencerelerde Kaydet / Vazgeç düğmeleri kaydırmadan görünür kalır */
 .links-body > .links-actions:last-child { position: sticky; bottom: 0; background: var(--surface); padding: 10px 0 2px; margin-top: -2px; }
+/* Yan listeli pencerelerde (Bağlantılar, Ayarlar) gövdenin alt boşluğu geniştir: yapışan düğme satırı o boşluğu da
+   örter, yoksa kaydırılan içerik satırın altından görünür */
+.links-pane .links-body > .links-actions:last-child { bottom: -14px; margin-bottom: -14px; padding-bottom: 14px; }
+@media (max-width: 720px) { .links-pane .links-body > .links-actions:last-child { bottom: 0; margin-bottom: 0; padding-bottom: 2px; } }
 
 /* ---------- Sürükle-bırak ile sıralama ---------- */
 .dragging { opacity: .45; }

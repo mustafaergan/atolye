@@ -12,7 +12,7 @@
 // kullanıyordu. 1.0'da istekleri Atölye'nin kendi motoru yapar; bu dosya aynı davranışı sağlar:
 //   - Sertifika: sistemin (Windows / macOS) sertifika deposu Node'un varsayılan listesine eklenir. TLS denetimi yapan
 //     şirket ağlarında şirketin kök sertifikası böylece tanınır. Node bunu desteklemiyorsa (eski sürüm) sessizce geçilir.
-//   - Proxy: Atölye'nin kendi ayarı (Bağlantılar > Proxy: COPILOT_PROXY) ya da bilgisayarın HTTPS_PROXY / HTTP_PROXY
+//   - Proxy: Atölye'nin kendi ayarı (Ayarlar > Proxy: COPILOT_PROXY) ya da bilgisayarın HTTPS_PROXY / HTTP_PROXY
 //     değişkeni. NO_PROXY (ve COPILOT_NO_PROXY) listesindeki adreslere, bu bilgisayara / iç ağ IP'lerine ve adı iç ağdaki
 //     bir adrese çözülen sunuculara doğrudan gidilir. Proxy yoksa Node'un kendi fetch'i.
 import tls from 'node:tls';

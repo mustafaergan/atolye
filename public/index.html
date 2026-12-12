@@ -283,14 +283,28 @@
     </div>
   </dialog>
 
-  <dialog id="settingsDialog" class="dialog links-dialog settings-dialog">
+  <dialog id="settingsDialog" class="dialog links-dialog links-wide settings-dialog">
     <div class="dialog-inner">
       <div class="dialog-head">
         <h2 data-i18n>Ayarlar</h2>
         <button class="icon-btn" id="settingsClose" type="button" aria-label="Pencereyi kapat" data-i18n-attr="aria-label"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
-      <div class="links-tabs" id="settingsTabs" role="tablist"></div>
-      <div class="links-body" id="settingsBody"></div>
+      <!-- Bağlantılar penceresiyle aynı düzen: solda gruplu ve aranabilir ayar listesi, sağda seçili bölüm. -->
+      <div class="links-layout">
+        <aside class="links-rail">
+          <div class="search-wrap links-search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+            <input type="search" id="settingsFilter" placeholder="Ayar ara…" aria-label="Ayar ara…" data-i18n-attr="placeholder,aria-label" autocomplete="off" spellcheck="false">
+          </div>
+          <nav class="links-nav" id="settingsTabs" aria-label="Ayarlar" data-i18n-attr="aria-label"></nav>
+        </aside>
+        <select class="links-select links-jump" id="settingsJump" aria-label="Ayar seç" data-i18n-attr="aria-label"></select>
+        <section class="links-pane">
+          <div class="links-pane-head" id="settingsHead"></div>
+          <div class="links-body" id="settingsBody"></div>
+          <p class="links-note" id="settingsNote"></p>
+        </section>
+      </div>
     </div>
   </dialog>
 

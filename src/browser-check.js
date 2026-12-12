@@ -30,7 +30,7 @@ export function installedBrowserPath(browser, env = process.env, exists = fs.exi
   return null;
 }
 
-// npm komutları: Bağlantılar > Proxy'de bir proxy tanımlıysa o kullanılır; kurumsal ağların araya giren sertifikaları
+// npm komutları: Ayarlar > Proxy'de bir proxy tanımlıysa o kullanılır; kurumsal ağların araya giren sertifikaları
 // için Node'un işletim sistemi sertifika deposuna güvenmesi istenir (destekleyen sürümlerde).
 export function npmEnv() {
   const env = { ...copilotEnv() };

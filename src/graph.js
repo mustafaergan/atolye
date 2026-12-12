@@ -101,7 +101,7 @@ function trustSystemCertificates() {
   } catch { /* eski Node */ }
 }
 
-/** İnternete çıkış proxy'si: Bağlantılar > Proxy'deki ayar, yoksa bilgisayarın genel proxy ayarı */
+/** İnternete çıkış proxy'si: Ayarlar > Proxy'deki ayar, yoksa bilgisayarın genel proxy ayarı */
 export function proxyFor(env = process.env) {
   return parseProxy(env.COPILOT_PROXY) || parseProxy(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy);
 }
@@ -190,7 +190,7 @@ export async function request(pathOrUrl, { need = '', label = 'Teams', headers =
   try {
     res = await transport(url, { accept: 'application/json', ...headers, authorization: `Bearer ${state.token}` });
   } catch (err) {
-    throw new Error(`Microsoft Graph'e ulaşılamadı (${err.cause?.code || err.code || err.message}). İnternete proxy üzerinden çıkılıyorsa Bağlantılar > Proxy ayarını kontrol edin.`);
+    throw new Error(`Microsoft Graph'e ulaşılamadı (${err.cause?.code || err.code || err.message}). İnternete proxy üzerinden çıkılıyorsa Ayarlar > Proxy ayarını kontrol edin.`);
   }
   if (res.status >= 200 && res.status < 300) {
     try { return res.text ? JSON.parse(res.text) : {}; } catch { throw new Error('Microsoft Graph beklenmeyen bir cevap döndürdü'); }

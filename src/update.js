@@ -92,7 +92,7 @@ let proxyGet = httpsGet;
 export function setProxyGet(fn) { proxyGet = fn || httpsGet; }
 
 /**
- * Adresteki metni okur: önce doğrudan; ağ doğrudan çıkışa izin vermiyorsa ve bir proxy ayarlıysa (Bağlantılar > Proxy ya da
+ * Adresteki metni okur: önce doğrudan; ağ doğrudan çıkışa izin vermiyorsa ve bir proxy ayarlıysa (Ayarlar > Proxy ya da
  * bilgisayarın genel ayarı) proxy üzerinden. { text } ya da { error } döndürür.
  */
 async function readText(url, accept, env = process.env) {

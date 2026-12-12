@@ -272,7 +272,7 @@ function offerCopilotInstall(asked = false) {
   const req = (method) => fetch('/api/copilot/install', { method }).then((r) => r.json());
   const intro = (error) => show(
     error ? el('div', { class: 'login-err', text: T('Kurulum tamamlanamadı: {error}', { error }) }) : null,
-    error ? el('div', { class: 'login-wait', text: T('Şirket ağı npm erişimini engelliyor olabilir: Bağlantılar → Proxy sekmesini doldurup yeniden deneyin. Olmazsa bir terminalde şunu çalıştırın: npm install -g @github/copilot') }) : null,
+    error ? el('div', { class: 'login-wait', text: T('Şirket ağı npm erişimini engelliyor olabilir: Ayarlar → Proxy bölümünü doldurup yeniden deneyin. Olmazsa bir terminalde şunu çalıştırın: npm install -g @github/copilot') }) : null,
     error ? null : el('div', { text: T('GitHub Copilot bu bilgisayarda kurulu değil. Atölye sizin için kurabilir (npm ile indirilir; birkaç dakika sürebilir). Kurulumdan sonra GitHub girişi de buradan yapılır.') }),
     el('div', { class: 'login-actions' },
       el('button', { class: 'btn primary', type: 'button', text: error ? T('Yeniden dene') : T("GitHub Copilot'u kur"), onclick: start }),
@@ -2689,10 +2689,47 @@ loadCommands();
 
 // ---------- Ayarlar ----------
 // Sol üstteki dişli: uygulama seçenekleri (masaüstü uygulaması, kısayol, otomatik başlatma), Claude ve Copilot
-// ayarları, yerel LLM, skill klasörleri ve eski oturumların temizliği (bkz. src/settings.js).
+// ayarları, yerel LLM, skill klasörleri, proxy ve eski oturumların temizliği (bkz. src/settings.js).
+// Pencere Bağlantılar ile aynı düzendedir: solda gruplu ve aranabilir liste, sağda seçili bölüm (bkz. drawRail).
+// Yeni bir bölüm eklerken adını SETTINGS_TABS'a, kimliğini SETTINGS_GROUPS'taki bir gruba, çizen işlevi de
+// renderSettings içindeki eşlemeye yazın; gruba yazılmazsa "Diğer" grubunda çıkar.
 const settingsDlg = $('#settingsDialog');
-const settingsUi = { tab: 'app', data: null, busy: false, note: null };
-const SETTINGS_TABS = [['app', () => T('Uygulama')], ['kisisel', () => T('Kişisel')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['mcp', () => T('MCP sunucuları')], ['skills', () => T('Skill\'ler')], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
+const settingsUi = { tab: 'app', filter: '', data: null, busy: false, note: null };
+const SETTINGS_TABS = [['app', () => T('Uygulama')], ['kisisel', () => T('Kişisel')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['mcp', () => T('MCP sunucuları')], ['skills', () => T('Skill\'ler')], ['proxy', () => 'Proxy'], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
+const SETTINGS_GROUPS = [
+  [() => T('Genel'), ['app', 'kisisel']],
+  [() => T('Yapay zekâ'), ['copilot', 'local', 'motorlar']],
+  [() => T('Araçlar'), ['mcp', 'skills']],
+  [() => T('Ağ'), ['proxy']],
+  [() => T('Veri'), ['sessions', 'backup']],
+  [() => T('Rapor'), ['benefit']],
+];
+// Bölümün altındaki küçük not (Bağlantılar'daki gibi); notu olmayan bölümde satır görünmez
+const SETTINGS_FOOT = {
+  proxy: () => T('Bu ayar yalnızca Atölye\'nin başlattığı GitHub Copilot oturumlarına uygulanır; yerel LLM oturumları ve diğer programlar etkilenmez. Parola dosyada düz metin olarak durur, tarayıcıya geri gönderilmez ve kayıtlara yazılmaz.'),
+};
+const settingName = (id) => SETTINGS_TABS.find(([tab]) => tab === id)?.[1]() || id;
+// Kurulu mu? Yalnızca durumu olan bölümde (Proxy) başlıkta gösterilir; ötekilerde durum yoktur (null)
+const settingState = (id) => (id === 'proxy' && proxyUi.status ? Boolean(proxyUi.status.configured) : null);
+function settingGroups() {
+  const all = SETTINGS_TABS.map(([id]) => id);
+  const groups = SETTINGS_GROUPS.map(([name, ids]) => [name(), ids.filter((id) => all.includes(id))]);
+  const rest = all.filter((id) => !SETTINGS_GROUPS.some(([, ids]) => ids.includes(id)));
+  if (rest.length) groups.push([T('Diğer'), rest]);
+  return groups.filter(([, ids]) => ids.length);
+}
+function selectSetting(id) {
+  settingsUi.tab = id;
+  settingsUi.note = null;
+  renderSettings();
+  $('#settingsBody').scrollTop = 0;
+  $('#settingsTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+}
+function renderSettingsNav() {
+  drawRail({ nav: $('#settingsTabs'), jump: $('#settingsJump'), groups: settingGroups(), filter: settingsUi.filter, current: settingsUi.tab,
+    name: settingName, select: selectSetting, empty: T('Eşleşen ayar yok.') });
+}
+wireRail({ filter: $('#settingsFilter'), nav: $('#settingsTabs'), jump: $('#settingsJump'), setFilter: (v) => { settingsUi.filter = v; }, draw: renderSettingsNav, select: selectSetting });
 const sField = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint && el('small', { text: hint }));
 const sInput = (value, attrs = {}) => { const i = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', ...attrs }); i.value = value || ''; return i; };
 const sNote = (text, kind = '') => el('div', { class: `links-result ${kind}`, text });
@@ -2702,13 +2739,20 @@ async function loadSettings() {
   settingsUi.data = await fetch('/api/settings').then((r) => r.json()).catch(() => null);
 }
 function renderSettings() {
-  $('#settingsTabs').replaceChildren(...SETTINGS_TABS.map(([id, name]) => el('button', { type: 'button', class: 'links-tab', role: 'tab', 'aria-selected': String(id === settingsUi.tab), text: name(), onclick: () => { settingsUi.tab = id; settingsUi.note = null; renderSettings(); } })));
-  // Sekmeler sığmayınca yatay kayar: seçili sekme görünür kalsın
-  $('#settingsTabs [aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (!SETTINGS_TABS.some(([id]) => id === settingsUi.tab)) settingsUi.tab = SETTINGS_TABS[0][0];
+  renderSettingsNav();
   const body = $('#settingsBody');
-  if (!settingsUi.data) { body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err')); return; }
-  const parts = { app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, mcp: settingsMcp, skills: settingsSkills, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
+  $('#settingsNote').textContent = '';
+  if (!settingsUi.data) {
+    drawRailHead($('#settingsHead'), { title: settingName(settingsUi.tab) });
+    body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err'));
+    return;
+  }
+  const parts = { app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, mcp: settingsMcp, skills: settingsSkills, proxy: settingsProxy, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
   body.replaceChildren(...[...parts.flat(), settingsUi.note && sNote(settingsUi.note.text, settingsUi.note.kind)].filter(Boolean));
+  // Başlık içerikten sonra çizilir: bölüm çizilirken okunan durum (Proxy kurulu mu) başlıkta da görünsün
+  drawRailHead($('#settingsHead'), { group: settingGroups().find(([, ids]) => ids.includes(settingsUi.tab))?.[0], title: settingName(settingsUi.tab), state: settingState(settingsUi.tab) });
+  $('#settingsNote').textContent = SETTINGS_FOOT[settingsUi.tab]?.() || '';
 }
 const setNote = (text, kind = '') => { settingsUi.note = text ? { text, kind } : null; renderSettings(); };
 
@@ -2938,6 +2982,85 @@ function settingsCopilot() {
       if (r.status) settingsUi.data.copilot = r.status;
       setNote(r.ok ? T('Kaydedildi. Yeni açılan oturumlarda geçerli olur.') : r.error, r.ok ? 'ok' : 'err');
     } })),
+  ];
+}
+
+// Proxy (kurumsal ağ). Eskiden Bağlantılar penceresindeydi; bir bağlantı değil bu bilgisayarın ağ ayarı olduğu için
+// buraya alındı (sunucu: src/proxy.js). Durum pencere her açıldığında sunucudan okunur.
+const proxyUi = { status: null, loading: false, result: null, show: null };
+function settingsProxy() {
+  if (!proxyUi.status) {
+    if (!proxyUi.loading) {
+      proxyUi.loading = true;
+      fetch('/api/proxy').then((r) => r.json()).catch(() => ({})).then((st) => {
+        proxyUi.status = st || {};
+        proxyUi.loading = false;
+        if (settingsUi.tab === 'proxy' && settingsDlg.open) renderSettings();
+      });
+    }
+    return [sNote(T('Yükleniyor…'))];
+  }
+  const st = proxyUi.status;
+  const address = el('input', { type: 'text', value: st.address || '', placeholder: 'proxy.sirket.com:8080', spellcheck: 'false', autocomplete: 'off' });
+  const username = el('input', { type: 'text', value: st.username || '', placeholder: T('gerekmiyorsa boş bırakın'), spellcheck: 'false', autocomplete: 'off' });
+  const password = secretInput(st.hasPassword, T('gerekmiyorsa boş bırakın'));
+  const noProxy = el('input', { type: 'text', value: st.noProxy || 'localhost,127.0.0.1', placeholder: 'localhost,127.0.0.1,.sirket.com', spellcheck: 'false', autocomplete: 'off' });
+  const result = el('div', { class: 'links-result' });
+  const show = (r) => {
+    proxyUi.result = r;
+    result.hidden = !r;
+    if (!r) return;
+    result.className = `links-result ${r.ok ? 'ok' : r.pending ? '' : 'err'}`;
+    result.replaceChildren(el('div', { text: r.pending ? T('Proxy sınanıyor…') : r.ok ? T('Proxy çalışıyor: GitHub\'a ulaşılabiliyor. Yeni açtığınız Copilot oturumları bu ayarı kullanır.') : T('Olmadı: {error}', { error: r.error }) }));
+    if (!r.ok && !r.pending) result.append(askErrorButton(T('Proxy ayarını yapma'), r.error));
+  };
+  // Sonuç o an ekranda duran forma yazılır: sınama sürerken başka bölüme bakılıp dönülürse "sınanıyor"da takılı kalmaz.
+  // Sonuç formun altındadır; sınama bitince görünür yere kaydırılır.
+  proxyUi.show = (r) => { show(r); requestAnimationFrame(() => { if (result.isConnected) result.scrollIntoView({ block: 'nearest' }); }); };
+  // Sınama, kaydetmeden formdaki değerlerle yapılır
+  const runTest = async () => {
+    proxyUi.show({ pending: true });
+    const r = await fetch(`/api/proxy/test?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ address: address.value, username: username.value, password: secretValue(password) }) })
+      .then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
+    proxyUi.show(r);
+  };
+  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet ve sına'), onclick: async () => {
+    saveBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/proxy?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ address: address.value, username: username.value, password: secretValue(password), noProxy: noProxy.value }) });
+      const data = await res.json();
+      if (!res.ok) return show({ ok: false, error: data.error });
+      proxyUi.status = data;
+      await runTest();
+      // Başlıktaki durum ve "kaldır" düğmesi güncellensin; sonuç yeni çizilen formda da gösterilir
+      if (settingsUi.tab === 'proxy') { renderSettings(); proxyUi.show(proxyUi.result); }
+    } finally { saveBtn.disabled = false; }
+  } });
+  const removeBtn = el('button', { class: 'btn ghost', type: 'button', text: T('Proxy ayarını kaldır'), onclick: async () => {
+    if (!confirm(T('Proxy ayarı ve kayıtlı parola silinsin mi?'))) return;
+    proxyUi.status = await fetch('/api/proxy', { method: 'DELETE' }).then((r) => r.json()).catch(() => null);
+    proxyUi.result = null;
+    renderSettings();
+  } });
+  show(proxyUi.result);
+  return [
+    el('ol', { class: 'links-steps' },
+      el('li', { text: T('Şirket ağınız internete bir proxy üzerinden çıkıyorsa GitHub Copilot bu bilgiler olmadan sunucularına ulaşamaz; oturumlar yavaş açılır ya da "zaman aşımı" hatası verir. Bu ayar yalnızca Copilot içindir; yerel LLM oturumları etkilenmez.') }),
+      el('li', { text: T('Proxy adresini, kullanıcı adını ve parolayı BT ekibinizden ya da şirket içi kurulum dokümanınızdan alın. Kullanıcı adındaki @ gibi özel karakterleri olduğu gibi yazın; Atölye gerekli dönüşümü kendisi yapar.') }),
+      el('li', { text: T('"Proxy kullanılmayacak adresler" alanına şirket içi adresleri yazın (ör. .sirket.com); bunlara proxy olmadan gidilir.') }),
+      el('li', { text: T('"Kaydet ve sına" deyin, sonra yeni bir Copilot oturumu açın.') })),
+    st.source === 'system' ? el('div', { class: 'links-result', text: T('Bu bilgisayarda genel bir proxy ayarı (HTTPS_PROXY) bulundu ve form onunla dolduruldu. "Kaydet ve sına" derseniz Atölye\'ye yalnızca Copilot için kaydedilir.') }) : null,
+    el('label', { class: 'links-field' }, el('span', { text: T('Proxy adresi') }), address),
+    el('label', { class: 'links-field' }, el('span', { text: T('Kullanıcı adı') }), username),
+    el('label', { class: 'links-field' }, el('span', { text: T('Parola') }), password, st.file ? savedWhere(T('Kayıt yeri: {file}', { file: st.file })) : null),
+    el('label', { class: 'links-field' }, el('span', { text: T('Proxy kullanılmayacak adresler') }), noProxy, el('small', { text: T('Virgülle ayırın. localhost ve 127.0.0.1 her zaman eklenir.') })),
+    el('div', { class: 'links-actions' }, saveBtn,
+      el('button', { class: 'btn', type: 'button', text: T('Sına'), title: T('Kaydetmeden, formdaki bilgilerle proxy üzerinden GitHub\'a ulaşılabildiğini denetler'), onclick: runTest }),
+      st.configured ? removeBtn : null,
+      el('button', { class: 'btn ghost links-help', type: 'button', text: T('Yapay zekâdan yardım al'), onclick: () => askAi(T('Şirket ağında proxy ayarı yapmam gerekiyor ve teknik biri değilim. Proxy nedir, adresini ve kullanıcı bilgilerini kimden öğrenirim, HTTPS_PROXY ve NO_PROXY ne işe yarar? Adım adım, sade bir dille anlat.')) })),
+    result,
   ];
 }
 
@@ -3835,12 +3958,16 @@ $('#settingsBtn').onclick = async () => {
   settingsUi.motorlar = null; // motor listesi her açılışta sunucudan okunur
   settingsUi.mcp = null; // MCP sunucuları da
   settingsUi.mcpDraft = null;
+  Object.assign(proxyUi, { status: null, result: null }); // proxy ayarı da
   benefitUi.status = null;
   settingsUi.gecis = null;
   settingsUi.gecisDurum = null;
+  $('#settingsFilter').value = '';
+  settingsUi.filter = '';
   [settingsUi.update] = await Promise.all([fetch('/api/update').then((r) => r.json()).catch(() => null), loadSettings(), loadEngines(true)]);
   renderSettings();
   settingsDlg.showModal();
+  $('#settingsTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
 };
 $('#settingsClose').onclick = () => settingsDlg.close();
 settingsDlg.addEventListener('click', (e) => { if (e.target === settingsDlg) settingsDlg.close(); });
@@ -4422,14 +4549,14 @@ const ROLES = {
   analist: {
     name: () => T('Analist'),
     work: 'ask',
-    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 's3', 'tarayici', 'chrome', 'fikirhane', 'repo', 'proxy'],
+    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 's3', 'tarayici', 'chrome', 'fikirhane', 'repo'],
     emptyProject: 'analistProject',
     emptyGeneral: 'analistGeneral',
   },
   gelistirici: {
     name: () => T('Geliştirici'),
     work: 'agent',
-    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 'jenkins', 'fortify', 'sonarqube', 'weblogic', 's3', 'tarayici', 'chrome', 'fikirhane', 'tomcat', 'repo', 'proxy'],
+    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 'jenkins', 'fortify', 'sonarqube', 'weblogic', 's3', 'tarayici', 'chrome', 'fikirhane', 'tomcat', 'repo'],
     emptyProject: 'project',
     emptyGeneral: 'general',
   },
@@ -4625,10 +4752,68 @@ function renderLinksBadge() {
   badge.textContent = String(n);
 }
 
+// ---------- Solda gruplu liste: Bağlantılar ve Ayarlar pencerelerinin ortak parçası ----------
+// Gruplu, aranabilir ve ok tuşlarıyla gezilen liste, dar ekrandaki açılır kutu ve sağdaki bölüm başlığı iki pencerede
+// aynıdır. groups: [[grup adı, [kimlik…]]…]. state(id): true / false = durum noktası, null = noktasız satır (yeri
+// korunur); state hiç verilmezse listede nokta olmaz.
+function drawRail({ nav, jump, groups, filter, current, name, state, select, empty }) {
+  const q = filter.trim().toLocaleLowerCase('tr');
+  const hit = (s) => s.toLocaleLowerCase('tr').includes(q);
+  // Arama satır adında ve grup adında yapılır ("veri" yazınca Oracle ve PostgreSQL çıkar)
+  const shown = groups.map(([group, ids]) => [group, !q || hit(group) ? ids : ids.filter((id) => hit(name(id)))]).filter(([, ids]) => ids.length);
+  // Liste her çizimde yenilenir: kaydırma yeri ve klavye odağı korunur
+  const top = nav.scrollTop;
+  const focused = nav.contains(document.activeElement) ? document.activeElement.dataset.link : null;
+  nav.replaceChildren(...(shown.length ? shown.map(([group, ids]) => el('div', { class: 'links-group', role: 'group', 'aria-label': group },
+    el('div', { class: 'links-group-name', text: group }),
+    ...ids.map((id) => {
+      const on = state ? state(id) : null;
+      return el('button', { class: 'links-item', type: 'button', 'data-link': id, 'aria-current': id === current ? 'true' : null, title: on === null ? null : `${name(id)}: ${on ? T('Kurulu') : T('Kurulmadı')}`, onclick: () => select(id) },
+        state ? el('span', { class: `links-dot${on ? ' on' : on === null ? ' none' : ''}` }) : null, el('span', { class: 'links-item-name', text: name(id) }));
+    }))) : [el('div', { class: 'links-empty', text: empty })]));
+  nav.scrollTop = top;
+  if (focused) nav.querySelector(`[data-link="${focused}"]`)?.focus();
+  // Dar ekranda liste yerine açılır kutu
+  jump.replaceChildren(...groups.map(([group, ids]) => el('optgroup', { label: group }, ...ids.map((id) => {
+    const on = state ? state(id) : null;
+    return el('option', { value: id, text: `${on ? '● ' : on === null ? '' : '○ '}${name(id)}` });
+  }))));
+  jump.value = current;
+}
+// Sağdaki bölümün başlığı: grup adı, bölüm adı ve (durumu varsa) "Kurulu / Kurulmadı" etiketi
+function drawRailHead(head, { group, title, state = null }) {
+  head.replaceChildren(...[
+    el('div', { class: 'links-pane-title' }, group ? el('span', { class: 'links-pane-group', text: group }) : null, el('h3', { text: title })),
+    state === null ? null : el('span', { class: `links-pill${state ? ' on' : ''}`, text: state ? T('Kurulu') : T('Kurulmadı') }),
+  ].filter(Boolean));
+}
+// Arama kutusu, liste ve açılır kutunun olayları. draw yalnızca listeyi yeniden çizer; select bölümü açar.
+function wireRail({ filter, nav, jump, setFilter, draw, select }) {
+  filter.addEventListener('input', () => { setFilter(filter.value); draw(); });
+  filter.addEventListener('keydown', (e) => {
+    const first = nav.querySelector('.links-item');
+    if (e.key === 'Escape' && filter.value) { e.preventDefault(); filter.value = ''; setFilter(''); draw(); }
+    else if (e.key === 'ArrowDown' && first) { e.preventDefault(); first.focus(); }
+    else if (e.key === 'Enter' && first) { e.preventDefault(); select(first.dataset.link); }
+  });
+  // Listede ok tuşlarıyla gezilir; Enter ya da boşluk seçer
+  nav.addEventListener('keydown', (e) => {
+    const items = [...nav.querySelectorAll('.links-item')];
+    const at = items.indexOf(document.activeElement);
+    if (at < 0) return;
+    const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null;
+    if (to === null) return;
+    e.preventDefault();
+    if (to < 0) filter.focus();
+    else items[Math.min(to, items.length - 1)].focus();
+  });
+  jump.addEventListener('change', () => select(jump.value));
+}
+
 // ---------- Bağlantılar penceresi: solda gruplu liste, sağda seçili bağlantı ----------
 // Bağlantı sayısı arttıkça yatay sekme şeridi üç satıra bölünüyordu. Liste artık türüne göre gruplanır, aranır ve
 // her satırda kurulu olup olmadığı görünür. Yeni bir bağlantı eklerken kimliğini aşağıdaki gruplardan birine yazın;
-// yazılmazsa "Diğer" grubunda çıkar.
+// yazılmazsa "Diğer" grubunda çıkar. (Proxy bir bağlantı değil ağ ayarıdır: Ayarlar > Proxy.)
 const LINK_GROUPS = [
   [() => T('İş ve doküman'), ['jira', 'tempo', 'confluence']],
   [() => T('Kod ve kalite'), ['bitbucket', 'jenkins', 'fortify', 'sonarqube']],
@@ -4637,18 +4822,17 @@ const LINK_GROUPS = [
   [() => T('Dosya depolama'), ['s3']],
   [() => T('Test'), ['reportportal', 'testotomasyon', 'tarayici', 'chrome', 'fikirhane']],
   [() => T('İletişim'), ['outlook', 'teams']],
-  [() => T('Bu bilgisayar'), ['repo', 'proxy']],
+  [() => T('Bu bilgisayar'), ['repo']],
 ];
 links.filter = '';
-const linkName = (id) => (id === 'repo' ? T('İlk repom') : id === 'proxy' ? 'Proxy' : LINKS[id].name);
+const linkName = (id) => (id === 'repo' ? T('İlk repom') : LINKS[id].name);
 // Kurulu mu? "İlk repom" bir bağlantı değil, işlemdir: durumu yoktur (null)
 function linkState(id) {
   if (id === 'repo') return null;
-  if (id === 'proxy') return Boolean(proxyUi.status?.configured);
   return Boolean(links.status?.services?.[id]?.connected);
 }
 // Bu modda görünen bağlantılar
-const visibleLinks = () => roleTabs().filter((id) => id === 'repo' || id === 'proxy' || LINKS[id]);
+const visibleLinks = () => roleTabs().filter((id) => id === 'repo' || LINKS[id]);
 function linkGroups() {
   const visible = visibleLinks();
   const groups = LINK_GROUPS.map(([name, ids]) => [name(), ids.filter((id) => visible.includes(id))]);
@@ -4663,62 +4847,17 @@ function selectLink(id) {
   $('#linksTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
 }
 function renderLinksNav() {
-  const nav = $('#linksTabs');
   const groups = linkGroups();
-  const q = links.filter.trim().toLocaleLowerCase('tr');
-  const hit = (s) => s.toLocaleLowerCase('tr').includes(q);
-  // Arama bağlantı adında ve grup adında yapılır ("veri" yazınca Oracle ve PostgreSQL çıkar)
-  const shown = groups.map(([name, ids]) => [name, !q || hit(name) ? ids : ids.filter((id) => hit(linkName(id)))]).filter(([, ids]) => ids.length);
-  // Liste her çizimde yenilenir: kaydırma yeri ve klavye odağı korunur
-  const top = nav.scrollTop;
-  const focused = nav.contains(document.activeElement) ? document.activeElement.dataset.link : null;
-  nav.replaceChildren(...(shown.length ? shown.map(([name, ids]) => el('div', { class: 'links-group', role: 'group', 'aria-label': name },
-    el('div', { class: 'links-group-name', text: name }),
-    ...ids.map((id) => {
-      const on = linkState(id);
-      return el('button', { class: 'links-item', type: 'button', 'data-link': id, 'aria-current': id === links.tab ? 'true' : null, title: on === null ? null : `${linkName(id)}: ${on ? T('Kurulu') : T('Kurulmadı')}`, onclick: () => selectLink(id) },
-        el('span', { class: `links-dot${on ? ' on' : on === null ? ' none' : ''}` }), el('span', { class: 'links-item-name', text: linkName(id) }));
-    }))) : [el('div', { class: 'links-empty', text: T('Eşleşen bağlantı yok.') })]));
-  nav.scrollTop = top;
-  if (focused) nav.querySelector(`[data-link="${focused}"]`)?.focus();
+  drawRail({ nav: $('#linksTabs'), jump: $('#linksJump'), groups, filter: links.filter, current: links.tab,
+    name: linkName, state: linkState, select: selectLink, empty: T('Eşleşen bağlantı yok.') });
   const stateful = groups.flatMap(([, ids]) => ids).filter((id) => linkState(id) !== null);
   $('#linksSummary').textContent = T('{n} / {total} kurulu', { n: stateful.filter(linkState).length, total: stateful.length });
-  // Dar ekranda liste yerine açılır kutu
-  const jump = $('#linksJump');
-  jump.replaceChildren(...groups.map(([name, ids]) => el('optgroup', { label: name }, ...ids.map((id) => {
-    const on = linkState(id);
-    return el('option', { value: id, text: `${on ? '● ' : on === null ? '' : '○ '}${linkName(id)}` });
-  }))));
-  jump.value = links.tab;
 }
 function renderLinksHead() {
   const id = links.tab;
-  const on = linkState(id);
-  const group = linkGroups().find(([, ids]) => ids.includes(id))?.[0];
-  $('#linksHead').replaceChildren(...[
-    el('div', { class: 'links-pane-title' }, group ? el('span', { class: 'links-pane-group', text: group }) : null, el('h3', { text: linkName(id) })),
-    on === null ? null : el('span', { class: `links-pill${on ? ' on' : ''}`, text: on ? T('Kurulu') : T('Kurulmadı') }),
-  ].filter(Boolean));
+  drawRailHead($('#linksHead'), { group: linkGroups().find(([, ids]) => ids.includes(id))?.[0], title: linkName(id), state: linkState(id) });
 }
-$('#linksFilter').addEventListener('input', () => { links.filter = $('#linksFilter').value; renderLinksNav(); });
-$('#linksFilter').addEventListener('keydown', (e) => {
-  const first = $('#linksTabs .links-item');
-  if (e.key === 'Escape' && links.filter) { e.preventDefault(); $('#linksFilter').value = ''; links.filter = ''; renderLinksNav(); }
-  else if (e.key === 'ArrowDown' && first) { e.preventDefault(); first.focus(); }
-  else if (e.key === 'Enter' && first) { e.preventDefault(); selectLink(first.dataset.link); }
-});
-// Listede ok tuşlarıyla gezilir; Enter ya da boşluk seçer
-$('#linksTabs').addEventListener('keydown', (e) => {
-  const items = [...$('#linksTabs').querySelectorAll('.links-item')];
-  const at = items.indexOf(document.activeElement);
-  if (at < 0) return;
-  const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null;
-  if (to === null) return;
-  e.preventDefault();
-  if (to < 0) $('#linksFilter').focus();
-  else items[Math.min(to, items.length - 1)].focus();
-});
-$('#linksJump').addEventListener('change', () => selectLink($('#linksJump').value));
+wireRail({ filter: $('#linksFilter'), nav: $('#linksTabs'), jump: $('#linksJump'), setFilter: (v) => { links.filter = v; }, draw: renderLinksNav, select: selectLink });
 
 function renderLinks() {
   const services = links.status?.services || {};
@@ -4726,7 +4865,6 @@ function renderLinks() {
   renderLinksNav();
   renderLinksHead();
   if (links.tab === 'repo') return renderRepoTab();
-  if (links.tab === 'proxy') return renderProxyTab();
   if (links.tab === 'tarayici') return renderBrowserTab();
   if (links.tab === 'fikirhane') return renderFikirhaneTab();
   if (links.tab === 'chrome') return renderChromeTab();
@@ -4811,7 +4949,6 @@ function renderLinks() {
 $('#linksBtn').onclick = async () => {
   await loadLinks();
   repoUi.info = null; // Git ve Bitbucket durumu her açılışta yeniden okunur
-  proxyUi.status = await fetch('/api/proxy').then((r) => r.json()).catch(() => null);
   $('#linksFilter').value = '';
   links.filter = '';
   renderLinks();
@@ -4842,6 +4979,7 @@ const HELP_PROMPTS = {
 };
 function askAi(prompt) {
   linksDlg.close();
+  settingsDlg.close(); // Ayarlar > Proxy'deki yardım düğmeleri de buradan geçer
   newSession(state.config.generalDir || state.cwd);
   dom.input.value = prompt;
   autoGrow();
@@ -5050,78 +5188,6 @@ async function renderRepoTab() {
     requestAnimationFrame(() => { if (result.isConnected) result.scrollIntoView({ block: 'nearest' }); });
   }
   $('#linksNote').textContent = T('İndirme, bilgisayarınızdaki Git ile yapılır. Bitbucket bağlıysa kayıtlı API anahtarı yalnızca bu indirme için kullanılır; sonraki çekme/gönderme işlemlerinde Git kendi giriş penceresini açabilir.');
-}
-
-// ---------- Proxy (kurumsal ağ) ----------
-const proxyUi = { status: null, result: null };
-
-async function renderProxyTab() {
-  const body = $('#linksBody');
-  if (!proxyUi.status) {
-    body.replaceChildren(el('div', { class: 'links-result', text: T('Yükleniyor…') }));
-    proxyUi.status = await fetch('/api/proxy').then((r) => r.json()).catch(() => ({}));
-    if (links.tab !== 'proxy') return;
-  }
-  const st = proxyUi.status;
-  const address = el('input', { type: 'text', value: st.address || '', placeholder: 'proxy.sirket.com:8080', spellcheck: 'false', autocomplete: 'off' });
-  const username = el('input', { type: 'text', value: st.username || '', placeholder: T('gerekmiyorsa boş bırakın'), spellcheck: 'false', autocomplete: 'off' });
-  const password = secretInput(st.hasPassword, T('gerekmiyorsa boş bırakın'));
-  const noProxy = el('input', { type: 'text', value: st.noProxy || 'localhost,127.0.0.1', placeholder: 'localhost,127.0.0.1,.sirket.com', spellcheck: 'false', autocomplete: 'off' });
-  const result = el('div', { class: 'links-result' });
-  result.hidden = true;
-  const show = (r) => {
-    proxyUi.result = r;
-    result.hidden = !r;
-    if (!r) return;
-    result.className = `links-result ${r.ok ? 'ok' : r.pending ? '' : 'err'}`;
-    result.replaceChildren(el('div', { text: r.pending ? T('Proxy sınanıyor…') : r.ok ? T('Proxy çalışıyor: GitHub\'a ulaşılabiliyor. Yeni açtığınız Copilot oturumları bu ayarı kullanır.') : T('Olmadı: {error}', { error: r.error }) }));
-    if (!r.ok && !r.pending) result.append(askErrorButton(T('Proxy ayarını yapma'), r.error));
-  };
-  // Sınama, kaydetmeden formdaki değerlerle yapılır
-  const runTest = async () => {
-    show({ pending: true });
-    show(await fetch(`/api/proxy/test?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ address: address.value, username: username.value, password: secretValue(password) }) })
-      .then((x) => x.json()).catch((e) => ({ ok: false, error: e.message })));
-  };
-  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet ve sına'), onclick: async () => {
-    saveBtn.disabled = true;
-    try {
-      const res = await fetch(`/api/proxy?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ address: address.value, username: username.value, password: secretValue(password), noProxy: noProxy.value }) });
-      const data = await res.json();
-      if (!res.ok) return show({ ok: false, error: data.error });
-      proxyUi.status = data;
-      await runTest();
-      if (links.tab === 'proxy') renderLinks(); // sekmedeki nokta ve "sına / kaldır" düğmeleri güncellensin (sonuç korunur)
-    } finally { saveBtn.disabled = false; }
-  } });
-  const removeBtn = el('button', { class: 'btn ghost', type: 'button', text: T('Proxy ayarını kaldır'), onclick: async () => {
-    if (!confirm(T('Proxy ayarı ve kayıtlı parola silinsin mi?'))) return;
-    proxyUi.status = await fetch('/api/proxy', { method: 'DELETE' }).then((r) => r.json());
-    proxyUi.result = null;
-    renderLinks();
-  } });
-
-  body.replaceChildren(...[
-    el('ol', { class: 'links-steps' },
-      el('li', { text: T('Şirket ağınız internete bir proxy üzerinden çıkıyorsa GitHub Copilot bu bilgiler olmadan sunucularına ulaşamaz; oturumlar yavaş açılır ya da "zaman aşımı" hatası verir. Bu ayar yalnızca Copilot içindir; yerel LLM oturumları etkilenmez.') }),
-      el('li', { text: T('Proxy adresini, kullanıcı adını ve parolayı BT ekibinizden ya da şirket içi kurulum dokümanınızdan alın. Kullanıcı adındaki @ gibi özel karakterleri olduğu gibi yazın; Atölye gerekli dönüşümü kendisi yapar.') }),
-      el('li', { text: T('"Proxy kullanılmayacak adresler" alanına şirket içi adresleri yazın (ör. .sirket.com); bunlara proxy olmadan gidilir.') }),
-      el('li', { text: T('"Kaydet ve sına" deyin, sonra yeni bir Copilot oturumu açın.') })),
-    st.source === 'system' ? el('div', { class: 'links-result', text: T('Bu bilgisayarda genel bir proxy ayarı (HTTPS_PROXY) bulundu ve form onunla dolduruldu. "Kaydet ve sına" derseniz Atölye\'ye yalnızca Copilot için kaydedilir.') }) : null,
-    el('label', { class: 'links-field' }, el('span', { text: T('Proxy adresi') }), address),
-    el('label', { class: 'links-field' }, el('span', { text: T('Kullanıcı adı') }), username),
-    el('label', { class: 'links-field' }, el('span', { text: T('Parola') }), password, savedWhere(T('Kayıt yeri: {file}', { file: st.file }))),
-    el('label', { class: 'links-field' }, el('span', { text: T('Proxy kullanılmayacak adresler') }), noProxy, el('small', { text: T('Virgülle ayırın. localhost ve 127.0.0.1 her zaman eklenir.') })),
-    el('div', { class: 'links-actions' }, saveBtn,
-      el('button', { class: 'btn', type: 'button', text: T('Sına'), title: T('Kaydetmeden, formdaki bilgilerle proxy üzerinden GitHub\'a ulaşılabildiğini denetler'), onclick: runTest }),
-      st.configured ? removeBtn : null,
-      el('button', { class: 'btn ghost links-help', type: 'button', text: T('Yapay zekâdan yardım al'), onclick: () => askAi(T('Şirket ağında proxy ayarı yapmam gerekiyor ve teknik biri değilim. Proxy nedir, adresini ve kullanıcı bilgilerini kimden öğrenirim, HTTPS_PROXY ve NO_PROXY ne işe yarar? Adım adım, sade bir dille anlat.')) })),
-    result,
-  ].filter(Boolean));
-  show(proxyUi.result);
-  $('#linksNote').textContent = T('Bu ayar yalnızca Atölye\'nin başlattığı GitHub Copilot oturumlarına uygulanır; yerel LLM oturumları ve diğer programlar etkilenmez. Parola dosyada düz metin olarak durur, tarayıcıya geri gönderilmez ve kayıtlara yazılmaz.');
 }
 
 // ---------- Konuşmayı başka bir motora aktarma ----------
@@ -8371,7 +8437,7 @@ $('#checkUpdateBtn').onclick = async () => {
   }
   btn.textContent = u?.latest ? T('Güncel (sürüm {current})', u) : T('Şu an denetlenemedi');
   // Denetlenemediyse nedeni söylenir: şirket ağlarında GitHub'a çoğu zaman yalnızca proxy üzerinden çıkılır
-  if (!u?.latest) notice(T('Güncelleme denetlenemedi: GitHub\'a ulaşılamadı{reason}. Şirket ağındaysanız Bağlantılar > Proxy bölümünde proxy ayarını girin; Atölye denetimi onun üzerinden yapar. Olmazsa yeni paketi elle indirip içindeki Kur.bat ile kurabilirsiniz.', { reason: u?.reason ? ` (${u.reason})` : '' }));
+  if (!u?.latest) notice(T('Güncelleme denetlenemedi: GitHub\'a ulaşılamadı{reason}. Şirket ağındaysanız Ayarlar > Proxy bölümünde proxy ayarını girin; Atölye denetimi onun üzerinden yapar. Olmazsa yeni paketi elle indirip içindeki Kur.bat ile kurabilirsiniz.', { reason: u?.reason ? ` (${u.reason})` : '' }));
   setTimeout(() => { btn.textContent = label; }, 5000);
 };
 

@@ -173,7 +173,7 @@ function openTunnel(proxy, target, timeoutMs = 30_000) {
   });
 }
 
-/** HTTPS GET; yönlendirmeleri izler ve cevabı akış olarak verir. Proxy ayarlıysa (Bağlantılar > Proxy ya da sistem) onu kullanır. */
+/** HTTPS GET; yönlendirmeleri izler ve cevabı akış olarak verir. Proxy ayarlıysa (Ayarlar > Proxy ya da sistem) onu kullanır. */
 export async function httpsGet(url, env = process.env, redirects = 5, headers = {}) {
   const u = new URL(url);
   if (u.protocol !== 'https:') throw new Error('yalnızca https adreslerinden indirilir');

@@ -1109,7 +1109,7 @@ export function needsInstall(err) {
 
 // ---------- Arayüzden kurulum: "npm install -g @github/copilot" ----------
 // İlk kurulumda Copilot atlandıysa terminale dönmek gerekmesin diye. Yalnızca kullanıcı arayüzde onaylayınca çalışır.
-// Bağlantılar > Proxy'deki ayar ve işletim sisteminin sertifika deposu kullanılır (bkz. browser-check.js npmEnv).
+// Ayarlar > Proxy'deki ayar ve işletim sisteminin sertifika deposu kullanılır (bkz. browser-check.js npmEnv).
 const INSTALL_CMD = process.env.ATOLYE_COPILOT_INSTALL_CMD || 'npm install -g @github/copilot --no-audit --no-fund --loglevel=error';
 let install = { status: 'idle' }; // idle | running | done | failed
 const publicInstall = () => ({ status: install.status, error: install.error || null, version: install.version || null });
