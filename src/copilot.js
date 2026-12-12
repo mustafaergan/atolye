@@ -27,6 +27,7 @@ import { skillCommands } from './settings.js';
 import { ensureInstalled, spawnMotor } from './motorlar.js';
 import { acpServers } from './mcp-sunuculari.js';
 import * as izinler from './izinler.js';
+import { storeMu } from './dagitim.js';
 
 export const PROTOCOL_VERSION = 1;
 const isWin = process.platform === 'win32';
@@ -95,6 +96,10 @@ let detectCache = null;
  * Copilot CLI kurulu mu? Dosya bilinen yerlerden birinde bulunursa kurulu sayılır; sürüm ayrıca sorulur ama
  * cevap gecikirse (şirket ağında açılış denetimleri uzun sürebilir) bu "kurulu değil" anlamına gelmez.
  */
+/** Copilot CLI bulunamadığında gösterilen açıklama (motor seçicide ipucu, log). Store paketi kurmayı önermez. */
+export const bulunamadiMesaji = (env = process.env) => 'Copilot CLI bulunamadı (PATH ve bilinen kurulum klasörlerine bakıldı).'
+  + (storeMu(env) ? '' : ' Kurmak için: npm install -g @github/copilot');
+
 export function detectCopilot({ force = false } = {}) {
   if (!force && detectCache && Date.now() - detectCache.at < 60_000) return Promise.resolve(detectCache.value);
   if (force) resolvedCopilot = null;
@@ -107,7 +112,7 @@ export function detectCopilot({ force = false } = {}) {
       resolve(value);
     };
     if (exe && path.isAbsolute(exe) && !fs.existsSync(exe)) return done({ available: false, error: `Copilot CLI bulunamadı: ${exe}` });
-    if (!exe) return done({ available: false, error: 'Copilot CLI bulunamadı (PATH ve bilinen kurulum klasörlerine bakıldı). Kurmak için: npm install -g @github/copilot' });
+    if (!exe) return done({ available: false, error: bulunamadiMesaji() });
     const cb = (err, stdout, stderr) => {
       const out = `${stdout || ''}${stderr || ''}`.trim();
       const version = out.match(/\d+\.\d+\.\d+[\w.-]*/)?.[0]?.replace(/[.-]+$/, ''); // cümle sonundaki nokta sürüme dahil değil

@@ -28,6 +28,7 @@ const { claudeErisimi } = await import('../src/yedek/yedek.js');
 const { gecisGerekmez } = await import('../src/gecis/gecis.js');
 const { getSpend } = await import('../src/spend.js');
 const { createServer } = await import('../src/server.js');
+const { bulunamadiMesaji } = await import('../src/copilot.js');
 
 const port = 43000 + Math.floor(Math.random() * 2000);
 await createServer({ port, defaultCwd: tmp });
@@ -79,6 +80,13 @@ test('store: arayüzden kurulum uçları hiçbir şey kurmaz', async () => {
     assert.match(copilot.error, /başka bir programı kurmaz/);
     assert.equal((await api('/api/copilot/install')).status, 'idle', 'kurulum başlatılmadı');
   });
+});
+
+test('store: Copilot bulunamadı açıklaması kurulum komutu önermez', () => {
+  assert.match(bulunamadiMesaji({}), /Kurmak için: npm install -g @github\/copilot$/);
+  const store = bulunamadiMesaji({ ATOLYE_DAGITIM: 'store' });
+  assert.match(store, /^Copilot CLI bulunamadı/);
+  assert.doesNotMatch(store, /npm|Kurmak/);
 });
 
 test('store: hazır ajan kataloğu kurmaz ve kaldırmaz; arayüz kurulum düğmelerini ve notlarını göstermez', async () => {
