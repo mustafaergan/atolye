@@ -494,8 +494,9 @@ function aiName() {
 function engineOptions() {
   const cp = state.engines.copilot || {};
   return [
-    // Kurulu değilse seçicide yer almaz (kurulum Ayarlar > Motorlar'dan yapılır); açık oturum Copilot'taysa yine görünür
-    (cp.available || activeEngineKey() === 'copilot') && { key: 'copilot', engine: 'copilot', name: 'GitHub Copilot', label: cp.available ? 'GitHub Copilot' : T('GitHub Copilot (kurulu değil: kur…)'), title: cp.available ? `Copilot CLI ${cp.version || ''}` : cp.error || '' },
+    // Kurulu değilse seçicide yer almaz (kurulum Ayarlar > Motorlar'dan yapılır); açık oturum Copilot'taysa yine görünür.
+    // Store paketi kurmayı önermez: etiket yalnızca kurulu olmadığını söyler.
+    (cp.available || activeEngineKey() === 'copilot') && { key: 'copilot', engine: 'copilot', name: 'GitHub Copilot', label: cp.available ? 'GitHub Copilot' : isStore() ? T('GitHub Copilot (kurulu değil)') : T('GitHub Copilot (kurulu değil: kur…)'), title: cp.available ? `Copilot CLI ${cp.version || ''}` : cp.error || '' },
     ...localModels().map((m) => ({ key: `yerel:${m.id}`, engine: 'yerel', local: m.id, name: T('Yerel: {name}', { name: m.name }), label: T('Yerel: {name}', { name: m.name }), title: m.model })),
     ...acpMotors().map((m) => ({ key: `acp:${m.id}`, engine: 'acp', local: m.id, name: m.name, label: m.name, title: m.command })),
   ].filter(Boolean);

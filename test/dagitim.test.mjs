@@ -120,6 +120,8 @@ test('store: hazır ajan kataloğu kurmaz ve kaldırmaz; arayüz kurulum düğme
   assert.match(app, /a\.adres && !storeKipi\) actions\.push\(btn\(T\('Kurulum sayfası'\)/);
   assert.match(app, /text: \[!storeKipi && T\(a\.not\), neden, !a\.hazir && a\.kurKomutu\]/);
   assert.match(app, /!st\.npm && !storeKipi && sNote\(/);
+  // Motor seçici: Store'da kurulu olmayan Copilot'un etiketi kurulum önermez
+  assert.match(app, /isStore\(\) \? T\('GitHub Copilot \(kurulu değil\)'\) : T\('GitHub Copilot \(kurulu değil: kur…\)'\)/);
   // Ayarlar > Uygulama: Store'da "Güncellemeleri denetle" yok (güncellemeyi Store yapar)
   assert.match(app, /!isStore\(\) && el\('button', \{ type: 'button', class: 'btn ghost', text: T\('Güncellemeleri denetle'\)/);
 });

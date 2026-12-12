@@ -578,6 +578,7 @@ export const EN = {
   'Tümünün oturumlarını listele': 'List the sessions of all engines',
   'Oturum listesinde {n} motor daha gösteriliyor': '{n} more engine(s) shown in the session list',
   'GitHub Copilot (kurulu değil: kur…)': 'GitHub Copilot (not installed: install…)',
+  'GitHub Copilot (kurulu değil)': 'GitHub Copilot (not installed)',
   'Kurulum tamamlanamadı: {error}': 'The installation could not be completed: {error}',
   'Şirket ağı npm erişimini engelliyor olabilir: Ayarlar → Proxy bölümünü doldurup yeniden deneyin. Olmazsa bir terminalde şunu çalıştırın: npm install -g @github/copilot': 'The company network may be blocking npm: fill in Settings → Proxy and try again. If that fails, run this in a terminal: npm install -g @github/copilot',
   'GitHub Copilot bu bilgisayarda kurulu değil. Atölye sizin için kurabilir (npm ile indirilir; birkaç dakika sürebilir). Kurulumdan sonra GitHub girişi de buradan yapılır.': 'GitHub Copilot is not installed on this computer. Atölye can install it for you (downloaded with npm; it may take a few minutes). After the installation you also sign in to GitHub from here.',
