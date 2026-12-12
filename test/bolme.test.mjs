@@ -186,6 +186,8 @@ test('durdurma ve yeniden deneme: durdurulan görev sonuç göndermez; yeniden d
     const r = await t.runner.start(split([task(), task({ name: 'İkinci' })]));
     const id = r.run.id;
     t.m.answer(t.m.entries[0], 'Birinci bitti.', 'alt-1');
+    t.m.entries[1].agent.sessionId = 'alt-2';
+    t.m.emit(t.m.entries[1], { type: 'sdk', msg: { type: 'system', subtype: 'init', session_id: 'alt-2' } });
     await tick();
     await t.runner.stop(id);
     await tick();
@@ -196,6 +198,7 @@ test('durdurma ve yeniden deneme: durdurulan görev sonuç göndermez; yeniden d
 
     await t.runner.retry(id);
     assert.equal(t.m.opened.length, 3, 'yalnız durdurulan görev yeniden açılır');
+    assert.deepEqual([t.run(id).tasks[1].sessionId, t.run(id).tasks[1].earlier], [null, ['alt-2']], 'önceki oturum bölmeye ait kalır');
     assert.equal(t.run(id).status, 'running');
     t.m.answer(t.m.entries[2], 'İkinci bitti.', 'alt-3');
     await tick();

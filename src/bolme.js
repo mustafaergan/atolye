@@ -178,6 +178,9 @@ export function cleanSplit(input = {}) {
   return { name, goal: str(input.goal, GOAL_MAX), cwd, parent, tasks };
 }
 
+// Yeniden denenen alt görevin önceki oturumları: bölmeye ait kalır (arayüz onları sıradan oturum satırı olarak göstermez)
+const EARLIER_MAX = 5;
+const earlierOf = (t) => (Array.isArray(t?.earlier) ? t.earlier.filter((x) => typeof x === 'string' && x).map((x) => x.slice(0, 200)).slice(-EARLIER_MAX) : []);
 const newTask = (t) => ({ ...t, status: 'pending', sessionId: null, liveId: null, file: null, chars: 0, error: '', startedAt: 0, endedAt: 0 });
 
 /** Kayıttan okunan çalıştırmayı düzeltir; Atölye çalışırken kapandıysa süren görevler yarım kalmıştır */
@@ -194,6 +197,7 @@ export function loadSplitRun(r) {
       return {
         ...newTask(t), status: st, sessionId: str(old.sessionId, 200) || null, file: str(old.file, 1000) || null,
         chars: Number(old.chars) || 0, error: str(old.error, 400), startedAt: Number(old.startedAt) || 0, endedAt: Number(old.endedAt) || 0,
+        ...(earlierOf(old).length ? { earlier: earlierOf(old) } : {}),
       };
     });
     return {
@@ -317,7 +321,12 @@ export function createSplitRunner({
     if (active.has(key)) return { ok: false, error: 'running' };
     const slot = { entry: null, stopping: false, finish: null };
     active.set(key, slot);
-    patch(id, (r) => { Object.assign(r.tasks[i], { status: 'running', error: '', startedAt: now(), endedAt: 0, file: null, chars: 0, liveId: null }); });
+    patch(id, (r) => {
+      const t = r.tasks[i];
+      // Yeniden deneniyor: önceki oturum yeni oturumla değişir ama bölmeye ait kalır
+      if (t.sessionId) t.earlier = [...earlierOf(t).filter((x) => x !== t.sessionId), t.sessionId].slice(-EARLIER_MAX);
+      Object.assign(t, { status: 'running', error: '', startedAt: now(), endedAt: 0, file: null, chars: 0, liveId: null, sessionId: null });
+    });
     const end = (status, error = '') => {
       active.delete(key);
       patch(id, (r) => { Object.assign(r.tasks[i], { status, error: String(error || '').slice(0, 400), endedAt: now(), liveId: null }); });

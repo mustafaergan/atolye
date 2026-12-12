@@ -2131,7 +2131,7 @@ function renderSessions() {
     const k = pathKey(dir);
     // Akış adımlarının oturumları akışın altında toplanır (bkz. flowSidebar); kalanlar sıradan satırdır
     const flow = flowSidebar(dir, sessionRows(dir));
-    // Süren bölmenin alt ajanları da bölmenin altında toplanır (bkz. splitSidebar)
+    // Alt ajanların oturumları ana oturumun altında durur (bkz. splitSidebar)
     const split = splitSidebar(dir, flow.rest);
     flow.nodes.push(...split.nodes);
     const rows = split.rest;
@@ -2168,8 +2168,8 @@ function renderSessions() {
     }
     const showAll = state.expanded.has(k);
     // Aktif, çalışan ve favori oturumlar sınırın dışında kalsa da görünür
-    const visible = showAll ? rows : rows.filter((r, i) => i < SESSIONS_PER_PROJECT || r.run || r.draft || r.id === state.sessionId || isFavorite(r.id) || yaridaKaldi(r.id));
-    group.append(...visible.map(sessionRow));
+    const visible = showAll ? rows : rows.filter((r, i) => i < SESSIONS_PER_PROJECT || r.run || r.draft || r.id === state.sessionId || isFavorite(r.id) || yaridaKaldi(r.id) || split.pinned.has(r.id));
+    group.append(...visible.flatMap((r) => [sessionRow(r), ...(r.id ? split.children.get(r.id) || [] : [])]));
     if (rows.length > visible.length || showAll) {
       group.append(el('button', { class: 'more-btn', type: 'button',
         text: showAll ? T('Daha az göster') : T('{n} oturum daha', { n: rows.length - visible.length }),
@@ -7356,36 +7356,69 @@ function splitDot(t, i) {
   return el('span', { class: `flow-dot ${t.status}`, title: T(SPLIT_STATE[t.status] || SPLIT_STATE.pending) }, inner);
 }
 
-// ----- Kenar çubuğu: süren bölmenin alt ajanları bölmenin adı altında toplanır; biten bölmenin oturumları sıradan satırdır -----
+// ----- Kenar çubuğu: alt ajanların oturumları, başlatıldıkları ana oturumun satırının altında durur -----
+/**
+ * Bölmenin alt ajan oturumları hiçbir zaman sıradan oturum satırı olarak görünmez: akıştaki adımlar gibi bölmeye aittir ve
+ * ana oturumun satırının hemen altında, bölmenin başlığıyla toplanır. Süren bölme açık gelir; biten bölme kapalı gelir ve
+ * başlığına tıklanınca açılır (açık oturum bölmenin bir alt ajanıysa açık kalır). Ana oturum listede yoksa (silindi ya da
+ * motoru listelenmiyor) süren bölme klasörün başında kendi başlığıyla görünür.
+ * Dönen: nodes (ana oturumu listede olmayan bölmeler), children (ana oturum kimliği -> altına çizilecek satırlar),
+ * pinned (süren bölmesi olan ana oturumlar: "daha fazla" sınırına takılmaz), rest (sıradan satırlar).
+ */
 function splitSidebar(dir, rows) {
-  const mine = (state.splitRuns || []).filter((r) => samePath(r.cwd, dir) && splitLive(r));
-  if (!mine.length) return { nodes: [], rest: rows };
-  const here = splitOf(state.sessionId, state.liveId);
+  const mine = (state.splitRuns || []).filter((r) => samePath(r.cwd, dir));
+  const children = new Map();
+  const pinned = new Set();
+  if (!mine.length) return { nodes: [], children, pinned, rest: rows };
+  // Yeniden denenen alt görevin önceki oturumları (earlier) da bölmeye aittir
+  const isTask = (t, r) => (t.sessionId && r.id === t.sessionId) || (r.id && (t.earlier || []).includes(r.id)) || (t.liveId && (r.liveId === t.liveId || r.run?.liveId === t.liveId));
+  const rest = rows.filter((r) => !mine.some((run) => run.tasks.some((t) => isTask(t, r))));
+  const parents = new Set(rest.map((r) => r.id).filter(Boolean));
   const nodes = [];
-  const taken = new Set();
   for (const run of [...mine].reverse()) {
-    const key = `bolme:${run.id}`;
-    const closed = state.collapsed.has(key);
-    const done = run.tasks.filter((t) => t.status === 'done').length;
-    const liveOf = (t) => state.running.find((r) => (t.sessionId && r.sessionId === t.sessionId) || (t.liveId && r.liveId === t.liveId));
-    for (const r of rows) if (run.tasks.some((t) => (t.sessionId && r.id === t.sessionId) || (t.liveId && (r.liveId === t.liveId || r.run?.liveId === t.liveId)))) taken.add(r);
-    const asking = run.tasks.some((t) => t.status === 'running' && liveOf(t)?.waiting);
-    const toggle = (e) => { e.stopPropagation(); setCollapsed(key, !closed); renderSessions(); };
-    nodes.push(el('button', { class: `session-item flow-head ${closed && here?.run.id === run.id && here.index >= 0 ? 'active' : ''}`, type: 'button', title: T('{name}\nAna oturuma dönmek için tıklayın', { name: run.name }), onclick: () => openSplitPart(run, -1) },
-      el('span', { class: `p-chevron flow-chevron ${closed ? '' : 'open'}`, role: 'button', title: T(closed ? 'Aç' : 'Kapat'), 'aria-expanded': String(!closed), onclick: toggle }, icon(ICONS.chevron)),
-      el('span', { class: 's-job' }, icon(ICONS.split)), el('span', { class: 's-title', text: run.name }),
-      asking ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') }) : closed ? el('span', { class: 's-badge run', title: T('Çalışıyor') }, el('span', { class: 'spin' })) : null,
-      el('span', { class: 's-time', text: `${done}/${run.tasks.length}` })));
-    if (closed) continue;
-    run.tasks.forEach((t, i) => {
-      const live = liveOf(t);
-      nodes.push(el('button', { class: `session-item flow-item ${here?.run.id === run.id && here.index === i ? 'active' : ''}`, type: 'button', disabled: !(t.sessionId || t.liveId),
-        title: `${t.name}\n${splitTaskMeta(t)} · ${T(SPLIT_STATE[t.status] || SPLIT_STATE.pending)}`, onclick: () => openSplitPart(run, i) },
-        splitDot(t, i), el('span', { class: 's-title', text: t.name }),
-        live?.waiting && t.status === 'running' ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') }) : null));
-    });
+    const nested = parents.has(run.parent.sessionId);
+    if (!nested && !splitLive(run)) continue;
+    const block = splitBlock(run, nested);
+    if (!nested) { nodes.push(...block); continue; }
+    children.set(run.parent.sessionId, [...(children.get(run.parent.sessionId) || []), ...block]);
+    if (splitLive(run)) pinned.add(run.parent.sessionId);
   }
-  return { nodes, rest: rows.filter((r) => !taken.has(r)) };
+  return { nodes, children, pinned, rest };
+}
+
+/** Bir bölmenin kenar çubuğundaki satırları: başlık ve (açıksa) alt ajanlar */
+function splitBlock(run, nested) {
+  const key = `bolme:${run.id}`;
+  const live = splitLive(run);
+  const hereIdx = run.tasks.findIndex((t) => (state.sessionId && t.sessionId === state.sessionId) || (state.liveId && t.liveId === state.liveId));
+  // Anahtar kullanıcının varsayılanı değiştirdiğini gösterir: süren bölmede kapattığını, biten bölmede açtığını
+  const closed = hereIdx < 0 && (live ? state.collapsed.has(key) : !state.collapsed.has(key));
+  const done = run.tasks.filter((t) => t.status === 'done').length;
+  const liveOf = (t) => state.running.find((r) => (t.sessionId && r.sessionId === t.sessionId) || (t.liveId && r.liveId === t.liveId));
+  const asking = live && run.tasks.some((t) => t.status === 'running' && liveOf(t)?.waiting);
+  const failed = !live && (!run.compiled || run.tasks.some((t) => t.status !== 'done'));
+  const toggle = (e) => { e?.stopPropagation(); setCollapsed(key, !state.collapsed.has(key)); renderSessions(); };
+  const cls = nested ? 'split-nested' : '';
+  const out = [el('button', {
+    class: `session-item flow-head ${cls} ${closed && hereIdx >= 0 ? 'active' : ''}`, type: 'button',
+    title: nested ? T('{name}\nAlt ajanları göstermek ya da gizlemek için tıklayın', { name: run.name }) : T('{name}\nAna oturuma dönmek için tıklayın', { name: run.name }),
+    onclick: nested ? toggle : () => openSplitPart(run, -1),
+  },
+  el('span', { class: `p-chevron flow-chevron ${closed ? '' : 'open'}`, role: 'button', title: T(closed ? 'Aç' : 'Kapat'), 'aria-expanded': String(!closed), onclick: toggle }, icon(ICONS.chevron)),
+  el('span', { class: 's-job' }, icon(ICONS.split)), el('span', { class: 's-title', text: run.name }),
+  asking ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') })
+    : live && closed ? el('span', { class: 's-badge run', title: T('Çalışıyor') }, el('span', { class: 'spin' }))
+      : failed ? el('span', { class: 's-badge wait', title: T('Bölme tamamlanmadı; ana oturumdaki şeritten sürdürebilirsiniz'), text: '!' }) : null,
+  el('span', { class: 's-time', text: `${done}/${run.tasks.length}` }))];
+  if (closed) return out;
+  run.tasks.forEach((t, i) => {
+    const w = liveOf(t);
+    out.push(el('button', { class: `session-item flow-item ${cls} ${hereIdx === i ? 'active' : ''}`, type: 'button', disabled: !(t.sessionId || t.liveId),
+      title: `${t.name}\n${splitTaskMeta(t)} · ${T(SPLIT_STATE[t.status] || SPLIT_STATE.pending)}`, onclick: () => openSplitPart(run, i) },
+    splitDot(t, i), el('span', { class: 's-title', text: t.name }),
+    w?.waiting && t.status === 'running' ? el('span', { class: 's-badge wait', title: T('Onayınızı bekliyor'), text: T('onay') }) : null));
+  });
+  return out;
 }
 
 // ----- Oturumun üstündeki şerit: alt ajanların durumu ve bölmenin düğmeleri -----

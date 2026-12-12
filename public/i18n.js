@@ -1539,6 +1539,8 @@ export const EN = {
   'akışa-ekle': 'add-flow',
   "alt-ajanlara-böl": "split-into-subagents",
   "Bu oturumdaki işi aynı anda çalışan alt ajanlara böl": "Split the work in this session into sub-agents that run at the same time",
+  "{name}\nAlt ajanları göstermek ya da gizlemek için tıklayın": "{name}\nClick to show or hide the sub-agents",
+  "Bölme tamamlanmadı; ana oturumdaki şeritten sürdürebilirsiniz": "The split did not finish; you can continue it from the strip in the main session",
   "{name}\nAna oturuma dönmek için tıklayın": "{name}\nClick to go back to the main session",
   "Ana oturuma dön": "Back to the main session",
   "Alt ajanlar çalışıyor: {done}/{total} bitti": "Sub-agents are running: {done}/{total} finished",

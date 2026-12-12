@@ -890,9 +890,10 @@ yerel model ya da eklenen bir motor) ve kipini seçer, alt görev ekler ya da ç
 şey çalışmaz. Yapay zekâ işi bölemezse son isteğiniz tek alt görev olarak gelir ("Kendim böleceğim" ile boş form da açılır).
 
 Her alt görev ayrı bir oturumda çalışan bir **alt ajandır**: yalnızca kendi görevini, işin amacını ve diğer alt görevlerin
-adlarını görür; ana oturumun konuşmasını görmez. Sürerken alt ajanların oturumları kenar çubuğunda bölmenin adı altında
-toplanır, ana oturumun ve alt ajanların üstündeki şerit kaçının bittiğini gösterir; izin kartları her zamanki gibi size
-gelir. Hepsi bitince (biri hata verse de) bitenlerin son mesajları ana oturuma gönderilir ve oradaki yapay zekâ onları tek
+adlarını görür; ana oturumun konuşmasını görmez. Alt ajanların oturumları ayrı oturum satırı olarak görünmez: kenar
+çubuğunda başlatıldıkları ana oturumun hemen altında, bölmenin adıyla toplanır (sürerken açık, bitince kapalı gelir; başlığa
+tıklayınca açılır; yeniden denenen alt görevin eski oturumu da orada kalır). Ana oturumun ve alt ajanların üstündeki şerit
+kaçının bittiğini gösterir; izin kartları her zamanki gibi size gelir. Hepsi bitince (biri hata verse de) bitenlerin son mesajları ana oturuma gönderilir ve oradaki yapay zekâ onları tek
 sonuçta derler; çıktıların tamamı `~/.atolye/bolmeler/<kimlik>/` altında dosya olarak da durur. Ana oturumda o sırada bir
 iş sürüyorsa bitmesi beklenir. **Durdur** süren alt ajanları keser; ardından şeritteki **Kalanları yeniden dene** yalnızca
 bitmeyenleri yeniden çalıştırır, **Bitenleri gönder** bitenlerin sonuçlarını beklemeden ana oturuma yollar.
