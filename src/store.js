@@ -16,6 +16,7 @@ import path from 'node:path';
 import { loadJob } from './jobs.js';
 import { loadFlow, loadRun, MAX_FLOWS, MAX_RUNS } from './akis.js';
 import { loadSplitRun, MAX_SPLIT_RUNS } from './bolme.js';
+import { normalizeOrkestra } from './orkestra.js';
 
 const DIR = path.join(os.homedir(), '.atolye');
 // ATOLYE_STATE_FILE: testlerde gerçek proje listesine dokunmamak için
@@ -69,12 +70,14 @@ function normalize(d = {}) {
   const flowRuns = (Array.isArray(d.flowRuns) ? d.flowRuns : []).map(loadRun).filter(Boolean).slice(-MAX_RUNS);
   // Alt ajanlara bölmeler (bkz. bolme.js)
   const splitRuns = (Array.isArray(d.splitRuns) ? d.splitRuns : []).map(loadSplitRun).filter(Boolean).slice(-MAX_SPLIT_RUNS);
+  // Orkestrasyonla açılmış oturumların kimlikleri (bkz. orkestra.js): yeniden açılınca da master olarak çalışsınlar
+  const orkestraOturumlar = [...new Set(strings(d.orkestraOturumlar))].slice(-2000);
   // Kapalı gruplar: klasör anahtarları ve kenar çubuğunda kapatılan akış ve bölme çalıştırmaları ("akis:<kimlik>",
   // "bolme:<kimlik>"; çalıştırması artık olmayanlar atılır)
   const runIds = new Set(flowRuns.map((r) => r.id));
   const splitIds = new Set(splitRuns.map((r) => r.id));
   const collapsed = [...new Set(strings(d.collapsed))].filter((k) => (!k.startsWith(FLOW_KEY) || runIds.has(k.slice(FLOW_KEY.length))) && (!k.startsWith(SPLIT_KEY) || splitIds.has(k.slice(SPLIT_KEY.length))));
-  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns, splitRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar) };
+  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns, splitRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar), orkestra: normalizeOrkestra(d.orkestra), orkestraOturumlar };
 }
 
 // ---------- Kişiselleştirme (Ayarlar > Kişisel) ----------
@@ -85,7 +88,7 @@ function normalize(d = {}) {
 export const KISISEL_VARSAYILAN = Object.freeze({ acilis: 'son', motor: '', klasor: 'secili', izin: 'default' });
 export function normalizeKisisel(k) {
   const v = k && typeof k === 'object' ? k : {};
-  const motor = typeof v.motor === 'string' && /^(copilot|(yerel|acp):[\w.-]{1,64})$/.test(v.motor) ? v.motor : '';
+  const motor = typeof v.motor === 'string' && /^(copilot|orkestra|(yerel|acp):[\w.-]{1,64})$/.test(v.motor) ? v.motor : '';
   const klasor = v.klasor === 'klasorsuz' || (typeof v.klasor === 'string' && v.klasor.length <= 1024 && path.isAbsolute(v.klasor)) ? v.klasor : 'secili';
   return {
     acilis: v.acilis === 'yeni' ? 'yeni' : 'son',
@@ -141,6 +144,21 @@ export class StateStore {
     this.data.kisisel = normalizeKisisel({ ...this.data.kisisel, ...(k && typeof k === 'object' ? k : {}) });
     this.#save(true);
     return this.data.kisisel;
+  }
+
+  // ---------- Orkestrasyon (bkz. orkestra.js) ----------
+  setOrkestra(o) {
+    this.data.orkestra = normalizeOrkestra(o);
+    this.#save(true);
+    return this.data.orkestra;
+  }
+  isOrkestraSession(sessionId) {
+    return Boolean(sessionId) && this.data.orkestraOturumlar.includes(sessionId);
+  }
+  addOrkestraSession(sessionId) {
+    if (!sessionId || this.isOrkestraSession(sessionId)) return;
+    this.data.orkestraOturumlar = [...this.data.orkestraOturumlar, sessionId].slice(-2000);
+    this.#save(true);
   }
 
   // ---------- Kapanış kaydı ----------

@@ -929,6 +929,33 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 }
 .engine-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .engine-row.active .engine-name { font-weight: 600; }
+/* Orkestrasyon satırı (bkz. app.js pickOrkestra) ve oturumdaki plan kartı */
+.engine-orkestra { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0; }
+.engine-gear { background: none; border: 0; border-left: 1px solid var(--border); color: var(--text-3); padding: 0; }
+.engine-gear:hover { color: var(--text); }
+.engine-gear svg { width: 15px; height: 15px; }
+.e-icon.e-orkestra { color: var(--accent); }
+.orkestra-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; background: var(--surface); font-size: 13.5px; }
+.notice.orkestra-card { display: block; border: 0; padding: 8px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; }
+.orkestra-baslik { display: flex; align-items: center; gap: 8px; }
+.orkestra-amac { color: var(--text-2); }
+.orkestra-gorevler { display: flex; flex-direction: column; gap: 6px; }
+.orkestra-gorev { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.orkestra-gorev summary { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 7px 10px; cursor: pointer; list-style: none; }
+.orkestra-gorev summary::-webkit-details-marker { display: none; }
+.orkestra-kime { flex: none; color: var(--text-3); font-size: 12.5px; }
+.orkestra-istem { padding: 0 10px 9px; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.orkestra-ham > summary { cursor: pointer; color: var(--text-3); font-size: 12.5px; }
+.orkestra-hint { color: var(--text-3); font-size: 12.5px; line-height: 1.45; }
+.orkestra-hint.warn { color: var(--warn); }
+.orkestra-dugmeler { display: flex; flex-wrap: wrap; gap: 8px; }
+.orkestra-isci { border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; display: flex; flex-direction: column; gap: 8px; }
+.orkestra-isci.on { background: var(--surface-2); }
+.orkestra-isci-ad { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13.5px; }
+.orkestra-isci-ad input, .orkestra-yazar input { accent-color: var(--accent); flex: none; margin: 0; }
+.orkestra-isci-ayar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding-left: 25px; }
+.orkestra-isci-ayar > input { flex: 1; min-width: 200px; font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+.orkestra-yazar { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); cursor: pointer; white-space: nowrap; }
 .engine-all { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 8px 8px; font-size: 12.5px; color: var(--text-2); cursor: pointer; }
 .engine-all > span:first-child { flex: 1; padding: 8px 8px 7px; text-align: right; }
 .engine-all .engine-check { border-left-color: transparent; }

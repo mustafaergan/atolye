@@ -10,6 +10,9 @@
 // Türkçe metin anahtardır; İngilizce karşılığı aşağıdadır (bkz. public/i18n.js).
 export const EN = {
   'Adsız oturum': 'Untitled session',
+  'Orkestrasyon kurulu değil. Ayarlar > Orkestrasyon bölümünden bir master ve en az bir işçi seçin.': 'Orchestration is not set up. Choose a master and at least one worker under Settings > Orchestration.',
+  'Orkestrasyonda seçili bir motor artık yok. Ayarlar > Orkestrasyon bölümünden düzeltin.': 'An engine chosen for orchestration no longer exists. Fix it under Settings > Orchestration.',
+  'Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo ya da veritabanı) açık ve yerel bir işçi seçili: işçinin çıktısı master\'a gider. Master\'ı yerel bir model yapın ya da yerel işçiyi çıkarın (Ayarlar > Orkestrasyon).': 'A connection that is only read by the local model (Outlook, Teams, Tempo or a database) is on and a local worker is chosen: the worker\'s output goes to the master. Make the master a local model or remove the local worker (Settings > Orchestration).',
   'Fayda analizi için Ayarlar > Yerel LLM bölümünden bir model ekleyin.': 'Add a model under Settings > Local LLM to run the benefit analysis.',
   'Bir fayda analizi zaten sürüyor.': 'A benefit analysis is already running.',
   'Özet için yerel model ya da oturum bulunamadı.': 'No local model or session was found for the summary.',

@@ -183,6 +183,9 @@ const EARLIER_MAX = 5;
 const earlierOf = (t) => (Array.isArray(t?.earlier) ? t.earlier.filter((x) => typeof x === 'string' && x).map((x) => x.slice(0, 200)).slice(-EARLIER_MAX) : []);
 const newTask = (t) => ({ ...t, status: 'pending', sessionId: null, liveId: null, file: null, chars: 0, error: '', startedAt: 0, endedAt: 0 });
 
+// Orkestrasyon turu (bkz. orkestra.js): çalıştırma master'ın planından başlatıldıysa kaçıncı tur olduğu ve tur sınırı
+const orkestraOf = (o) => (o && typeof o === 'object' && Number(o.tur) >= 1 ? { tur: Math.floor(Number(o.tur)), enCok: Math.max(Math.floor(Number(o.tur)), Math.floor(Number(o.enCok)) || 1) } : null);
+
 /** Kayıttan okunan çalıştırmayı düzeltir; Atölye çalışırken kapandıysa süren görevler yarım kalmıştır */
 export function loadSplitRun(r) {
   try {
@@ -203,6 +206,7 @@ export function loadSplitRun(r) {
     return {
       id: r.id, ...def, tasks, lang: r.lang === 'en' ? 'en' : 'tr', mode: runMode(r.mode), dir: str(r.dir, 1000), status,
       error: str(r.error, 400), compiled: Boolean(r.compiled), startedAt: Number(r.startedAt) || 0, endedAt: Number(r.endedAt) || 0,
+      ...(orkestraOf(r.orkestra) ? { orkestra: orkestraOf(r.orkestra) } : {}),
     };
   } catch {
     return null;
@@ -264,6 +268,9 @@ export function createSplitRunner({
   timer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return () => clearTimeout(t); },
 }) {
   const active = new Map(); // `${runId}:${i}` -> { entry, stopping, finish }
+  // Orkestrasyonun kancaları (bkz. orkestra.js): compileMessage(run, readOutput) ana oturuma giden mesajı değiştirir,
+  // beforeCompile(run, entry) mesaj gönderilmeden hemen önce, onEnded(run) çalıştırma sonuç göndermeden bitince çağrılır
+  const hooks = {};
   const pending = new Map(); // ana oturumun boşalmasını bekleyen derleme: run id -> iptal işlevi
 
   const get = (id) => store.splitRuns().find((r) => r.id === id) || null;
@@ -294,6 +301,23 @@ export function createSplitRunner({
     }
   }
 
+  // Orkestrasyon turunda dosya değiştiren (Agent) alt görevler sırayla çalışır: biri bitince sıradaki başlar. Okuyan
+  // (Ask) alt görevler ve olağan bölmenin bütün alt görevleri aynı anda başlar.
+  const serial = (run) => Boolean(run?.orkestra);
+  const failed = (err) => log.error?.(`[bölme] ${err?.message || err}`);
+  function launchMany(id, indices) {
+    const run = get(id);
+    const first = serial(run) ? indices.find((i) => run.tasks[i].work === 'agent') : -1;
+    return Promise.all(indices.filter((i) => !serial(run) || run.tasks[i].work !== 'agent' || i === first).map((i) => launchTask(id, i).catch(failed)));
+  }
+  function launchNext(id) {
+    const run = get(id);
+    if (!serial(run) || run.tasks.some((t) => t.status === 'stopped')) return;
+    if (run.tasks.some((t, i) => t.work === 'agent' && active.has(slotKey(id, i)))) return;
+    const i = run.tasks.findIndex((t) => t.work === 'agent' && t.status === 'pending');
+    if (i >= 0) launchTask(id, i).catch(failed);
+  }
+
   /** Görevlerden hiçbiri sürmüyorsa çalıştırmayı sonlandırır: biten görev varsa sonuçlar ana oturuma gönderilir */
   function settle(id) {
     const run = get(id);
@@ -310,6 +334,7 @@ export function createSplitRunner({
       if (r.status === 'error' && !r.error) r.error = r.tasks.find((t) => t.error)?.error || '';
     });
     log.log?.(`[bölme] "${run.name}" sona erdi: ${get(id)?.status}`);
+    if (!get(id)?.compiled) hooks.onEnded?.(get(id));
   }
 
   /** i. alt görevi başlatır (bitişi beklenmez) */
@@ -331,6 +356,7 @@ export function createSplitRunner({
       active.delete(key);
       patch(id, (r) => { Object.assign(r.tasks[i], { status, error: String(error || '').slice(0, 400), endedAt: now(), liveId: null }); });
       log.log?.(`[bölme] "${run.name}" ${i + 1}. alt görev: ${status}${error ? ` (${String(error).slice(0, 120)})` : ''}`);
+      launchNext(id);
       settle(id);
       return { ok: false, error: String(error || status) };
     };
@@ -376,6 +402,7 @@ export function createSplitRunner({
       active.delete(key);
       patch(id, (r) => { Object.assign(r.tasks[i], { status: 'done', sessionId: sid, liveId: null, file, chars: detail.length, error: '', endedAt: now() }); });
       log.log?.(`[bölme] "${run.name}" ${i + 1}. alt görev bitti (${detail.length} karakter)`);
+      launchNext(id);
       settle(id);
     };
     slot.finish = finish;
@@ -428,6 +455,7 @@ export function createSplitRunner({
       pending.delete(id);
       patch(id, (r) => { r.status = 'error'; r.error = String(error || '').slice(0, 400); r.endedAt = now(); });
       log.log?.(`[bölme] "${run.name}" sonuçları ana oturuma gönderilemedi: ${String(error).slice(0, 120)}`);
+      hooks.onEnded?.(get(id));
       return { ok: false, error: String(error) };
     };
     const p = run.parent;
@@ -448,8 +476,10 @@ export function createSplitRunner({
       pending.set(id, timer(() => { pending.delete(id); compile(id, { waited: waited + PARENT_POLL_MS }).catch((err) => log.error?.(`[bölme] ${err?.message || err}`)); }, PARENT_POLL_MS));
       return { ok: true, waiting: true };
     }
-    const message = buildCompileMessage(get(id) || run, (n) => readOutput(run, n));
+    const cur = get(id) || run;
+    const message = hooks.compileMessage?.(cur, (n) => readOutput(run, n)) || buildCompileMessage(cur, (n) => readOutput(run, n));
     try {
+      hooks.beforeCompile?.(cur, entry);
       manager.send(entry, message.text, [], run.lang, [], p.work, '', message.note);
     } catch (err) {
       return fail2(err?.message || err);
@@ -461,18 +491,19 @@ export function createSplitRunner({
   }
 
   /** Bölmeyi başlatır: bütün alt görevler aynı anda çalışır. Dönen: { ok, run, error?, task? } */
-  async function start(input, { lang = 'tr', mode = 'default' } = {}) {
+  async function start(input, { lang = 'tr', mode = 'default', orkestra = null } = {}) {
     let def;
     try { def = cleanSplit(input); } catch (err) { return { ok: false, error: err.code || err.message, ...(Number.isInteger(err.task) ? { task: err.task } : {}) }; }
     const id = randomUUID();
     const run = {
       id, ...def, tasks: def.tasks.map(newTask), lang: lang === 'en' ? 'en' : 'tr', mode: runMode(mode),
       dir: path.join(baseDir(), id), status: 'running', error: '', compiled: false, startedAt: now(), endedAt: 0,
+      ...(orkestraOf(orkestra) ? { orkestra: orkestraOf(orkestra) } : {}),
     };
     prune();
     store.setSplitRun(run);
     log.log?.(`[bölme] "${run.name}" başlatıldı (${run.tasks.length} alt görev, ${run.cwd})`);
-    await Promise.all(run.tasks.map((_, i) => launchTask(id, i).catch((err) => log.error?.(`[bölme] ${err?.message || err}`))));
+    await launchMany(id, run.tasks.map((_, i) => i));
     return { ok: true, run: view(get(id)) };
   }
 
@@ -484,6 +515,8 @@ export function createSplitRunner({
     if (wait) { wait(); pending.delete(id); }
     const slots = run.tasks.map((_, i) => active.get(slotKey(id, i))).filter(Boolean);
     for (const slot of slots) slot.stopping = true;
+    // Sırasını bekleyen alt görevler (orkestrasyon turunda Agent işleri) başlamaz
+    if (serial(run) && slots.length) patch(id, (r) => { for (const t of r.tasks) if (t.status === 'pending') t.status = 'stopped'; });
     await Promise.all(slots.map(async (slot) => {
       if (!slot.entry) return;
       await manager.stop(slot.entry).catch(() => {});
@@ -500,8 +533,11 @@ export function createSplitRunner({
     if (runActive(id)) return { ok: false, error: 'running' };
     const again = run.tasks.map((t, i) => (t.status === 'done' ? -1 : i)).filter((i) => i >= 0);
     if (!again.length) return compile(id).then((r) => ({ ...r, run: view(get(id)) }));
-    patch(id, (r) => { r.status = 'running'; r.error = ''; r.endedAt = 0; r.compiled = false; });
-    await Promise.all(again.map((i) => launchTask(id, i).catch((err) => log.error?.(`[bölme] ${err?.message || err}`))));
+    patch(id, (r) => {
+      Object.assign(r, { status: 'running', error: '', endedAt: 0, compiled: false });
+      if (serial(r)) for (const i of again) if (r.tasks[i].work === 'agent') r.tasks[i].status = 'pending';
+    });
+    await launchMany(id, again);
     return { ok: true, run: view(get(id)) };
   }
 
@@ -522,7 +558,7 @@ export function createSplitRunner({
   }
 
   return {
-    start, stop, retry, send, remove,
+    start, stop, retry, send, remove, hooks,
     runs: () => store.splitRuns().map(view),
     isActive: () => active.size > 0 || pending.size > 0,
   };

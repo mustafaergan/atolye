@@ -132,6 +132,7 @@ export class SessionManager {
       tasks: entry.agent.tasks || [],
       capabilities: entry.capabilities,
       ready: entry.agent.ready !== false && entry.agent.booted !== false,
+      orkestra: Boolean(entry.orkestra), // orkestrasyon oturumu: bu oturum master'dır (bkz. orkestra.js)
       history,
       events: entry.buffer.slice(),
     });
@@ -140,6 +141,11 @@ export class SessionManager {
       entry.subs.delete(fn);
       this.#maybeClose(entry);
     };
+  }
+
+  /** Atölye'nin kendi olayı (ör. orkestrasyonun durumu): oturumun tamponuna yazılır ve izleyenlere gider */
+  emit(entry, ev) {
+    this.#onEvent(entry, ev);
   }
 
   /**

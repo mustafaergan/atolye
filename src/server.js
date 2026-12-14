@@ -33,6 +33,7 @@ import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js'
 import { cleanFlow, createFlowRunner, flowProblem, isWait, MAX_FLOWS } from './akis.js';
 import { flowDraft, flowRevise } from './akis-taslak.js';
 import { createSplitRunner, splitDraft } from './bolme.js';
+import { cozumle, createOrchestrator, SORUN_METNI } from './orkestra.js';
 import { LOCAL_ONLY_SERVICES } from './atlassian.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
@@ -182,6 +183,22 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     },
   });
 
+  // Orkestrasyon (bkz. orkestra.js): master oturumun planı bölme yürütücüsüyle işçi motorlarda çalışır. Ayar, bu
+  // bilgisayarda o an kullanılabilen motorlarla eşlenir (Copilot'un kurulu olup olmadığı en son denetimden bilinir).
+  let copilotHazir = false;
+  const copilotDenetle = async (force = false) => { copilotHazir = Boolean((await detectCopilot({ force }).catch(() => null))?.available); };
+  copilotDenetle().catch(() => {});
+  const orkestraDurumu = () => cozumle(store.get().orkestra, [
+    ...(copilotHazir ? [{ key: 'copilot', name: 'GitHub Copilot' }] : []),
+    ...settings.localStatus().models.map((m) => ({ key: `yerel:${m.id}`, name: m.name })),
+    ...motorlar.status().motorlar.map((m) => ({ key: `acp:${m.id}`, name: m.ad })),
+  ], { yerelVeri: LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected) });
+  const orchestrator = createOrchestrator({ manager, store, splitRunner, durum: orkestraDurumu });
+  const orkestraYaniti = (lang) => {
+    const d = orkestraDurumu();
+    return { ok: true, ayar: store.get().orkestra, durum: { ...d, mesaj: d.sorun ? msg(lang, SORUN_METNI[d.sorun]) : '' } };
+  };
+
   // Güncelleme yolculuğu (bkz. guncelleme-yolu.js): adımlar kaydedilir, kesilirse kaldığı yerden sürer; "otomatik"
   // işaretli sürüm Atölye boştayken kendiliğinden kurulur. Boşta: sohbet turu, onay bekleyen soru, arka plan işi ve
   // çalışan zamanlanmış iş yok (güncelleme sunucuyu yeniden başlatır; yarıdaki işler kesilmesin).
@@ -193,7 +210,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Sürmekte olan güncellemenin adımı: ekranda gösterilir, her yeni adım ve uzun süren adım kayda yazılır
     step: (since) => updateLogStep(path.join(ROOT, 'atolye-guncelle.log'), since),
   });
-  const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive() && !splitRunner.isActive()
+  const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive() && !splitRunner.isActive() && !orchestrator.isActive()
     && !repo.activeClones().length; // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
   // Store paketini Store günceller: Atölye kendi güncellemesini denetlemez ve kurmaz (bkz. dagitim.js)
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT || storeMu()
@@ -1242,6 +1259,21 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.post('/api/splits/:id/retry', wrap(async (req, res) => res.json(await splitRunner.retry(req.params.id))));
   app.post('/api/splits/:id/send', wrap(async (req, res) => res.json(await splitRunner.send(req.params.id))));
   app.delete('/api/splits/:id', wrap(async (req, res) => res.json(splitRunner.remove(req.params.id))));
+  // ---------- Orkestrasyon (bkz. orkestra.js) ----------
+  app.get('/api/orkestra', wrap(async (req, res) => { await copilotDenetle(req.query.refresh === '1'); res.json(orkestraYaniti(normalizeLang(req.query.lang))); }));
+  app.post('/api/orkestra', wrap(async (req, res) => {
+    store.setOrkestra(req.body || {});
+    await copilotDenetle();
+    const d = orkestraDurumu();
+    console.log(`[orkestra] ayar kaydedildi: master ${d.master?.key || '-'}, ${d.isciler.length} işçi, en çok ${d.tur} tur${d.sorun ? ` (sorun: ${d.sorun})` : ''}`);
+    res.json(orkestraYaniti(normalizeLang(req.query.lang)));
+  }));
+  app.post('/api/orkestra/onay', wrap(async (req, res) => {
+    const r = await orchestrator.approve(req.body?.liveId, req.body?.plan);
+    if (r.ok && notGeneral(r.run.cwd)) store.addProject(r.run.cwd);
+    res.json(r);
+  }));
+  app.post('/api/orkestra/vazgec', wrap(async (req, res) => res.json(orchestrator.reject(req.body?.liveId))));
   app.post('/api/flows/:id/run', wrap(async (req, res) => res.json(await flowRunner.start(req.params.id, req.body?.inputs, { lang: normalizeLang(req.query.lang), mode: req.body?.mode }))));
   app.post('/api/flow-runs/:id/approve', wrap(async (req, res) => res.json(await flowRunner.approve(req.params.id, { output: req.body?.output, decision: req.body?.decision }))));
   app.post('/api/flow-runs/:id/stop', wrap(async (req, res) => res.json(await flowRunner.stop(req.params.id))));
@@ -1518,6 +1550,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
         return;
       }
       if (!manager.entries.has(next.liveId)) throw new Error(msg(lang, 'Oturum kapandı, yeniden açın'));
+      // Orkestrasyonla açılan yeni oturum ve daha önce orkestrasyonla açılmış kayıtlı oturum master olarak çalışır
+      orchestrator.isaretle(next, Boolean(m.new && m.orkestra));
       entry = next;
       unsubscribe = manager.subscribe(entry, emit, history);
     };
@@ -1542,7 +1576,13 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
             const ref = m.reference && typeof m.reference.text === 'string' ? m.reference.text.trim().slice(0, commands.MAX_NOTES) : '';
             if (ref) console.log(`[komut] belge özeti mesajla gönderildi (${ref.length} karakter)`);
             const note = ref ? `The command "${String(m.reference.name || '').slice(0, 60)}" that the user ran comes with this summary, made once from example documents the user attached when teaching the command (${(Array.isArray(m.reference.sources) ? m.reference.sources : []).map(String).slice(0, 5).join(', ') || 'documents'}). Use it as the document summary that comes with the command; the documents themselves are not attached:\n\n${ref.replace(/<\/?system-reminder>/gi, '')}` : '';
-            manager.send(entry, String(m.text || ''), Array.isArray(m.images) ? m.images : [], lang, files, m.work ? validWork(m.work) : undefined, handoff, note);
+            // Orkestrasyon oturumu: mesaj master'a, işçileri ve plan biçimini anlatan gizli notla gider (bkz. orkestra.js)
+            let plan = '';
+            if (entry.orkestra) {
+              await copilotDenetle();
+              try { plan = orchestrator.beforeSend(entry, String(m.text || ''), lang); } catch (err) { throw new Error(msg(lang, err.message)); }
+            }
+            manager.send(entry, String(m.text || ''), Array.isArray(m.images) ? m.images : [], lang, files, m.work ? validWork(m.work) : undefined, handoff, [note, plan].filter(Boolean).join('\n\n'));
           }
           return;
         case 'interrupt':

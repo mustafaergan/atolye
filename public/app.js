@@ -183,6 +183,15 @@ function renderMarkdown(target, text) {
     target.replaceChildren(t.content);
   } else target.innerHTML = html;
   for (const a of target.querySelectorAll('a')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+  // Orkestrasyon oturumunda master'ın yazdığı plan (JSON) kartta gösterilir: mesajdaki ham hâli kapalı gelir
+  if (state.sessionOrkestra) for (const pre of target.querySelectorAll('pre')) {
+    let plan = null;
+    try { plan = JSON.parse(pre.textContent); } catch { /* plan değil ya da henüz yazılıyor */ }
+    if (!plan || !Array.isArray(plan.tasks)) continue;
+    const kutu = el('details', { class: 'orkestra-ham' }, el('summary', { text: T('Master\'ın yazdığı plan ({n} alt görev)', { n: plan.tasks.length }) }));
+    pre.replaceWith(kutu);
+    kutu.append(pre);
+  }
   for (const pre of target.querySelectorAll('pre')) {
     const btn = el('button', { class: 'copy-code', type: 'button', text: T('Kopyala') });
     btn.onclick = () => {
@@ -435,8 +444,8 @@ function wsSend(obj) {
 // Bekçi: oturum belirli sürede açılmazsa sonsuz "açılıyor…" yerine uyarı ve "Tekrar dene"
 let openWatch = null;
 const OPEN_WATCH_MS = 30_000;
-function openLive({ liveId = null, sessionId = null, isNew = false, cwd = state.cwd, engine = state.engine, local = null, switchLocal = false }) {
-  const args = { liveId, sessionId, isNew, cwd, engine, local };
+function openLive({ liveId = null, sessionId = null, isNew = false, cwd = state.cwd, engine = state.engine, local = null, switchLocal = false, orkestra = false }) {
+  const args = { liveId, sessionId, isNew, cwd, engine, local, orkestra };
   clearTimeout(openWatch);
   openWatch = setTimeout(() => {
     $('.working', dom.messages)?.remove();
@@ -450,7 +459,7 @@ function openLive({ liveId = null, sessionId = null, isNew = false, cwd = state.
     append(box);
   }, OPEN_WATCH_MS);
   // Her motorun kendi model seçimi vardır: Claude modeli Copilot'a (ya da tersi) gönderilmez
-  wsSend({ type: 'open', new: isNew, liveId, sessionId, cwd, ...(switchLocal ? { switchLocal: true } : {}), mode: state.mode, model: isNew || switchLocal ? null : modelFor(engine) || null, effort: isNew ? null : store.get(effortKey(engine), '') || null, context: engine === 'copilot' ? store.get(CONTEXT_KEY, '') || null : null, role: state.role, work: state.work, lang: getLang(), engine, local: hasSub(engine) ? local || defaultSub(engine) : null });
+  wsSend({ type: 'open', new: isNew, liveId, sessionId, cwd, ...(switchLocal ? { switchLocal: true } : {}), ...(isNew && orkestra ? { orkestra: true } : {}), mode: state.mode, model: isNew || switchLocal ? null : modelFor(engine) || null, effort: isNew ? null : store.get(effortKey(engine), '') || null, context: engine === 'copilot' ? store.get(CONTEXT_KEY, '') || null : null, role: state.role, work: state.work, lang: getLang(), engine, local: hasSub(engine) ? local || defaultSub(engine) : null });
 }
 
 // ---------- Yapay zekâ motoru (Claude Code / GitHub Copilot / yerel modeller) ----------
@@ -468,6 +477,34 @@ state.engines = { claude: { available: true }, copilot: { available: false } };
 state.listEngines = new Set((() => {
   try { const v = JSON.parse(store.get('atolye:listEngines', '[]')); return Array.isArray(v) ? v.filter((k) => typeof k === 'string') : []; } catch { return []; }
 })());
+
+// Orkestrasyon (sunucu: src/orkestra.js): Ayarlar > Orkestrasyon'da seçilen master ve işçiler. Seçicide ayrı bir satırdır;
+// seçilince yeni oturum master motorda açılır ve mesajlar master'a plan yönergesiyle gider.
+state.orkestra = { ayar: { master: '', isciler: [], tur: 3, gorev: 6 }, durum: { kurulu: false, sorun: 'kurulmadi', mesaj: '', isciler: [], master: null } };
+state.orkestraYeni = false;     // yeni oturumlar orkestrasyonla açılsın (seçicide Orkestrasyon seçili)
+state.sessionOrkestra = false;  // açık oturum bir orkestrasyon oturumu (master)
+const ORKESTRA_ICON = '<circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M12 11.5l-5.6 5.3M12 11.5l5.6 5.3"/>';
+const orkestraIcon = () => el('span', { class: 'e-icon e-orkestra', title: T('Orkestrasyon') }, icon(ORKESTRA_ICON));
+async function loadOrkestra() {
+  const r = await fetch(`/api/orkestra?lang=${getLang()}`).then((x) => x.json()).catch(() => null);
+  if (r?.ok) state.orkestra = { ayar: r.ayar, durum: r.durum };
+  renderEngineButton();
+}
+/** Seçicideki Orkestrasyon satırının yazısı: kurulu değilse kurmaya, bozuksa düzeltmeye götürür */
+function orkestraLabel() {
+  const d = state.orkestra.durum;
+  if (!d.kurulu) return T('Orkestrasyon: kur…');
+  if (d.sorun) return T('Orkestrasyon: düzelt…');
+  return T('Orkestrasyon ({master} + {n} işçi)', { master: d.master.name, n: d.isciler.length });
+}
+function pickOrkestra() {
+  toggleEngineMenu(false);
+  const d = state.orkestra.durum;
+  if (d.sorun) return openSettingsTab('orkestra');
+  if (state.sessionOrkestra && !hasConversation()) return; // zaten boş bir orkestrasyon oturumu açık
+  state.orkestraYeni = true;
+  newSession(state.cwd);
+}
 
 const engineLabel = (e) => (e === 'copilot' ? 'Copilot' : e === 'yerel' ? T('Yerel') : e === 'acp' ? T('Motor') : 'Claude');
 // Yerel modellerde ve eklenen motorlarda anahtar alt kimliği de taşır: "yerel:<model>", "acp:<motor>"
@@ -593,14 +630,16 @@ async function loadEngines(refresh = false) {
   // Copilot kaldırılmışsa eklenen motorlardan ilkine geçilir
   if (state.engine === 'claude') state.engine = locals.length ? 'yerel' : !state.engines.copilot?.available && acpMotors().length ? 'acp' : 'copilot';
   applyEngineUi();
+  await loadOrkestra(); // motor listesi değişince orkestrasyonun durumu da değişir (ör. seçili motor kaldırıldı)
 }
 
 /** Seçici düğmesi: açık oturumun motoru; listede başka motorlar da gösteriliyorsa sayısı ("+2") */
 function renderEngineButton() {
   const engine = state.sessionEngine || state.engine;
   const opt = engineOptions().find((o) => o.key === activeEngineKey());
-  dom.engineBtnText.textContent = opt ? opt.name : engineLabel(engine);
-  dom.engineBtnIcon.replaceChildren(engineIcon(engine, opt?.local));
+  dom.engineBtnText.textContent = state.sessionOrkestra ? T('Orkestrasyon') : opt ? opt.name : engineLabel(engine);
+  dom.engineBtnText.title = state.sessionOrkestra ? T('Master: {name}', { name: opt ? opt.name : engineLabel(engine) }) : '';
+  dom.engineBtnIcon.replaceChildren(state.sessionOrkestra ? orkestraIcon() : engineIcon(engine, opt?.local));
   const more = shownEngines().size - 1;
   dom.engineMore.hidden = more < 1;
   dom.engineMore.textContent = `+${more}`;
@@ -621,14 +660,23 @@ function renderEngineMenu() {
     el('div', { class: 'engine-menu-head' },
       el('span', { text: T('Motor seç (yeni oturum açar)') }),
       el('span', { title: T('İşaretli motorların oturumları oturum listesinde görünür'), text: T('Listede') })),
-    ...opts.map((o) => el('div', { class: `engine-row ${o.key === active ? 'active' : ''}` },
-      el('button', { class: 'engine-pick', type: 'button', 'aria-current': o.key === active ? 'true' : null,
-        title: [o.key === active ? T('Açık oturumun motoru') : T('Bu motora geç: yeni oturum açılır'), o.title].filter(Boolean).join('\n'), onclick: () => pickEngine(o) },
+    ...opts.map((o) => el('div', { class: `engine-row ${o.key === active && !state.sessionOrkestra ? 'active' : ''}` },
+      el('button', { class: 'engine-pick', type: 'button', 'aria-current': o.key === active && !state.sessionOrkestra ? 'true' : null,
+        title: [o.key === active && !state.sessionOrkestra ? T('Açık oturumun motoru') : T('Bu motora geç: yeni oturum açılır'), o.title].filter(Boolean).join('\n'), onclick: () => pickEngine(o) },
         el('span', { class: 'engine-radio' }), engineIcon(o.engine, o.local), el('span', { class: 'engine-name', text: o.label })),
       el('label', { class: 'engine-check', title: o.key === active ? T('Açık oturumun motoru her zaman listelenir') : T('Oturumlarını listede göster') },
         el('input', { type: 'checkbox', checked: shown.has(o.key), disabled: o.key === active,
           'aria-label': T('{name}: oturumlarını listede göster', { name: o.name }),
           onchange: (e) => toggleListEngine(o.key, e.target.checked) })))),
+    // Orkestrasyon: master işi işçi motorlara dağıtır. Kurulu değilse satır Ayarlar > Orkestrasyon'u açar.
+    el('div', { class: `engine-row engine-orkestra ${state.sessionOrkestra ? 'active' : ''}` },
+      el('button', { class: 'engine-pick', type: 'button', 'aria-current': state.sessionOrkestra ? 'true' : null,
+        title: state.orkestra.durum.sorun
+          ? (state.orkestra.durum.mesaj || T('Orkestrasyon kurulu değil. Tıklayınca Ayarlar > Orkestrasyon açılır.'))
+          : T('Master işi planlar, alt görevleri işçi motorlara dağıtır ve sonuçları denetler. Yeni oturum açılır.'), onclick: pickOrkestra },
+        el('span', { class: 'engine-radio' }), orkestraIcon(), el('span', { class: 'engine-name', text: orkestraLabel() })),
+      el('button', { class: 'engine-check engine-gear', type: 'button', title: T('Orkestrasyon ayarları'), 'aria-label': T('Orkestrasyon ayarları'),
+        onclick: () => { toggleEngineMenu(false); openSettingsTab('orkestra'); } }, icon(ICONS.tool))),
     el('label', { class: 'engine-row engine-all' },
       el('span', { text: T('Tümünün oturumlarını listele') }),
       el('span', { class: 'engine-check' },
@@ -673,14 +721,15 @@ function toggleEngineMenu(open = dom.engineMenu.hidden) {
 function pickEngine(o) {
   toggleEngineMenu(false);
   if (o.engine === 'copilot' && !state.engines.copilot?.available) return offerCopilotInstall(true);
-  const changed = o.engine !== state.sessionEngine || (hasSub(o.engine) && o.local !== state.sessionLocal);
+  const changed = state.sessionOrkestra || o.engine !== state.sessionEngine || (hasSub(o.engine) && o.local !== state.sessionLocal);
   if (changed && hasConversation()) return offerHandoff(o);
   switchEngine(o);
 }
 /** Seçilen motora geçer; açık oturum başka motordaysa (ya da zorla) yeni oturum açar */
 function switchEngine(o, force = false) {
   state.engine = o.engine; // yalnızca bu sayfa açıkken geçerli; bir sonraki açılışta Kişisel'deki motor (yoksa Copilot) gelir
-  const changed = o.engine !== state.sessionEngine || (hasSub(o.engine) && o.local !== state.sessionLocal);
+  state.orkestraYeni = false;
+  const changed = state.sessionOrkestra || o.engine !== state.sessionEngine || (hasSub(o.engine) && o.local !== state.sessionLocal);
   if (o.local) { if (o.engine === 'acp') state.motorId = o.local; else state.localId = o.local; }
   if (changed || force) newSession(state.cwd);
 }
@@ -700,6 +749,11 @@ function useEngine(engine, local) {
 }
 /** Ayarlar > Kişisel'de seçilen motor: sayfa açılırken uygulanır; kullanılamıyorsa Atölye'nin varsayılanı kalır */
 function applyDefaultEngine() {
+  if (state.kisisel?.motor === 'orkestra') {
+    // Kurulum bozuksa Atölye'nin varsayılanı kalır; seçicideki satır düzeltmeye götürür
+    if (!state.orkestra.durum.sorun) { state.orkestraYeni = true; useEngine(state.orkestra.durum.master.engine, state.orkestra.durum.master.local); applyEngineUi(); }
+    return;
+  }
   const o = state.kisisel?.motor && engineOptions().find((x) => x.key === state.kisisel.motor);
   if (!o || !engineUsable(o.engine, o.local)) return;
   useEngine(o.engine, o.local);
@@ -772,6 +826,7 @@ function applyOpened(ev) {
   state.liveId = ev.liveId;
   state.sessionEngine = ev.engine || 'claude';
   state.sessionLocal = ev.local || null;
+  state.sessionOrkestra = Boolean(ev.orkestra);
   state.sessionId = ev.sessionId;
   if (ev.cwd && !samePath(ev.cwd, state.cwd)) setCwdLabel(ev.cwd);
   rememberOpen();
@@ -827,6 +882,7 @@ function handleEvent(ev) {
     case 'context': return onContext(ev);
     case 'live': return onLiveList(ev.sessions || []);
     case 'state': return applyServerState(ev.state);
+    case 'orkestra': return renderOrkestraCard(ev);
     case 'user_prompt':
       return renderUserBubble(ev.text, (ev.images || []).map((i) => `data:${i.mediaType};base64,${i.data}`), ev.files || []);
     case 'session_ended': return;
@@ -2259,11 +2315,15 @@ function newSession(dir = state.cwd) {
   resetTranscript();
   dom.sessionTitle.textContent = T('Yeni oturum');
   renderSessions();
+  // Orkestrasyon seçiliyse oturum master motorda açılır; kurulum bu arada bozulduysa olağan oturum açılır
+  if (state.orkestraYeni && state.orkestra.durum.sorun) state.orkestraYeni = false;
+  if (state.orkestraYeni) useEngine(state.orkestra.durum.master.engine, state.orkestra.durum.master.local);
+  state.sessionOrkestra = state.orkestraYeni;
   state.sessionEngine = state.engine;
   state.sessionLocal = hasSub(state.engine) ? defaultSub(state.engine) : null;
   applyEngineUi();
   resetSessionParams();
-  openLive({ isNew: true, cwd: dir, engine: state.engine });
+  openLive({ isNew: true, cwd: dir, engine: state.engine, orkestra: state.orkestraYeni });
   dom.input.focus();
   closeMenu();
 }
@@ -2290,6 +2350,7 @@ function openSession({ sessionId, liveId, cwd, engine = 'claude', local = null }
   renderSessions();
   setWorking(T('Oturum açılıyor…'));
   state.sessionEngine = engine;
+  state.sessionOrkestra = false; // orkestrasyon oturumuysa sunucu "opened" ile bildirir
   // Yerel oturum açıldığı modelle sürer; o model silinmişse (ya da bilinmiyorsa) seçili yerel modelle
   const model = engine === 'yerel' && localModels().some((m) => m.id === local) ? local : null;
   // Eklenen motorun oturumu o motorla açılır; motor silinmişse sunucu bunu söyler
@@ -2734,10 +2795,10 @@ loadCommands();
 // renderSettings içindeki eşlemeye yazın; gruba yazılmazsa "Diğer" grubunda çıkar.
 const settingsDlg = $('#settingsDialog');
 const settingsUi = { tab: 'app', filter: '', data: null, busy: false, note: null };
-const SETTINGS_TABS = [['app', () => T('Uygulama')], ['kisisel', () => T('Kişisel')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['mcp', () => T('MCP sunucuları')], ['skills', () => T('Skill\'ler')], ['proxy', () => 'Proxy'], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
+const SETTINGS_TABS = [['app', () => T('Uygulama')], ['kisisel', () => T('Kişisel')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['orkestra', () => T('Orkestrasyon')], ['mcp', () => T('MCP sunucuları')], ['skills', () => T('Skill\'ler')], ['proxy', () => 'Proxy'], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
 const SETTINGS_GROUPS = [
   [() => T('Genel'), ['app', 'kisisel']],
-  [() => T('Yapay zekâ'), ['copilot', 'local', 'motorlar']],
+  [() => T('Yapay zekâ'), ['copilot', 'local', 'motorlar', 'orkestra']],
   [() => T('Araçlar'), ['mcp', 'skills']],
   [() => T('Ağ'), ['proxy']],
   [() => T('Veri'), ['sessions', 'backup']],
@@ -2749,7 +2810,7 @@ const SETTINGS_FOOT = {
 };
 const settingName = (id) => SETTINGS_TABS.find(([tab]) => tab === id)?.[1]() || id;
 // Kurulu mu? Yalnızca durumu olan bölümde (Proxy) başlıkta gösterilir; ötekilerde durum yoktur (null)
-const settingState = (id) => (id === 'proxy' && proxyUi.status ? Boolean(proxyUi.status.configured) : null);
+const settingState = (id) => (id === 'proxy' && proxyUi.status ? Boolean(proxyUi.status.configured) : id === 'orkestra' ? !state.orkestra.durum.sorun : null);
 function settingGroups() {
   const all = SETTINGS_TABS.map(([id]) => id);
   const groups = SETTINGS_GROUPS.map(([name, ids]) => [name(), ids.filter((id) => all.includes(id))]);
@@ -2787,7 +2848,7 @@ function renderSettings() {
     body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err'));
     return;
   }
-  const parts = { app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, mcp: settingsMcp, skills: settingsSkills, proxy: settingsProxy, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
+  const parts = { app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, orkestra: settingsOrkestra, mcp: settingsMcp, skills: settingsSkills, proxy: settingsProxy, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
   body.replaceChildren(...[...parts.flat(), settingsUi.note && sNote(settingsUi.note.text, settingsUi.note.kind)].filter(Boolean));
   // Başlık içerikten sonra çizilir: bölüm çizilirken okunan durum (Proxy kurulu mu) başlıkta da görünsün
   drawRailHead($('#settingsHead'), { group: settingGroups().find(([, ids]) => ids.includes(settingsUi.tab))?.[0], title: settingName(settingsUi.tab), state: settingState(settingsUi.tab) });
@@ -2866,7 +2927,8 @@ function settingsKisisel() {
     r.checked = k.acilis === deger;
     return el('label', { class: 'settings-toggle' }, r, el('span', {}, el('strong', { text: baslik }), el('small', { text: aciklama })));
   };
-  const motorlar = [['', T("Atölye'nin varsayılanı (GitHub Copilot)")], ...engineOptions().map((o) => [o.key, o.name])];
+  const motorlar = [['', T("Atölye'nin varsayılanı (GitHub Copilot)")], ...engineOptions().map((o) => [o.key, o.name]),
+    ...(state.orkestra.durum.kurulu || k.motor === 'orkestra' ? [['orkestra', T('Orkestrasyon')]] : [])];
   const klasorler = [['secili', T('Kenar çubuğunda seçili proje')], ['klasorsuz', T('Klasörsüz sohbet')],
     ...state.projects.filter((p) => !isGeneral(p)).map((p) => [p, projectLabel(p)])];
   if (k.klasor && !klasorler.some(([v]) => v === k.klasor)) klasorler.push([k.klasor, k.klasor]); // listeden kaldırılmış klasör
@@ -2884,6 +2946,117 @@ function settingsKisisel() {
     el('div', { class: 'links-actions' },
       el('button', { type: 'button', class: 'btn ghost', text: T('Varsayılana dön'), onclick: () => kaydet({ acilis: 'son', motor: '', klasor: 'secili', izin: 'default' }) })),
   ];
+}
+
+// Orkestrasyon (sunucu: src/orkestra.js): master ve işçi motorların seçimi. Her değişiklik hemen kaydedilir; motor
+// seçicideki "Orkestrasyon" satırı bu ayarla çalışır.
+function settingsOrkestra() {
+  const a = state.orkestra.ayar;
+  const d = state.orkestra.durum;
+  const opts = engineOptions().filter((o) => engineUsable(o.engine, o.local));
+  const kaydet = async (degisen) => {
+    const r = await sCall('/api/orkestra', { ...a, ...degisen });
+    if (r.ok) state.orkestra = { ayar: r.ayar, durum: r.durum };
+    renderEngineButton();
+    setNote(r.ok ? T('Kaydedildi.') : (r.error || T('Kaydedilemedi')), r.ok ? 'ok' : 'err');
+  };
+  const secim = (deger, secenekler, onchange) => {
+    const s = el('select', { class: 'links-select', onchange: () => onchange(s.value) }, secenekler.map(([v, t]) => el('option', { value: v, text: t })));
+    s.value = secenekler.some(([v]) => v === String(deger)) ? String(deger) : secenekler[0][0];
+    return s;
+  };
+  const bolum = (baslik, ...parcalar) => el('div', { class: 'settings-section' }, el('div', { class: 'command-head', text: baslik }), ...parcalar);
+  const masterlar = [['', T('Seçin…')], ...opts.map((o) => [o.key, o.name])];
+  if (a.master && !masterlar.some(([v]) => v === a.master)) masterlar.push([a.master, T('{name} (artık yok)', { name: a.master })]);
+  const isciSatiri = (key, name, var_) => {
+    const kayit = a.isciler.find((i) => i.motor === key);
+    const kutu = el('input', { type: 'checkbox' });
+    kutu.checked = Boolean(kayit);
+    kutu.onchange = () => kaydet({ isciler: kutu.checked ? [...a.isciler, { motor: key, not: '', yazar: false }] : a.isciler.filter((i) => i.motor !== key) });
+    const degis = (alan, deger) => kaydet({ isciler: a.isciler.map((i) => (i.motor === key ? { ...i, [alan]: deger } : i)) });
+    const not = kayit && sInput(kayit.not, { class: 'input', maxlength: 200, placeholder: T('Ne için iyi? Ör. kod okuma ve arama; hızlı'), 'aria-label': T('{name}: ne için iyi', { name }) });
+    if (not) not.onchange = () => degis('not', not.value);
+    const yazar = kayit && el('input', { type: 'checkbox' });
+    if (yazar) { yazar.checked = kayit.yazar; yazar.onchange = () => degis('yazar', yazar.checked); }
+    return el('div', { class: `orkestra-isci ${kayit ? 'on' : ''}` },
+      el('label', { class: 'orkestra-isci-ad' }, kutu, el('strong', { text: var_ ? name : T('{name} (artık yok)', { name }) })),
+      kayit && el('div', { class: 'orkestra-isci-ayar' }, not,
+        el('label', { class: 'orkestra-yazar', title: T('İşaretliyse master bu işçiye dosya değiştiren ya da komut çalıştıran (Agent) alt görev verebilir. Bu işler sırayla çalışır ve izinleri size sorulur.') }, yazar, el('span', { text: T('Dosya değiştirebilir') }))));
+  };
+  const yoklar = a.isciler.filter((i) => !opts.some((o) => o.key === i.motor));
+  const sayilar = (n) => Array.from({ length: n }, (_, i) => [String(i + 1), String(i + 1)]);
+  return [
+    el('p', { class: 'links-intro', text: T('Orkestrasyonda bir master yapay zekâ işi planlar, alt görevleri seçtiğiniz işçi motorlara dağıtır, sonuçları denetler ve gerekirse yeni bir tur açar. Motor seçicide "Orkestrasyon" satırıyla yeni oturum açılır; ilk planı siz onaylarsınız.') }),
+    !opts.length ? sNote(T('Önce bir motor ekleyin: GitHub Copilot, yerel bir model (Ayarlar > Yerel LLM) ya da başka bir motor (Ayarlar > Motorlar).'), 'warn')
+      : !d.kurulu ? sNote(T('Orkestrasyon kurulu değil: bir master ve en az bir işçi seçin.'))
+        : d.sorun ? sNote(d.mesaj || T('Orkestrasyon çalışamıyor.'), 'err')
+          : sNote(T('Orkestrasyon hazır: master {master}, {n} işçi.', { master: d.master.name, n: d.isciler.length }), 'ok'),
+    bolum(T('Master'),
+      sField(T('İşi planlayan ve sonuçları denetleyen motor'), secim(a.master, masterlar, (v) => kaydet({ master: v })),
+        T('Orkestrasyon oturumu bu motorda açılır; konuşma onunla sürer. Plan yapabilecek güçlü bir model seçin.'))),
+    bolum(T('İşçiler'),
+      el('small', { class: 'orkestra-hint', text: T('Master alt görevleri bu motorlara verir. Kısa bir not yazarsanız hangi işi kime vereceğini ona göre seçer. Master\'ın motoru da işçi olabilir.') }),
+      ...opts.map((o) => isciSatiri(o.key, o.name, true)), ...yoklar.map((i) => isciSatiri(i.motor, i.motor, false))),
+    bolum(T('Sınırlar'),
+      sField(T('En çok tur'), secim(a.tur, sayilar(5), (v) => kaydet({ tur: Number(v) })), T('Master sonuçları denetledikten sonra eksikler için yeni tur açabilir. İlk turdan sonrakiler onay beklemez.')),
+      sField(T('Tur başına en çok alt görev'), secim(a.gorev, sayilar(6), (v) => kaydet({ gorev: Number(v) })),
+        T('Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master\'a da bir istek gönderir.'))),
+    sNote(T('Okuyan (Ask) alt görevler aynı anda çalışır; dosya değiştirenler sırayla. Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıksa yerel işçinin çıktısı buluta çıkmasın diye master\'ın da yerel olması gerekir.')),
+    el('div', { class: 'links-actions' },
+      el('button', { type: 'button', class: 'btn primary', text: T('Orkestrasyonla yeni oturum aç'), disabled: Boolean(d.sorun), onclick: () => { settingsDlg.close(); pickOrkestra(); } }),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Orkestrasyonu kaldır'), disabled: !a.master && !a.isciler.length, onclick: () => kaydet({ master: '', isciler: [] }) })),
+  ];
+}
+
+// Master'ın planı ve turun durumu (sunucu olayı "orkestra"): oturumda tek kart; her yeni olay öncekinin yerini alır.
+// asama: planliyor | onay (plan kullanıcıyı bekliyor) | calisiyor | degerlendiriyor | bos
+function renderOrkestraCard(ev, duzenle = false) {
+  $('.orkestra-card', dom.messages)?.remove();
+  if (ev.hata) notice(T('Orkestrasyon: {error}', { error: ev.hata }));
+  if (ev.asama === 'calisiyor') {
+    append(el('div', { class: 'notice info orkestra-card', text: T('İşçiler çalışıyor ({tur}. tur). Durumları üstteki şeritte; bitince sonuçlar master\'a döner.', { tur: ev.tur }) }));
+    return;
+  }
+  if (ev.asama !== 'onay' || !ev.plan) return;
+  const plan = ev.plan;
+  const isciler = state.orkestra.durum.isciler || [];
+  const kip = (t) => (t.work === 'agent' ? 'Agent' : 'Ask');
+  const yanit = async (yol, govde) => {
+    const r = await sCall(yol, { liveId: state.liveId, ...govde });
+    if (!r.ok) return notice(r.error === 'no-plan' ? T('Bu plan artık geçerli değil; isteğinizi yeniden gönderin.') : r.error === 'bad-plan' ? T('Planda en az bir alt görev olmalı.') : T('Orkestrasyon başlatılamadı: {error}', { error: r.error || '?' }));
+    if (r.run) applySplitRun(r.run);
+  };
+  const satirlar = plan.tasks.map((t, i) => {
+    if (!duzenle) return el('details', { class: 'orkestra-gorev' },
+      el('summary', {}, el('b', { text: `${i + 1}. ${t.name}` }), el('span', { class: 'orkestra-kime', text: `${t.isci || t.motor} · ${kip(t)}` })),
+      el('div', { class: 'orkestra-istem', text: t.prompt }));
+    const ad = el('input', { type: 'text', class: 'input', maxlength: 60 }); ad.value = t.name; ad.oninput = () => { t.name = ad.value; };
+    const istem = el('textarea', { class: 'input', rows: 4, maxlength: 8000 }); istem.value = t.prompt; istem.oninput = () => { t.prompt = istem.value; };
+    const yazabilir = () => Boolean(isciler.find((w) => w.key === t.motor)?.yazar);
+    const isci = el('select', { class: 'input' }, ...isciler.map((w) => el('option', { value: w.key, text: w.name, ...(w.key === t.motor ? { selected: '' } : {}) })));
+    isci.onchange = () => { t.motor = isci.value; t.isci = isciler.find((w) => w.key === t.motor)?.name; if (!yazabilir()) t.work = 'ask'; renderOrkestraCard(ev, true); };
+    const is = el('select', { class: 'input' },
+      el('option', { value: 'ask', text: T('Ask: okur, araştırır, rapor verir'), ...(t.work !== 'agent' ? { selected: '' } : {}) }),
+      el('option', { value: 'agent', text: T('Agent: dosya değiştirir, komut çalıştırır'), disabled: !yazabilir(), ...(t.work === 'agent' ? { selected: '' } : {}) }));
+    is.onchange = () => { t.work = is.value; };
+    const alan = (etiket, girdi) => el('label', { class: 'split-field' }, el('span', { text: etiket }), girdi);
+    return el('div', { class: 'split-task' },
+      el('div', { class: 'split-task-head' }, el('b', { text: T('{n}. alt görev', { n: i + 1 }) }),
+        plan.tasks.length > 1 ? el('button', { class: 'btn small ghost', type: 'button', text: T('Kaldır'), onclick: () => { plan.tasks.splice(i, 1); renderOrkestraCard(ev, true); } }) : null),
+      alan(T('Ad'), ad), alan(T('Ne yapacak'), istem), el('div', { class: 'split-row' }, alan(T('İşçi'), isci), alan(T('Kip'), is)));
+  });
+  const yazarlar = plan.tasks.filter((t) => t.work === 'agent').length;
+  append(el('div', { class: 'orkestra-card' },
+    el('div', { class: 'orkestra-baslik' }, orkestraIcon(), el('b', { text: T('Master\'ın planı: {name}', { name: plan.name || T('Orkestrasyon') }) })),
+    plan.goal ? el('div', { class: 'orkestra-amac', text: plan.goal }) : null,
+    el('div', { class: 'orkestra-gorevler' }, ...satirlar),
+    el('small', { class: 'orkestra-hint', text: T('Onaylayınca {n} alt görev işçilerde başlar; siz onaylamadan hiçbir şey çalışmaz. Master sonuçları denetler ve gerekirse en çok {max} tura kadar kendisi yeni tur açar.', { n: plan.tasks.length, max: ev.enCok }) }),
+    yazarlar && state.agentMode === 'bypassPermissions' ? el('small', { class: 'orkestra-hint warn', text: T('Agent alt görevleri bu oturumda seçili izin moduyla (İzinleri atla) çalışır: dosya ve komut işlemleri size sorulmadan yapılır.') }) : null,
+    el('div', { class: 'orkestra-dugmeler' },
+      el('button', { class: 'btn primary', type: 'button', text: T('Onayla ve başlat'), onclick: (e) => { e.target.disabled = true; yanit('/api/orkestra/onay', duzenle ? { plan } : {}); } }),
+      duzenle ? null : el('button', { class: 'btn', type: 'button', text: T('Düzenle'), onclick: () => renderOrkestraCard(ev, true) }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => yanit('/api/orkestra/vazgec') }))));
+  scrollDown();
 }
 
 // Atölye 1.0 geçişine hazırlık raporu (sunucu: src/gecis/onrapor.js). Geçişin bu bilgisayarda ne bulacağını gösterir;
