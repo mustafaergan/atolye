@@ -282,3 +282,26 @@ test('yolculuk: sürmekte olan güncellemenin adımı ekranda ve kayıtta; uzun 
   // Eski denemenin kaydı yeni denemenin adımı sayılmaz
   assert.equal(updateLogStep(logFile, Date.now() + 60_000), '');
 });
+
+test('yolculuk: güncelleyici "✗" ile çıktıysa deneme hemen başarısız olur (20 dakika beklenmez); önceki çalıştırmanın ✗ satırı sayılmaz', () => {
+  const t = { now: Date.parse('2026-11-30T10:00:00Z') };
+  const logFile = path.join(DIR, 'mac-guncelle.log');
+  const kayit = [];
+  const log = { log: (m) => kayit.push(m), warn: (m) => kayit.push(`UYARI ${m}`) };
+  const j = createJourney({ file: path.join(DIR, 'y-mac.json'), current: '1.0.28', now: () => t.now, log,
+    step: (since) => updateLogStep(logFile, since), failureReason: () => updateLogReason(logFile) });
+  // atolye.sh kaydı sona ekler: önceki denemenin ✗ satırı yeni çalıştırmanın başlığından önce kalır
+  fs.writeFileSync(logFile, '--- 2026-12-13 09:00:00\n  > Son sürüm indiriliyor…\n  ✗ Eski hata\n--- 2026-12-14 10:00:00\n');
+  j.started('1.0.37', { elle: true });
+  assert.equal(j.view().bekleyen.durum, 'suruyor', 'önceki çalıştırmanın ✗ satırı yeni denemeyi bitirmez');
+  fs.appendFileSync(logFile, '  > Son sürüm indiriliyor…\n');
+  assert.equal(j.view().bekleyen.adim, 'Son sürüm indiriliyor…');
+  t.now += 30_000;
+  fs.appendFileSync(logFile, '  ✗ Son sürüm indirilemedi (curl: (6) Could not resolve host: github.com). Çalışan sürüme dokunulmadı.\n');
+  const v = j.view().bekleyen;
+  assert.equal(v.durum, 'basarisiz');
+  assert.match(v.sonHata, /^Son sürüm indirilemedi \(curl: \(6\)/);
+  assert.equal(updateLogReason(logFile), v.sonHata, 'neden son çalıştırmadan okunur');
+  assert.ok(kayit.some((m) => m.startsWith('UYARI') && m.includes('denemesi olmadı')));
+  assert.equal(j.poll(), null);
+});

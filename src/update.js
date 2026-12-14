@@ -16,7 +16,7 @@ import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { httpsGet } from './oracle-client.js';
-import { parseProxy } from './proxy.js';
+import { copilotEnv, parseProxy } from './proxy.js';
 import { storeMu } from './dagitim.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -74,9 +74,10 @@ export function applyUpdate({ command = 'guncelle' } = {}) {
   if (process.platform === 'darwin') {
     // Araya giren kabuk hemen çıkar: güncelleyici bu sürecin torunu olarak kalmaz (Atölye durdurulurken onunla
     // birlikte kapatılmasın diye). Çıktı: atolye-guncelle.log
+    // Ayarlar > Proxy tanımlıysa curl (arşiv indirme) ve git onu HTTPS_PROXY olarak kullanır; denetim de onunla yapılıyor
     const sh = path.join(ROOT, 'atolye.sh').replace(/'/g, `'\\''`);
     const child = spawn('/bin/bash', ['-c', `nohup /bin/bash '${sh}' ${command} < /dev/null > /dev/null 2>&1 &`],
-      { cwd: ROOT, detached: true, stdio: 'ignore', env: { ...process.env, ATOLYE_SORMA: '1', ATOLYE_GUNCELLEME_KAYDI: '1' } });
+      { cwd: ROOT, detached: true, stdio: 'ignore', env: { ...copilotEnv(process.env), ATOLYE_SORMA: '1', ATOLYE_GUNCELLEME_KAYDI: '1' } });
     child.unref();
     return { started: true };
   }

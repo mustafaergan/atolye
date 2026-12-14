@@ -295,15 +295,44 @@ update_branch() {
   [ -z "$b" ] && b="$(tr -d '\n' < "$INSTALL_DIR/package.json" 2>/dev/null | sed -n 's/.*"guncelleme" *: *{[^}]*"dal" *: *"\([A-Za-z0-9._-]*\)".*/\1/p')"
   echo "${b:-main}"
 }
+# macOS Sistem Ayarları'ndaki HTTPS proxy'si (curl onu kendiliğinden kullanmaz). Ortamda proxy varsa (Atölye'nin
+# Ayarlar > Proxy'si güncelleyiciye HTTPS_PROXY olarak verilir) boş döner: curl zaten onu kullanır.
+system_proxy() {
+  is_mac || return 0
+  [ -n "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] && return 0
+  local p host port
+  p="$(scutil --proxy 2>/dev/null)" || return 0
+  printf '%s\n' "$p" | grep -q 'HTTPSEnable : 1' || return 0
+  host="$(printf '%s\n' "$p" | awk '$1 == "HTTPSProxy" { print $3; exit }')"
+  port="$(printf '%s\n' "$p" | awk '$1 == "HTTPSPort" { print $3; exit }')"
+  [ -n "$host" ] && echo "http://$host:${port:-80}"
+}
+# $1 adresindeki tar.gz'yi $2 klasörüne açar. Doğrudan olmazsa ve sistemde proxy tanımlıysa onunla bir kez daha denenir.
+# Başarısızsa nedeni DL_ERR'dedir (curl'ün kendi iletisi: arayüzde "neden olmadı" olarak görünür).
+DL_ERR=''
+fetch_archive() {
+  local err px
+  err="$(mktemp)"
+  if curl -fsSL --retry 2 --connect-timeout 20 --max-time 600 "$1" 2>"$err" | tar -xz --strip-components 1 -C "$2" 2>>"$err"; then rm -f "$err"; return 0; fi
+  px="$(system_proxy)"
+  if [ -n "$px" ]; then
+    rm -rf "${2:?}"/* 2>/dev/null
+    if curl -fsSL --retry 2 --connect-timeout 20 --max-time 600 --proxy "$px" "$1" 2>>"$err" | tar -xz --strip-components 1 -C "$2" 2>>"$err"; then rm -f "$err"; return 0; fi
+  fi
+  DL_ERR="$(grep -m1 'curl:' "$err" || head -1 "$err")"
+  DL_ERR="${DL_ERR:0:200}"
+  rm -f "$err"
+  return 1
+}
 # Depodaki son sürümü arşiv olarak $1 klasörüne açar: önce izlenen dal, o yoksa main
 download_archive() {
   mkdir -p "$1" || return 1
-  if [ -n "${ATOLYE_ARCHIVE_URL:-}" ]; then curl -fsSL --retry 2 "$ATOLYE_ARCHIVE_URL" | tar -xz --strip-components 1 -C "$1"; return; fi
+  if [ -n "${ATOLYE_ARCHIVE_URL:-}" ]; then fetch_archive "$ATOLYE_ARCHIVE_URL" "$1"; return; fi
   local b
   b="$(update_branch)"
-  if [ "$b" != main ] && curl -fsSL --retry 2 "https://github.com/mustafaergan/atolye/archive/refs/heads/$b.tar.gz" | tar -xz --strip-components 1 -C "$1" 2>/dev/null; then return 0; fi
+  if [ "$b" != main ] && fetch_archive "https://github.com/mustafaergan/atolye/archive/refs/heads/$b.tar.gz" "$1"; then return 0; fi
   rm -rf "${1:?}"/* 2>/dev/null
-  curl -fsSL --retry 2 "$ARCHIVE_URL" | tar -xz --strip-components 1 -C "$1"
+  fetch_archive "$ARCHIVE_URL" "$1"
 }
 
 # Pakette uygulamaya ait dosyalar (Windows'a özgü Kur.bat, runtime\node.exe vb. kopyalanmaz; Mac'in Node'u runtime-mac kopyalanır)
@@ -725,7 +754,7 @@ update_from_archive() {
   current="$(ver_of "$INSTALL_DIR")"
   tmp="$(mktemp -d)"
   step 'Son sürüm indiriliyor…'
-  if ! download_archive "$tmp/yeni" || ! is_atolye_dir "$tmp/yeni"; then rm -rf "$tmp"; die 'Son sürüm indirilemedi. Çalışan sürüme dokunulmadı.'; fi
+  if ! download_archive "$tmp/yeni" || ! is_atolye_dir "$tmp/yeni"; then rm -rf "$tmp"; die "Son sürüm indirilemedi${DL_ERR:+ ($DL_ERR)}. Ağ GitHub'a izin vermiyor olabilir (Ayarlar > Proxy); çalışan sürüme dokunulmadı."; fi
   latest="$(ver_of "$tmp/yeni")"
   if [ "$latest" = "$current" ] && [ "${ATOLYE_ZORLA:-}" != 1 ]; then rm -rf "$tmp"; ok "Zaten güncel ($current)"; return 0; fi
   touch "$UPDATE_LOCK"

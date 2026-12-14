@@ -46,7 +46,11 @@ function logLines(raw) {
 export function updateLogStep(file, since = 0) {
   try {
     if (since && fs.statSync(file).mtimeMs < since - 5000) return '';
-    const steps = logLines(fs.readFileSync(file)).filter((l) => /^[>✓!✗]\s/.test(l));
+    // atolye.sh kaydı sona ekler ve her çalıştırmayı "--- tarih" satırıyla açar: yalnızca son çalıştırmanın satırları
+    // sayılır (önceki denemenin "✗" satırı yeni denemeyi bitmiş göstermesin)
+    const lines = logLines(fs.readFileSync(file));
+    const run = lines.findLastIndex((l) => /^--- \d{4}-\d\d-\d\d/.test(l));
+    const steps = lines.slice(run + 1).filter((l) => /^[>✓!✗]\s/.test(l));
     return (steps.at(-1) || '').replace(/^[>✓!]\s*/, '').slice(0, 300);
   } catch { return ''; }
 }
@@ -138,6 +142,16 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
       const b = s.bekleyen;
       if (b?.durum !== 'suruyor') { live = { adim: '', since: 0, warned: 0 }; return null; }
       const adim = step(b.baslangic || 0);
+      // "✗" satırını güncelleyici çıkarken yazar (atolye.sh die / atolye.ps1 Stop-WithError): deneme bitmiştir, 20 dakikalık
+      // zaman aşımı beklenmez. Çalışan sürüm olduğu gibi durur; şeritte nedeniyle "olmadı" görünür.
+      if (adim.startsWith('✗')) {
+        const neden = adim.replace(/^✗\s*/, '');
+        s.bekleyen = { ...b, durum: 'basarisiz', sonHata: neden || failureReason() || 'Güncelleme yapılamadı', bitis: now() };
+        live = { adim: '', since: 0, warned: 0 };
+        save();
+        log.warn?.(`[güncelleme] ${current} → ${b.hedef} denemesi olmadı: ${neden}`);
+        return null;
+      }
       if (adim && adim !== live.adim) {
         live = { adim, since: now(), warned: 0 };
         log.log?.(`[güncelleme] adım: ${adim}`);
@@ -189,6 +203,8 @@ export function createJourney({ file = stateFile(), current, now = () => Date.no
         out.bekleyen = { hedef: x.hedef, durum: x.durum, deneme: x.deneme || 0, sonHata: x.sonHata || '', tukendi, sonraki, elle: Boolean(x.elle) };
         if (x.durum === 'suruyor') {
           const p = this.poll();
+          // Güncelleyici hatayla çıktıysa poll denemeyi bitirdi: başarısız kaydıyla yeniden özetlenir
+          if (s.bekleyen?.durum !== 'suruyor') return this.view();
           Object.assign(out.bekleyen, { adim: p?.adim || '', adimSure: p?.adimSure || 0, sure: now() - (x.baslangic || now()), uzun: (p?.adimSure || 0) >= UZUN_ADIM_MS });
         }
       }
@@ -243,7 +259,8 @@ export function updateLogReason(file) {
   try { raw = fs.readFileSync(file); } catch { return ''; }
   let text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString('utf16le') : raw.toString('utf8');
   text = text.replace(/^﻿/, '');
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const all = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = all.slice(all.findLastIndex((l) => /^--- \d{4}-\d\d-\d\d/.test(l)) + 1); // atolye.sh: son çalıştırma
   // Asıl neden betiğin durduğu satırdır (✗); yoksa uyarılar (!). Güncellemeyle ilgisi olmayan bilgi uyarıları atlanır.
   const fatal = lines.filter((l) => l.startsWith('✗'));
   if (fatal.length) return fatal.at(-1).replace(/^✗\s*/, '').slice(0, 400);
