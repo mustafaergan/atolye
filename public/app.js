@@ -2831,6 +2831,10 @@ function settingsApp() {
         ? T('Atölye kendi penceresinde açılıyor. Görev çubuğuna sabitlemek için pencere açıkken görev çubuğundaki simgesine sağ tıklayıp "Görev çubuğuna sabitle"yi seçin. Kapatırsanız açık Atölye penceresi kapanır ve Atölye tarayıcıda açılır.')
         : a.desktopAppAvailable ? T('Atölye kendi penceresinde açılır ve görev çubuğuna sabitlenebilir. Windows\'un kendi bileşenini kullanır; ek yük getirmez.')
           : T('Bu kurulumda masaüstü uygulaması hazırlanamıyor (gerekli dosyalar ya da .NET derleyicisi yok).'), !a.desktopApp && !a.desktopAppAvailable),
+      // Pencere programı kaydettiği kısayolu sayfaya bildirir (boşsa kaydedemedi); tarayıcıda bu alan hiç yoktur
+      typeof window.atolyeAlinti === 'string' && sNote(window.atolyeAlinti
+        ? T('Ekran alıntısıyla soru: Atölye penceresi açıkken (simge durumunda da) {key} tuşlarına basın, ekranda bir alan seçin ve altına sorunuzu yazın; soru klasörsüz yeni bir oturumda gönderilir.', { key: window.atolyeAlinti })
+        : T('Ekran alıntısıyla soru kısayolu kaydedilemedi: tuş birleşimini başka bir program kullanıyor.')),
       toggle('desktopShortcut', T('Masaüstü kısayolu'), T('Masaüstünde Atölye simgesi durur.')),
       toggle('autostart', T('Windows açılışında arka planda başlat'), T('Bilgisayar açıldığında Atölye hazır olur; kapalıysa ilk açılış birkaç saniye sürer.')),
     ] : sNote(T('Masaüstü uygulaması, kısayol ve otomatik başlatma seçenekleri yalnızca Windows ve Mac kurulumunda kullanılabilir.')),
@@ -5159,6 +5163,35 @@ function askAi(prompt) {
   updateSendBtn();
   dom.input.focus();
 }
+
+// ---------- Ekran alıntısıyla soru (Windows masaüstü penceresi) ----------
+// Pencere programı (src/masaustu/Atolye.cs) genel kısayolla alınan ekran alıntısını ve altına yazılan soruyu buraya
+// iletir; klasörsüz yeni bir oturumda, seçili motorla gönderilir. Sayfa o an hazır değilse (yeniden bağlanıyor) kısa süre beklenir.
+function quickAsk(m, tries = 0) {
+  if (typeof m.data !== 'string' || !m.data) return;
+  if (!state.config || state.ws?.readyState !== WebSocket.OPEN) {
+    if (tries < 40) setTimeout(() => quickAsk(m, tries + 1), 500);
+    else notice(T('Ekran alıntısı gönderilemedi: sunucuya bağlanılamadı.'));
+    return;
+  }
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  newSession(state.config.generalDir || state.cwd);
+  const mediaType = m.mediaType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+  state.attachments = [{ mediaType, data: m.data, url: `data:${mediaType};base64,${m.data}` }];
+  // "/" ile başlayan yazı komut sayılmasın (ör. "/new" alıntıyı düşürürdü)
+  dom.input.value = String(m.text || '').replace(/^\//, ' /');
+  send();
+}
+window.chrome?.webview?.addEventListener('message', (e) => { if (e.data?.type === 'atolye-alinti') quickAsk(e.data); });
+// Üst çubuktaki simge: yalnızca Windows masaüstü penceresinde görünür (Mac ve tarayıcıda gizli). Pencere kendini simge durumuna alır,
+// ekranı dondurur; gönderince ya da vazgeçince geri gelir.
+if (typeof window.atolyeAlinti === 'string' && window.chrome?.webview) {
+  const btn = $('#snipBtn');
+  btn.hidden = false;
+  btn.title = `${T('Ekran alıntısıyla sor: ekranda bir alan seçin, altına sorunuzu yazın')}${window.atolyeAlinti ? ` (${window.atolyeAlinti})` : ''}`;
+  btn.onclick = () => window.chrome.webview.postMessage('atolye-alinti');
+}
+
 const helpButton = (id) => el('button', { class: 'btn ghost links-help', type: 'button', text: T('Yapay zekâdan yardım al'), title: T('Hazır bir soruyla yeni bir sohbet açar; göndermeden önce düzenleyebilirsiniz'), onclick: () => askAi(HELP_PROMPTS[id]()) });
 const askErrorButton = (what, error) => el('button', { class: 'btn ghost', type: 'button', text: T('Bu hatayı yapay zekâya sor'),
   onclick: () => askAi(T('{what} sırasında şu hatayı aldım, teknik biri değilim. Sebebi ne olabilir ve nasıl düzeltirim? Adım adım anlat.\n\nHata: {error}', { what, error })) });

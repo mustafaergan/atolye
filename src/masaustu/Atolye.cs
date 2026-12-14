@@ -11,14 +11,22 @@
 // taşımaz, bu yüzden küçüktür. Kendi simgesi ve kimliği olduğu için görev çubuğuna sabitlenebilir; sabitlenen simge
 // Atölye sunucusu çalışmıyorsa önce onu başlatır.
 //
+// Ekran alıntısıyla soru: pencere açıkken (simge durumunda da) genel kısayol (varsayılan Win+Shift+Q) ekranı dondurur,
+// kullanıcı bir alan seçer, seçimin altında açılan küçük pencereye sorusunu yazar; alıntı ve soru sayfaya iletilir,
+// sayfa bunları klasörsüz yeni bir oturumda gönderir (public/app.js quickAsk). Kısayol, veri klasöründeki kisayol.txt
+// dosyasıyla değiştirilir (ör. "Ctrl+Alt+Q"; "kapali" yazılırsa kısayol kaydedilmez).
+//
 // Kurulum sırasında bu bilgisayarda derlenir (atolye.ps1 masaustu-ac): .NET Framework'ün csc.exe derleyicisi C# 5
 // desteklediği için kod bilerek eski sözdizimiyle yazılmıştır.
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -243,6 +251,9 @@ class MainForm : Form
             web.CoreWebView2.NewWindowRequested += OnNewWindow;
             web.CoreWebView2.PermissionRequested += OnPermission;
             web.CoreWebView2.NavigationCompleted += OnNavigated;
+            // Sayfa kısayolu Ayarlar'da gösterir; boşsa kısayol kaydedilememiştir (başka bir program kullanıyor)
+            await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync("window.atolyeAlinti=" + Json(hotkeyOn ? hotkeyText : "") + ";");
+            web.CoreWebView2.WebMessageReceived += OnWebMessage;
             web.CoreWebView2.Navigate(url);
             web.BringToFront();
             StartWatch();
@@ -285,6 +296,202 @@ class MainForm : Form
         if (up && !IsDisposed) web.CoreWebView2.Navigate(url);
     }
 
+    // ---------- Ekran alıntısıyla soru ----------
+    [DllImport("user32.dll")]
+    static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")]
+    static extern bool UnregisterHotKey(IntPtr h, int id);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr h, int cmd);
+
+    const int HotkeyId = 0x4154;
+    const int MaxImageBytes = 3500000; // base64 hâli yapay zekâ servislerinin 5 MB görsel sınırının altında kalsın
+    string hotkeyText = "";
+    bool hotkeyOn;
+    bool asking; // aynı anda tek alıntı
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        RegisterSnipKey();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (hotkeyOn) UnregisterHotKey(Handle, HotkeyId);
+        hotkeyOn = false;
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0312 && m.WParam.ToInt32() == HotkeyId) { StartSnip(); return; } // WM_HOTKEY
+        base.WndProc(ref m);
+    }
+
+    // Kullanıcı kisayol.txt yazdıysa yalnızca o denenir; yoksa varsayılan, o doluysa yedeği
+    void RegisterSnipKey()
+    {
+        hotkeyOn = false;
+        string custom = null;
+        try
+        {
+            string f = Path.Combine(dataDir, "kisayol.txt");
+            if (File.Exists(f)) custom = File.ReadAllText(f).Trim();
+        }
+        catch { }
+        string[] tries = string.IsNullOrEmpty(custom) ? new string[] { "Win+Shift+Q", "Ctrl+Alt+Shift+Q" } : new string[] { custom };
+        foreach (string t in tries)
+        {
+            uint mods, vk;
+            if (!ParseHotkey(t, out mods, out vk)) continue;
+            if (RegisterHotKey(Handle, HotkeyId, mods | 0x4000, vk)) { hotkeyOn = true; hotkeyText = t; return; } // MOD_NOREPEAT
+        }
+    }
+
+    static bool ParseHotkey(string text, out uint mods, out uint vk)
+    {
+        mods = 0; vk = 0;
+        foreach (string raw in text.Split('+'))
+        {
+            string p = raw.Trim().ToUpperInvariant();
+            int n;
+            if (p == "CTRL") mods |= 2;
+            else if (p == "ALT") mods |= 1;
+            else if (p == "SHIFT") mods |= 4;
+            else if (p == "WIN") mods |= 8;
+            else if (p.Length == 1 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= '0' && p[0] <= '9'))) vk = p[0];
+            else if (p.Length >= 2 && p[0] == 'F' && int.TryParse(p.Substring(1), out n) && n >= 1 && n <= 12) vk = (uint)(0x6F + n);
+            else return false;
+        }
+        return vk != 0 && mods != 0;
+    }
+
+    // Sayfa da alıntıyı başlatabilir (ör. bir düğmeyle): yalnızca Atölye'nin kendi sayfasından gelen istek dinlenir
+    void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            if (e.Source != null && e.Source.StartsWith(url) && e.TryGetWebMessageAsString() == "atolye-alinti") StartSnip();
+        }
+        catch { }
+    }
+
+    // Kısayol ya da sayfadaki simge: Atölye'nin kendi penceresi alıntıya girmesin diye önce simge durumuna alınır,
+    // küçülme bitince ekran dondurulur. Vazgeçilirse pencere eski yerine döner: öndeyse öne, arkadaysa arkada kalarak.
+    void StartSnip()
+    {
+        if (asking || IsDisposed || web == null || web.CoreWebView2 == null) return;
+        if (WindowState == FormWindowState.Minimized) { asking = true; BeginSnip(0); return; }
+        int back = GetForegroundWindow() == Handle ? 2 : 1;
+        asking = true;
+        WindowState = FormWindowState.Minimized;
+        System.Windows.Forms.Timer wait = new System.Windows.Forms.Timer();
+        wait.Interval = 400;
+        wait.Tick += delegate { wait.Stop(); wait.Dispose(); BeginSnip(back); };
+        wait.Start();
+    }
+
+    // back: 0 dokunma, 1 öne almadan geri getir, 2 geri getir ve öne al
+    void Restore(int back)
+    {
+        if (IsDisposed || back == 0) return;
+        if (back == 1) { if (WindowState == FormWindowState.Minimized) ShowWindow(Handle, 4); return; } // SW_SHOWNOACTIVATE
+        if (WindowState == FormWindowState.Minimized) ShowWindow(Handle, 9); // SW_RESTORE: önceki (büyütülmüş) hâline döner
+        Activate();
+        SetForegroundWindow(Handle);
+    }
+
+    // back: vazgeçilirse pencerenin nasıl geri getirileceği (bkz. Restore)
+    void BeginSnip(int back)
+    {
+        if (IsDisposed || web == null || web.CoreWebView2 == null) { asking = false; return; }
+        SnipForm snip;
+        try { snip = new SnipForm(); }
+        catch { asking = false; Restore(back); return; }
+        snip.FormClosed += delegate
+        {
+            Bitmap shot = snip.Result;
+            if (shot == null) { asking = false; Restore(back); return; }
+            AskForm ask = new AskForm(shot, snip.Selection);
+            ask.FormClosed += delegate
+            {
+                asking = false;
+                if (ask.Answer != null) SendSnip(shot, ask.Answer);
+                else Restore(back);
+                shot.Dispose();
+            };
+            ask.Show();
+        };
+        snip.Show();
+    }
+
+    void SendSnip(Bitmap shot, string text)
+    {
+        try
+        {
+            if (IsDisposed || web == null || web.CoreWebView2 == null) return;
+            string type = "image/png";
+            byte[] data = Encode(shot, ImageFormat.Png);
+            // Çok büyük alıntı önce JPEG'e çevrilir, yetmezse küçültülür
+            Bitmap small = null;
+            try
+            {
+                Bitmap cur = shot;
+                while (data.Length > MaxImageBytes)
+                {
+                    if (type == "image/jpeg")
+                    {
+                        if (cur.Width < 800) break;
+                        Bitmap next = new Bitmap(cur.Width * 7 / 10, cur.Height * 7 / 10, PixelFormat.Format24bppRgb);
+                        using (Graphics g = Graphics.FromImage(next))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.DrawImage(cur, new Rectangle(0, 0, next.Width, next.Height), new Rectangle(0, 0, cur.Width, cur.Height), GraphicsUnit.Pixel);
+                        }
+                        if (small != null) small.Dispose();
+                        small = next;
+                        cur = next;
+                    }
+                    type = "image/jpeg";
+                    data = Encode(cur, ImageFormat.Jpeg);
+                }
+            }
+            finally { if (small != null) small.Dispose(); }
+            web.CoreWebView2.PostWebMessageAsJson("{\"type\":\"atolye-alinti\",\"text\":" + Json(text) + ",\"mediaType\":\"" + type + "\",\"data\":\"" + Convert.ToBase64String(data) + "\"}");
+            Restore(2);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Ekran alıntısı Atölye'ye gönderilemedi.\n\nSebep: " + ex.Message, "Atölye", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    static byte[] Encode(Bitmap image, ImageFormat format)
+    {
+        using (MemoryStream ms = new MemoryStream())
+        {
+            image.Save(ms, format);
+            return ms.ToArray();
+        }
+    }
+
+    static string Json(string s)
+    {
+        StringBuilder b = new StringBuilder("\"");
+        foreach (char c in s)
+        {
+            if (c == '"' || c == '\\') b.Append('\\').Append(c);
+            else if (c < ' ' || c == '\u2028' || c == '\u2029') b.Append("\\u").Append(((int)c).ToString("x4"));
+            else b.Append(c);
+        }
+        return b.Append('"').ToString();
+    }
+
     string BoundsFile { get { return Path.Combine(dataDir, "pencere.txt"); } }
 
     void LoadBounds()
@@ -316,4 +523,266 @@ class MainForm : Form
     }
 
     Rectangle NormalBounds() { return base.RestoreBounds; }
+}
+
+// Ekranın o anki görüntüsünü dondurur ve karartır; kullanıcı fareyle bir alan seçer. Esc, sağ tık ya da başka pencereye
+// geçmek vazgeçer. Koordinatlar fiziksel pikseldir (bildirim dosyası: PerMonitorV2); pencere bütün ekranları kaplar.
+class SnipForm : Form
+{
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr h);
+
+    public Bitmap Result;       // seçilen alan (çağıran serbest bırakır); vazgeçildiyse null
+    public Rectangle Selection; // seçimin ekrandaki yeri
+    readonly Rectangle vs;
+    readonly Bitmap shot;
+    readonly Bitmap dim;
+    Point start;
+    Rectangle sel;
+    bool drag;
+    bool done;
+
+    public SnipForm()
+    {
+        vs = SystemInformation.VirtualScreen;
+        shot = new Bitmap(vs.Width, vs.Height, PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(shot)) g.CopyFromScreen(vs.Location, Point.Empty, vs.Size);
+        dim = new Bitmap(vs.Width, vs.Height, PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(dim))
+        {
+            Rectangle all = new Rectangle(0, 0, vs.Width, vs.Height);
+            g.DrawImage(shot, all, all, GraphicsUnit.Pixel);
+            using (Brush b = new SolidBrush(Color.FromArgb(120, 0, 0, 0))) g.FillRectangle(b, all);
+            // İpucu: ana ekranın üstünde, ekran boyuna göre ölçekli
+            Rectangle main = Screen.PrimaryScreen.Bounds;
+            main.Offset(-vs.X, -vs.Y);
+            float px = Math.Max(16f, Math.Min(34f, main.Height / 55f));
+            using (Font f = new Font("Segoe UI", px, GraphicsUnit.Pixel))
+            {
+                string hint = "Atölye'ye sormak istediğiniz alanı seçin  ·  Esc: vazgeç";
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                SizeF size = g.MeasureString(hint, f);
+                RectangleF box = new RectangleF(main.Left + (main.Width - size.Width) / 2 - px, main.Top + px * 2, size.Width + px * 2, size.Height + px);
+                using (Brush back = new SolidBrush(Color.FromArgb(215, 30, 28, 24))) g.FillRectangle(back, box);
+                g.DrawString(hint, f, Brushes.White, box.Left + px, box.Top + px / 2);
+            }
+        }
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        Bounds = vs;
+        ShowInTaskbar = false;
+        TopMost = true;
+        DoubleBuffered = true;
+        KeyPreview = true;
+        Cursor = Cursors.Cross;
+        Text = "Atölye ekran alıntısı";
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        Bounds = vs;
+        Activate();
+        SetForegroundWindow(Handle);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e) { }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        Rectangle clip = Rectangle.Intersect(e.ClipRectangle, new Rectangle(0, 0, vs.Width, vs.Height));
+        if (clip.Width > 0 && clip.Height > 0) g.DrawImage(dim, clip, clip, GraphicsUnit.Pixel);
+        if (sel.Width > 0 && sel.Height > 0)
+        {
+            g.DrawImage(shot, sel, sel, GraphicsUnit.Pixel);
+            g.PixelOffsetMode = PixelOffsetMode.Default;
+            using (Pen p = new Pen(Color.FromArgb(217, 119, 87), 2f)) g.DrawRectangle(p, sel.X - 1, sel.Y - 1, sel.Width + 1, sel.Height + 1);
+        }
+    }
+
+    void SetSelection(Rectangle r)
+    {
+        Rectangle old = sel;
+        sel = Rectangle.Intersect(r, new Rectangle(0, 0, vs.Width, vs.Height));
+        Rectangle dirty = old.IsEmpty ? sel : sel.IsEmpty ? old : Rectangle.Union(old, sel);
+        dirty.Inflate(4, 4);
+        Invalidate(dirty);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Right) { Close(); return; }
+        if (e.Button != MouseButtons.Left) return;
+        drag = true;
+        start = e.Location;
+        SetSelection(Rectangle.Empty);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (!drag) return;
+        SetSelection(Rectangle.FromLTRB(Math.Min(start.X, e.X), Math.Min(start.Y, e.Y), Math.Max(start.X, e.X), Math.Max(start.Y, e.Y)));
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (!drag || e.Button != MouseButtons.Left) return;
+        drag = false;
+        if (sel.Width < 6 || sel.Height < 6) { SetSelection(Rectangle.Empty); return; } // yanlışlıkla tıklama: yeniden seçilir
+        Bitmap crop = new Bitmap(sel.Width, sel.Height, PixelFormat.Format24bppRgb);
+        using (Graphics g = Graphics.FromImage(crop)) g.DrawImage(shot, new Rectangle(0, 0, sel.Width, sel.Height), sel, GraphicsUnit.Pixel);
+        Result = crop;
+        Selection = new Rectangle(sel.X + vs.X, sel.Y + vs.Y, sel.Width, sel.Height);
+        done = true;
+        Close();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Escape) { done = true; Close(); }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        if (!done) { done = true; BeginInvoke(new MethodInvoker(Close)); }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        done = true;
+        base.OnFormClosing(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { shot.Dispose(); dim.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
+
+// Seçilen alanın altında açılan soru penceresi: üstte alıntı, altında yazı kutusu. Enter gönderir, Esc vazgeçer.
+// WinForms bu pencereyi ekranın ölçeğine göre kendisi büyütmediği için boyutlar ekranın DPI değeriyle elle çarpılır.
+class AskForm : Form
+{
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")]
+    static extern IntPtr MonitorFromPoint(Point pt, uint flags);
+    [DllImport("shcore.dll")]
+    static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
+
+    public string Answer; // gönderilen soru (boş olabilir: yalnızca görsel); vazgeçildiyse null
+    readonly TextBox box;
+    readonly Rectangle area;
+    readonly Size want; // istenen iç boyut
+    readonly float k;   // seçimin bulunduğu ekranın ölçeği
+
+    public AskForm(Bitmap shot, Rectangle area)
+    {
+        this.area = area;
+        k = 1f;
+        try
+        {
+            uint dx, dy;
+            IntPtr mon = MonitorFromPoint(new Point(area.Left + area.Width / 2, area.Top + area.Height / 2), 2);
+            if (GetDpiForMonitor(mon, 0, out dx, out dy) == 0 && dx >= 96) k = dx / 96f;
+        }
+        catch { }
+        int pad = (int)(12 * k);
+        int maxW = (int)(460 * k), maxH = (int)(260 * k);
+        float s = Math.Min(1f, Math.Min(maxW / (float)shot.Width, maxH / (float)shot.Height));
+        int pw = Math.Max(1, (int)(shot.Width * s)), ph = Math.Max((int)(40 * k), (int)(shot.Height * s));
+        int width = Math.Max((int)(380 * k), pw + pad * 2);
+
+        AutoScaleMode = AutoScaleMode.None;
+        Text = "Atölye'ye sor";
+        FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        TopMost = true;
+        KeyPreview = true;
+        BackColor = Color.FromArgb(250, 249, 245);
+        Font = new Font("Segoe UI", 14f * k, GraphicsUnit.Pixel);
+
+        PictureBox pic = new PictureBox();
+        pic.Image = shot;
+        pic.SizeMode = PictureBoxSizeMode.Zoom;
+        pic.BackColor = Color.FromArgb(235, 232, 224);
+        pic.SetBounds(pad, pad, width - pad * 2, ph);
+        Controls.Add(pic);
+
+        box = new TextBox();
+        box.Multiline = true;
+        box.AcceptsReturn = true;
+        box.ScrollBars = ScrollBars.None;
+        box.BorderStyle = BorderStyle.FixedSingle;
+        box.SetBounds(pad, pic.Bottom + (int)(10 * k), width - pad * 2, (int)(72 * k));
+        box.KeyDown += OnBoxKey;
+        Controls.Add(box);
+
+        Button send = new Button();
+        send.Text = "Gönder";
+        send.FlatStyle = FlatStyle.System;
+        send.SetBounds(width - pad - (int)(96 * k), box.Bottom + (int)(10 * k), (int)(96 * k), (int)(30 * k));
+        send.Click += delegate { Submit(); };
+        Controls.Add(send);
+
+        Label hint = new Label();
+        hint.Text = "Enter: gönder  ·  Shift+Enter: yeni satır  ·  Esc: vazgeç";
+        hint.Font = new Font("Segoe UI", 12f * k, GraphicsUnit.Pixel);
+        hint.ForeColor = Color.FromArgb(120, 114, 102);
+        hint.TextAlign = ContentAlignment.MiddleLeft;
+        hint.SetBounds(pad, send.Top, send.Left - pad * 2, send.Height);
+        Controls.Add(hint);
+
+        want = new Size(width, send.Bottom + pad);
+        ClientSize = want;
+        Place();
+    }
+
+    // Seçimin altına; sığmıyorsa üstüne, o da olmuyorsa ekranın altına
+    void Place()
+    {
+        Rectangle wa = Screen.FromRectangle(area).WorkingArea;
+        int gap = (int)(8 * k);
+        int x = Math.Max(wa.Left + gap, Math.Min(area.Left, wa.Right - Width - gap));
+        int y = area.Bottom + gap;
+        if (y + Height > wa.Bottom) y = area.Top - Height - gap;
+        if (y < wa.Top) y = wa.Bottom - Height - gap;
+        Location = new Point(x, Math.Max(wa.Top, y));
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // Başlık çubuğunun boyu ekrandan ekrana değişir (ölçek); pencere açılınca iç boyut istenene getirilir
+        Size extra = new Size(ClientSize.Width - want.Width, ClientSize.Height - want.Height);
+        if (!extra.IsEmpty) { Size = new Size(Width - extra.Width, Height - extra.Height); Place(); }
+        Activate();
+        SetForegroundWindow(Handle);
+        box.Focus();
+    }
+
+    void Submit()
+    {
+        Answer = box.Text.Trim();
+        Close();
+    }
+
+    void OnBoxKey(object sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Enter && !e.Shift) { e.SuppressKeyPress = true; Submit(); }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; Close(); }
+        base.OnKeyDown(e);
+    }
 }

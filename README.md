@@ -117,6 +117,15 @@ menüsüne eklenir. Kendi simgesi olduğu için **görev çubuğuna sabitlenebil
 Atölye tarayıcıda açılır. Sonradan açıp kapatmak için: `atolye.ps1 masaustu-ac` / `masaustu-kapat`
 (kısayol için `kisayol-ac` / `kisayol-kapat`).
 
+**Ekran alıntısıyla soru:** masaüstü penceresi açıkken (simge durumunda da) **Win+Shift+Q** ekranı dondurur; fareyle bir
+alan seçilir, seçimin altında açılan küçük pencereye soru yazılır ve Enter'a basılır. Alıntı ve soru klasörsüz yeni bir
+oturumda, seçili motorla gönderilir ve Atölye penceresi öne gelir. Esc ya da sağ tık vazgeçer. Aynı iş pencerenin üst
+çubuğundaki alıntı simgesiyle de başlatılır. İki yolda da Atölye penceresi alıntıya girmemek için simge durumuna geçer;
+vazgeçilirse eski yerine döner. Simge yalnızca Windows masaüstü penceresinde görünür (Mac'te ve tarayıcıda yoktur). Tuş birleşimi başka bir
+programdaysa Ctrl+Alt+Shift+Q denenir; geçerli kısayol Ayarlar > Genel'de yazar. Değiştirmek için
+`%LOCALAPPDATA%\Atolye-masaustu\kisayol.txt` dosyasına birleşim yazılır (ör. `Ctrl+Alt+Q`; `kapali` kısayolu kapatır) ve
+pencere yeniden açılır. Pencere kapalıyken ve tarayıcıda kısayol çalışmaz.
+
 ### macOS: tek komutla
 
 Node.js 18.18 ya da üstü kurulu olmalıdır ([nodejs.org](https://nodejs.org) "LTS" kurulum paketi ya da
