@@ -409,6 +409,7 @@ export const EN = {
   "Ekran alıntısıyla soru kısayolu kaydedilemedi: tuş birleşimini başka bir program kullanıyor.": "The screen snip shortcut could not be registered: another program is using the key combination.",
   "Ekran alıntısıyla sor: ekranda bir alan seçin, altına sorunuzu yazın": "Ask with a screen snip: select an area of the screen and type your question under it",
   "Ekran alıntısıyla sor": "Ask with a screen snip",
+  "Ekran alıntısı için Atölye penceresini kapatıp yeniden açın: Atölye güncellendi, pencere hâlâ eski programla çalışıyor.": "To use the screen snip, close the Atölye window and open it again: Atölye was updated and the window is still running the old program.",
   "Ekran alıntısı gönderilemedi: sunucuya bağlanılamadı.": "The screen snip could not be sent: no connection to the server.",
   "Atölye kendi penceresinde açılır ve görev çubuğuna sabitlenebilir. Windows'un kendi bileşenini kullanır; ek yük getirmez.": "Atölye opens in its own window and can be pinned to the taskbar. It uses a component that ships with Windows, so it adds no extra weight.",
   "Bu kurulumda masaüstü uygulaması hazırlanamıyor (gerekli dosyalar ya da .NET derleyicisi yok).": "The desktop app cannot be prepared on this installation (the required files or the .NET compiler are missing).",

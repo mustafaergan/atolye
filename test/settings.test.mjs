@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-ayar-'));
 process.env.ATOLYE_ENV_FILE = path.join(tmp, '.env');
@@ -409,4 +410,32 @@ test('klasör sırası: sürüklenen sıra saklanır; listede olmayan klasör so
   store.setProjectOrder(['C:\\c', 'c:\\A\\', 'C:\\yok']);
   assert.deepEqual(store.get().projects, ['C:\\c', 'C:\\a', 'C:\\b', 'C:\\d']);
   assert.deepEqual(new StateStore(path.join(tmp, 'klasor', 'durum.json')).get().projects, ['C:\\c', 'C:\\a', 'C:\\b', 'C:\\d']);
+});
+
+test('masaüstü penceresi programı: kaynağı değişmişse eski sayılır ve yeniden derletilir', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-masaustu-'));
+  const app = path.join(root, 'masaustu-app');
+  fs.mkdirSync(path.join(root, 'src', 'masaustu'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'src', 'masaustu', 'Atolye.cs'), 'class Yeni {}');
+  const hash = createHash('sha256').update('class Yeni {}').digest('hex').toUpperCase();
+  // Program kurulu değil (Atölye tarayıcıda açılıyor): yenilenecek bir şey yok
+  assert.equal(s.desktopAppStale(root), false);
+  fs.mkdirSync(app);
+  fs.writeFileSync(path.join(app, 'Atolye.exe'), 'eski');
+  // İşaret yok (güncelleme klasörü yarım sildi) ya da başka kaynağın işareti: eski
+  assert.equal(s.desktopAppStale(root), true);
+  fs.writeFileSync(path.join(app, '.kaynak'), 'ABC\r\n');
+  assert.equal(s.desktopAppStale(root), true);
+  const calls = [];
+  s.setRunner(async (cmd) => { calls.push(cmd); return { code: 0, out: '  ! Atölye penceresi açık: yeni masaüstü uygulaması, pencere kapatılıp yeniden açılınca geçerli olur.\n' }; });
+  // Betik çalıştı ama işaret hâlâ eski: başarı sayılmaz
+  assert.equal((await s.refreshDesktopApp(root)).ok, false);
+  s.setRunner(async (cmd) => { calls.push(cmd); fs.writeFileSync(path.join(app, '.kaynak'), `${hash}\r\n`); return { code: 0, out: '  ✓ Masaüstü uygulaması hazır\n' }; });
+  assert.deepEqual(await s.refreshDesktopApp(root), { ok: true, output: 'Masaüstü uygulaması hazır' });
+  // Güncel program için betik çağrılmaz (PowerShell işareti büyük harfle yazar)
+  assert.equal(s.desktopAppStale(root), false);
+  assert.equal(await s.refreshDesktopApp(root), null);
+  assert.deepEqual(calls, ['masaustu-ac', 'masaustu-ac']);
+  s.setRunner(null);
+  fs.rmSync(root, { recursive: true, force: true });
 });

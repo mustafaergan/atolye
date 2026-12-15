@@ -108,6 +108,17 @@ if (process.env.ATOLYE_PID_FILE) {
   try { fs.writeFileSync(process.env.ATOLYE_PID_FILE, String(process.pid)); } catch (err) { console.warn(`[atölye] süreç numarası yazılamadı: ${err?.message || err}`); }
 }
 recordUpdateLog(path.join(ROOT, 'atolye-guncelle.log'), fs.readFileSync);
+// Güncellemeden sonra masaüstü penceresi programı eski kaldıysa yenilenir (bkz. settings.js refreshDesktopApp). Biraz
+// beklenir: güncelleme betiği o sırada kendi derlemesini yapıyor olabilir.
+if (process.platform === 'win32' && !storeMu() && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_MASAUSTU_YENILE !== '0') {
+  setTimeout(async () => {
+    try {
+      const { refreshDesktopApp } = await import('./settings.js');
+      const r = await refreshDesktopApp();
+      if (r) console.log(`[atölye] masaüstü penceresi programı ${r.ok ? 'yenilendi' : 'yenilenemedi'}: ${r.output}`);
+    } catch (err) { console.warn(`[atölye] masaüstü penceresi programı denetlenemedi: ${err?.message || err}`); }
+  }, 60_000).unref?.();
+}
 console.log(`\n  Atölye çalışıyor → ${url}`);
 console.log(`  Varsayılan klasör: ${defaultCwd}`);
 if (process.env.ANTHROPIC_BASE_URL) console.log(`  Gateway: ${process.env.ANTHROPIC_BASE_URL}`);

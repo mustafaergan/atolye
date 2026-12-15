@@ -100,8 +100,32 @@ export async function appSet(key, on) {
   return { ok: r.code === 0, output, status: await appStatus() };
 }
 
+// ---------- Masaüstü penceresi programı eski kaldıysa yenile ----------
+// Güncellemeyi kurulu (eski) sürümün betiği yapar; o betik pencere açıkken programı yenileyemiyordu ve yeniden de
+// denemiyordu. Yeni sürümün sunucusu açılınca bakar: program şimdiki kaynaktan derlenmemişse (masaustu-app\.kaynak,
+// Atolye.cs'in SHA-256'sıdır) kendi betiğiyle yeniden derletir; betik pencere açıkken de yerine koyar.
+/** Kurulu pencere programı var ve şimdiki kaynaktan derlenmemiş mi? */
+export function desktopAppStale(root = ROOT) {
+  try {
+    const app = path.join(root, 'masaustu-app');
+    if (!fs.existsSync(path.join(app, 'Atolye.exe'))) return false;
+    const hash = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'src', 'masaustu', 'Atolye.cs'))).digest('hex');
+    let mark = '';
+    try { mark = fs.readFileSync(path.join(app, '.kaynak'), 'utf8').trim().toLowerCase(); } catch { /* işaret yok: eski sayılır */ }
+    return mark !== hash;
+  } catch { return false; }
+}
+
+/** Program eskiyse yeniden derletir. Dönen: null (gerek yok / desteklenmiyor) ya da { ok, output } */
+export async function refreshDesktopApp(root = ROOT) {
+  if (!appSupported() || (runner === defaultRunner && process.platform !== 'win32') || !desktopAppStale(root)) return null;
+  const r = await runner('masaustu-ac');
+  const output = String(r.out).split(/\r?\n/).map((l) => l.replace(/^\s*[>✓!✗]\s*/, '').trim()).filter(Boolean).join(' | ').slice(0, 400);
+  return { ok: r.code === 0 && !desktopAppStale(root), output };
+}
+
 // ---------- Claude ----------
-const inFile = (key, file = envFile()) => {
+const inFile =(key, file = envFile()) => {
   try { return new RegExp(`^\\s*${key}\\s*=\\s*\\S`, 'm').test(fs.readFileSync(file, 'utf8')); } catch { return false; }
 };
 

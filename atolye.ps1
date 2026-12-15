@@ -885,6 +885,35 @@ function Remove-DesktopShortcut {
 
 # Masaüstü uygulamasını bu bilgisayarda derler. Windows'la gelen .NET Framework derleyicisi kullanılır; ek bir şey
 # indirilmez. Kaynak değişmediyse yeniden derlenmez. Başarısız olursa $false döner (Atölye tarayıcıda açılmaya devam eder).
+# Atölye penceresi açıkken yeni derlemeyi yerine koyar: çalışan programın adı değiştirilir (Atolye.eski<sayı>.exe), yenisi
+# Atolye.exe olur. Açık pencere eskisiyle sürer; kapatılıp açılınca yenisi çalışır. Açık pencerenin yüklediği kitaplıklar
+# kilitli olduğu için üzerine yazılamaz (aynı dosyalardır); eksik olan dosyalar tamamlanır. Önceki artıklar silinir.
+function Switch-DesktopApp($tmp) {
+  $renamed = $null
+  try {
+    Get-ChildItem $AppDir -Filter 'Atolye.eski*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    if (Test-Path $AppExe) {
+      $renamed = "Atolye.eski$([DateTime]::Now.Ticks).exe"
+      Rename-Item -LiteralPath $AppExe -NewName $renamed -ErrorAction Stop
+    }
+    Copy-Item (Join-Path $tmp 'Atolye.exe') -Destination $AppExe -Force -ErrorAction Stop
+    foreach ($f in @(Get-ChildItem $tmp -Force | Where-Object { $_.Name -ne 'Atolye.exe' -and $_.Name -ne '.kaynak' })) {
+      $to = Join-Path $AppDir $f.Name
+      try { Copy-Item $f.FullName -Destination $to -Force -ErrorAction Stop } catch { if (-not (Test-Path $to)) { throw } }
+    }
+    Copy-Item (Join-Path $tmp '.kaynak') -Destination (Join-Path $AppDir '.kaynak') -Force -ErrorAction Stop
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Warn 'Atölye penceresi açık: yeni masaüstü uygulaması, pencere kapatılıp yeniden açılınca geçerli olur.'
+    return $true
+  } catch {
+    $why = $_.Exception.Message
+    if ($renamed -and -not (Test-Path $AppExe)) { try { Rename-Item -LiteralPath (Join-Path $AppDir $renamed) -NewName 'Atolye.exe' -ErrorAction Stop } catch { } }
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Warn "Atölye penceresi açık olduğu için masaüstü uygulaması yenilenemedi: $why"
+    return (Test-Path $AppExe)
+  }
+}
+
 function Build-DesktopApp {
   $src = Join-Path $InstallDir 'src\masaustu'
   $code = Join-Path $src 'Atolye.cs'
@@ -909,10 +938,14 @@ function Build-DesktopApp {
     $out = (& $csc @cscArgs $code | Out-String)
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $tmp 'Atolye.exe'))) { throw "derleme başarısız: $($out.Trim())" }
     Set-Content (Join-Path $tmp '.kaynak') $hash -Encoding ASCII
+    # Pencere açıkken klasör silinemez (çalışan program ve yüklediği kitaplıklar kilitlidir) ama programın adı
+    # değiştirilebilir: yeni derleme yerine konur (bkz. Switch-DesktopApp). Eskiden yalnızca uyarı verilip bırakılıyordu;
+    # Atölye çoğunlukla pencere açıkken güncellendiği için program hiç yenilenmiyordu.
+    $open = @(Get-Process -Name 'Atolye*' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$AppDir\*" })
+    if ($open -and (Test-Path $AppDir)) { return (Switch-DesktopApp $tmp) }
     if (Test-Path $AppDir) {
       try { Remove-Item $AppDir -Recurse -Force -ErrorAction Stop } catch {
-        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path $AppExe) { Write-Warn 'Atölye penceresi açık olduğu için masaüstü uygulaması yenilenemedi; pencere kapalıyken yeniden denenecek.'; return $true }
+        if (Test-Path $AppDir) { return (Switch-DesktopApp $tmp) }
         throw
       }
     }

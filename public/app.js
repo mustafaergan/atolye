@@ -5363,6 +5363,11 @@ if (typeof window.atolyeAlinti === 'string' && window.chrome?.webview) {
   btn.hidden = false;
   btn.title = `${T('Ekran alıntısıyla sor: ekranda bir alan seçin, altına sorunuzu yazın')}${window.atolyeAlinti ? ` (${window.atolyeAlinti})` : ''}`;
   btn.onclick = () => window.chrome.webview.postMessage('atolye-alinti');
+} else if (window.chrome?.webview) {
+  // Pencere programı eski (Atölye pencere açıkken güncellendi): yenisi hazırlandı, pencere yeniden açılınca çalışır
+  const btn = $('#snipBtn');
+  btn.hidden = false;
+  btn.onclick = () => notice(T('Ekran alıntısı için Atölye penceresini kapatıp yeniden açın: Atölye güncellendi, pencere hâlâ eski programla çalışıyor.'), 'info');
 }
 
 const helpButton = (id) => el('button', { class: 'btn ghost links-help', type: 'button', text: T('Yapay zekâdan yardım al'), title: T('Hazır bir soruyla yeni bir sohbet açar; göndermeden önce düzenleyebilirsiniz'), onclick: () => askAi(HELP_PROMPTS[id]()) });
