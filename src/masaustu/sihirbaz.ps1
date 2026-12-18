@@ -351,3 +351,6 @@ try {
   if (-not $script:Running -and $script:Page -lt 3) { Start-ConsoleInstall }
 }
 try { Remove-Item $script:LogFile, "$($script:LogFile).hata" -Force -ErrorAction SilentlyContinue } catch { }
+# Kur.bat çıkış koduna bakar: 0 dışındaki kod "sihirbaz açılamadı" demektir ve kurulum komut penceresinden sürdürülür.
+# Buraya gelindiyse pencere açılmıştır (ya da yedek yol zaten başlatılmıştır).
+exit 0

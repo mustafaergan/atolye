@@ -139,6 +139,9 @@ fs.writeFileSync(path.join(stage, '.paket'), JSON.stringify({
 // Çift tıklanarak çalıştırılan kurulum dosyası (Windows satır sonları, sadece ASCII)
 // Kur.bat kurulum sihirbazını (pencere) açar; komut penceresi hemen kapanır. Sihirbaz dosyası yoksa konsol
 // kurulumuna düşülür. Kur-konsol.bat eski, komut penceresinden kurulumdur.
+// Sihirbaz gizli pencerede çalıştığı için açılamadığında (ör. şirket ilkesi betik çalıştırmayı engelliyorsa) hatası
+// görünmez. Bu yüzden Kur.bat kendini simge durumunda yeniden başlatır, sihirbazın bitmesini bekler ve sihirbaz hata
+// koduyla çıkarsa kurulumu görünür bir komut penceresinde sürdürür: kurulum ya orada tamamlanır ya da hata ekranda kalır.
 const konsol = [
   'chcp 65001 >nul',
   'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0atolye.ps1" kur',
@@ -148,8 +151,18 @@ const konsol = [
 fs.writeFileSync(path.join(stage, 'Kur.bat'), [
   '@echo off',
   'if not exist "%~dp0src\\masaustu\\sihirbaz.ps1" goto konsol',
-  'start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0src\\masaustu\\sihirbaz.ps1"',
+  'if "%~1"=="--sihirbaz" goto sihirbaz',
+  'if "%~1"=="--yedek" goto yedek',
+  'start "" /min cmd /c ""%~f0" --sihirbaz"',
   'exit /b',
+  ':sihirbaz',
+  'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0src\\masaustu\\sihirbaz.ps1"',
+  'if not errorlevel 1 exit /b 0',
+  'start "" cmd /c ""%~f0" --yedek"',
+  'exit /b',
+  ':yedek',
+  'echo Kurulum sihirbazi acilamadi; kurulum bu pencereden surduruluyor.',
+  'echo.',
   ':konsol',
   ...konsol,
   '',
