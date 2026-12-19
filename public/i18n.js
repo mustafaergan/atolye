@@ -262,6 +262,8 @@ export const EN = {
   'Klasör oluşturulamadı.': 'The folder could not be created.',
   'Bu klasörün içinde başka klasör yok.': 'There are no folders inside this folder.',
   'Vazgeç': 'Cancel',
+  'Pencere kapatılsın mı? Yazıp kaydetmedikleriniz silinir.': 'Close the window? What you typed and did not save will be lost.',
+  'Tanımlamaktan vazgeçiyor musunuz? Yazdıklarınız kaydedilmez.': 'Discard what you are defining? What you entered will not be saved.',
   "Soru {i} / {n}": "Question {i} / {n}",
   // Review modu (Geliştirici)
   'Bu oturumda yapay zekânın değiştirdiği dosyaları ve farklarını gösterir': 'Shows the files the AI changed in this session and their diffs',

@@ -2496,7 +2496,45 @@ const suggestionButtons = (cwd) => [
   ...learned.list.map(commandButton),
   el('button', { type: 'button', class: 'teach', text: T('+ Komut öğret'), title: T('Ne yapılmasını istediğinizi anlatın; Atölye bunu hazır bir komuta çevirsin'), onclick: () => openCommands('teach') }),
 ];
+// ---------- Tanım pencerelerini yanlışlıkla kapatmama ----------
+/**
+ * Bir şey tanımlanırken (iş, akış ya da komut formu; taslağın beklendiği ekran) pencere dışarı tıklamayla kapanmaz,
+ * çarpı ve Esc önce sorar. Kaybedilecek bir şey olmayan ekranlarda (liste) dışarı tıklama pencereyi kapatır.
+ * defining: o an bir tanım ekranı mı açık?
+ */
+function guardDialog(dlg, closeBtn, defining, soru = 'Tanımlamaktan vazgeçiyor musunuz? Yazdıklarınız kaydedilmez.') {
+  const ask = () => { if (!defining() || confirm(T(soru))) dlg.close(); };
+  closeBtn.onclick = ask;
+  // Esc: tarayıcının kendi kapatması yerine soru (art arda iki Esc'te "cancel" engellenemediği için tuşta yakalanır)
+  dlg.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented && defining()) { e.preventDefault(); ask(); } });
+  dlg.addEventListener('cancel', (e) => { if (defining()) e.preventDefault(); });
+  // Fare pencerenin dışında basılıp dışında bırakıldıysa kapanır (kutuda metin seçerken dışarıda bırakmak kapatmaz)
+  let downOutside = false;
+  dlg.addEventListener('mousedown', (e) => { downOutside = e.target === dlg; });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg && downOutside && !defining()) dlg.close(); });
+}
+/**
+ * Ayarlar ve Bağlantılar gibi formları hep açık duran pencereler için: bir metin kutusuna yazılıp kaydedilmemiş bir şey
+ * var mı? Kutunun odaklanıldığı andaki değeri tutulur; kutu hâlâ ekrandaysa ve değeri değiştiyse "yazılmış" sayılır.
+ * Kaydedince bölüm yeniden çizildiği için eski kutular ekrandan çıkar; değişince kendiliğinden kaydeden (onchange'li)
+ * kutunun yeni değeri kaydedilmiş sayılır. Arama kutuları, onay kutuları ve seçim listeleri sayılmaz.
+ */
+function typedIn(dlg) {
+  const start = new Map();
+  const text = (t) => (t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && ['text', 'password', 'url', 'email', 'number', 'tel'].includes(t.type)));
+  // Odak olayı gelmeyen durumlar için (pencere odakta değilken) tıklama ve tuş da ilk değeri kaydeder
+  for (const olay of ['focusin', 'pointerdown', 'keydown']) dlg.addEventListener(olay, (e) => { if (text(e.target) && !start.has(e.target)) start.set(e.target, e.target.value); }, true);
+  dlg.addEventListener('change', (e) => { if (start.has(e.target) && e.target.onchange) start.set(e.target, e.target.value); });
+  dlg.addEventListener('close', () => start.clear());
+  return () => {
+    for (const [t, v] of start) { if (!t.isConnected) start.delete(t); else if (t.value !== v) return true; }
+    return false;
+  };
+}
+const SORU_YAZILAN = 'Pencere kapatılsın mı? Yazıp kaydetmedikleriniz silinir.';
+let commandsDefining = false; // Komutlar penceresinde liste dışında bir ekran (öğret, düzenle, taslak) açık
 function commandsView(title, ...children) {
+  commandsDefining = true;
   $('#commandsTitle').textContent = title;
   $('#commandsBody').replaceChildren(...children.flat().filter(Boolean));
 }
@@ -2552,6 +2590,7 @@ function renderCommandList() {
       learned.list.length ? learned.list.map(commandRow) : el('div', { class: 'links-result', text: T('Henüz komut öğretmediniz.') }),
       el('div', { class: 'command-head', text: T('Hazır komutlar ({role})', { role: r.name() }) }),
       ready.map(commandRow)));
+  commandsDefining = false;
 }
 // ---------- Oturumdan komut, iş ve akış ----------
 // Açık oturumda mesaj kutusuna "komut öğret" ya da "job tanımla" yazılınca mesaj yapay zekâya gitmez: Atölye o oturumun
@@ -2783,7 +2822,7 @@ function renderCommandEdit(c) {
       el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => openCommands('list') })));
 }
 $('#commandsBtn').onclick = async () => { await loadCommands(); openCommands('list'); };
-$('#commandsClose').onclick = () => commandsDlg.close();
+guardDialog(commandsDlg, $('#commandsClose'), () => commandsDefining);
 commandsDlg.addEventListener('close', () => { fromSessionRun++; }); // bekleyen oturumdan-komut taslağı artık açılmaz
 loadCommands();
 
@@ -4319,8 +4358,7 @@ $('#settingsBtn').onclick = async () => {
   settingsDlg.showModal();
   $('#settingsTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
 };
-$('#settingsClose').onclick = () => settingsDlg.close();
-settingsDlg.addEventListener('click', (e) => { if (e.target === settingsDlg) settingsDlg.close(); });
+guardDialog(settingsDlg, $('#settingsClose'), typedIn(settingsDlg), SORU_YAZILAN);
 
 // ---------- Bütün sohbetlerde arama ----------
 const searchUi = { timer: null, seq: 0 };
@@ -5305,8 +5343,7 @@ $('#linksBtn').onclick = async () => {
   linksDlg.showModal();
   $('#linksTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
 };
-$('#linksClose').onclick = () => linksDlg.close();
-linksDlg.addEventListener('click', (e) => { if (e.target === linksDlg) linksDlg.close(); });
+guardDialog(linksDlg, $('#linksClose'), typedIn(linksDlg), SORU_YAZILAN);
 loadLinks();
 
 // ---------- Yapay zekâdan yardım ----------
@@ -6087,9 +6124,8 @@ async function saveJob() {
 }
 
 $('#jobsBtn').onclick = () => openJobs();
-$('#jobsClose').onclick = () => jobsDlg.close();
+guardDialog(jobsDlg, $('#jobsClose'), () => jobsUi.view !== 'list');
 jobsDlg.addEventListener('close', () => { fromSessionRun++; }); // bekleyen oturumdan-iş taslağı artık açılmaz
-jobsDlg.addEventListener('click', (e) => { if (e.target === jobsDlg) jobsDlg.close(); });
 
 // ---------- Akışlar (bkz. src/akis.js) ----------
 // Akış: sırayla çalışan adımlar. Her adım kendi oturumunda (kendi yapay zekâsı, kipi ve bağlantılarıyla) çalışır; son
@@ -7534,9 +7570,8 @@ async function saveFlow(run) {
 }
 
 $('#flowsBtn').onclick = () => openFlows();
-$('#flowsClose').onclick = () => flowsDlg.close();
+guardDialog(flowsDlg, $('#flowsClose'), () => ['design', 'form', 'start'].includes(flowsUi.view));
 flowsDlg.addEventListener('close', () => { fromSessionRun++; }); // bekleyen akış taslağı artık açılmaz
-flowsDlg.addEventListener('click', (e) => { if (e.target === flowsDlg) flowsDlg.close(); });
 
 // ---------- Alt ajanlara bölme (bkz. src/bolme.js) ----------
 // Açık oturumda mesaj kutusuna "alt ajanlara böl" (ya da /alt-ajanlara-böl) yazılınca mesaj yapay zekâya gitmez: oturumun
