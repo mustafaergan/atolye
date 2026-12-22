@@ -183,6 +183,17 @@ acp.agent({ name: 'sahte-copilot' })
       crash('Error: bellek yetmedi', 7);
       await new Promise(() => {}); // süreç kapanana kadar yanıt verilmez
     }
+    // "/mail" ve "/teams" (src/yazim.js): gizli yönergedeki işarete göre e-posta ya da Teams mesajı biçiminde yanıt
+    const yazim = /\[atolye-yazim:(mail|teams)\]/.exec(text)?.[1];
+    if (yazim) {
+      const reply = yazim === 'mail'
+        ? 'Konu: Yarınki bakım çalışması\n\nMerhaba,\n\nYarın **09:00-10:00** arasında bakım yapılacak; bu sürede `rapor` ekranı kapalı olacak.\n\n- Açık işlerinizi kaydedin\n- Sorun olursa bana yazın\n\n| Sistem | Durum |\n|---|---|\n| Rapor | Kapalı |\n\nİyi çalışmalar,'
+        : 'Selam, yarın **09:00-10:00** arası bakım var; `rapor` ekranı kapalı olacak.\n\n- Açık işleri kaydedelim';
+      await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } });
+      s.history.push({ role: 'agent', text: reply });
+      s.abort = null;
+      return { stopReason: 'end_turn' };
+    }
     try {
       if (text.includes('yavaş')) {
         await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Uzun bir iş başlıyor…' } });

@@ -9,6 +9,7 @@
 // Atölye arayüzü: oturum listesi, akış halinde sohbet, araç kartları,
 // izin onayları, sorular, slash komutları ve @dosya önerileri.
 import { lineDiff, renderDiff } from './diff.js';
+import { temizHtml, yazimTuru, konuSatiri } from './temiz-kopya.js';
 import { t as T, getLang, setLang, locale, translatePage } from './i18n.js';
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -841,6 +842,7 @@ function applyOpened(ev) {
     if (m.type === 'assistant') renderAssistant(m, true);
     else if (m.type === 'user') renderUserFromSdk(m, true);
   }
+  yazimBitir();
   for (const e of ev.events || []) handleEvent(e);
   // Copilot oturumu arka planda hazırlanırken (GitHub'a bağlanma, model listesi) bunu göster
   if (ev.engine === 'copilot' && ev.ready === false) append(el('div', { class: 'notice info boot-notice', text: T("Copilot'a bağlanılıyor… Hazır olunca mesajınız gönderilir; bu, şirket ağında bir dakikaya kadar sürebilir.") }));
@@ -1041,7 +1043,7 @@ function renderUserFromSdk(msg, fromHistory) {
   if (msg.parent_tool_use_id) return;
   const c = msg.message?.content;
   if (typeof c === 'string') {
-    if (fromHistory) renderUserBubble(cleanUserText(c), []);
+    if (fromHistory) renderUserBubble(yazimOnEki(c) + cleanUserText(c), []);
     return;
   }
   if (!Array.isArray(c)) return;
@@ -1052,7 +1054,7 @@ function renderUserFromSdk(msg, fromHistory) {
     else if (b.type === 'text') texts.push(b.text);
     else if (b.type === 'image' && b.source?.type === 'base64') images.push(`data:${b.source.media_type};base64,${b.source.data}`);
   }
-  if (fromHistory && (texts.length || images.length)) renderUserBubble(cleanUserText(texts.join('\n')), images);
+  if (fromHistory && (texts.length || images.length)) renderUserBubble(yazimOnEki(texts.join('\n')) + cleanUserText(texts.join('\n')), images);
 }
 
 // Oturum dosyalarında model için eklenmiş meta metinleri ayıkla
@@ -1068,9 +1070,90 @@ function cleanUserText(text) {
     .trim();
 }
 
+// ---------- Sade kopyalama, /mail ve /teams ----------
+// Seçilen metin panoya ekrandaki renkleriyle gitmesin: tarayıcının koyduğu HTML arka plan ve yazı rengini de taşır,
+// Outlook ya da Teams'e yapıştırınca metin renkli zeminle gelir. Mesaj alanından yapılan her kopyada HTML sadeleştirilir
+// (bkz. temiz-kopya.js); düz metin tarayıcının verdiği gibi kalır.
+const SARAN = new Set(['UL', 'OL', 'LI', 'TABLE', 'THEAD', 'TBODY', 'TR', 'PRE', 'CODE', 'B', 'STRONG', 'I', 'EM', 'A', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+/** Seçimin HTML'i: seçim bir listenin, tablonun ya da kod parçasının içindeyse o yapı korunur */
+function secimHtml(range) {
+  let frag = range.cloneContents();
+  let node = range.commonAncestorContainer;
+  if (node.nodeType !== 1) node = node.parentElement;
+  for (; node && node !== dom.messages && !node.classList.contains('msg-text'); node = node.parentElement) {
+    if (!SARAN.has(node.tagName)) continue;
+    const wrap = node.cloneNode(false);
+    wrap.append(frag);
+    frag = wrap;
+  }
+  const box = document.createElement('div');
+  box.append(frag);
+  return box.innerHTML;
+}
+/** Seçim hangi tür yanıtın içinde? Teams yanıtında yazı tipi yazılmaz (Teams kendi yazı tipini kullanır) */
+const yaziGerekli = (node) => (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.('.msg-text')?.dataset.yazim !== 'teams';
+document.addEventListener('copy', (e) => {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount || !e.clipboardData) return;
+  const range = sel.getRangeAt(0);
+  const root = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+  if (!root || !dom.messages.contains(root)) return;
+  // Araç kartları, diff ve girdi kutuları olduğu gibi kalır: yalnızca yanıt metni ve birden çok mesajı kapsayan seçim
+  if (!root.closest('.msg-text, .msg-user') && root !== dom.messages) return;
+  const html = temizHtml(secimHtml(range), { yazi: yaziGerekli(root) });
+  if (!html) return;
+  e.clipboardData.setData('text/plain', sel.toString());
+  e.clipboardData.setData('text/html', html);
+  e.preventDefault();
+});
+/** Bir yanıt bölümünü panoya sade HTML ve düz metin olarak koyar */
+async function sadeKopyala(nodes, yazi) {
+  const box = el('div', { class: 'msg-text', style: 'position:fixed;left:-10000px;top:0;width:700px' });
+  for (const n of nodes) box.append(n.cloneNode(true));
+  for (const b of box.querySelectorAll('button')) b.remove();
+  document.body.append(box); // düz metinde satır araları için ekranda (görünmeden) durmalı
+  const plain = box.innerText.trim();
+  const html = temizHtml(box.innerHTML, { yazi });
+  box.remove();
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([plain], { type: 'text/plain' }) })]);
+  } catch {
+    await navigator.clipboard.writeText(plain);
+  }
+}
+/** Geçmişteki mesaj "/mail" ya da "/teams" ile mi yazılmıştı? Gizli yönergedeki işaretten anlaşılır (bkz. src/yazim.js) */
+const yazimOnEki = (raw) => { const m = /\[atolye-yazim:(mail|teams)\]/.exec(String(raw || '')); return m ? `/${m[1]} ` : ''; };
+/** "/mail" ya da "/teams" turu bitti: yanıtın altına kopyalama düğmeleri konur */
+function yazimBitir() {
+  const kind = state.yazim;
+  state.yazim = null;
+  if (!kind) return;
+  const users = dom.messages.querySelectorAll('.msg-user');
+  const last = users[users.length - 1];
+  if (!last) return;
+  let node = null;
+  for (let n = last.nextElementSibling; n; n = n.nextElementSibling) if (n.classList.contains('msg-text') && !n.classList.contains('plan')) node = n;
+  if (!node || node.nextElementSibling?.classList.contains('yazim-bar')) return;
+  node.dataset.yazim = kind;
+  // E-postada ilk satır konudur: gövdeyle birlikte kopyalanmaz, ayrı düğmesi vardır
+  const first = node.firstElementChild;
+  const konu = kind === 'mail' && first?.tagName === 'P' && node.children.length > 1 ? konuSatiri(first.textContent) : '';
+  const flash = (btn, label, ok) => { btn.textContent = ok ? T('Kopyalandı') : T('Kopyalanamadı'); setTimeout(() => (btn.textContent = label), 1200); };
+  const bodyLabel = kind === 'mail' ? T('Outlook için kopyala') : T('Teams için kopyala');
+  const bodyBtn = el('button', { type: 'button', class: 'btn small primary', text: bodyLabel, title: T('Renk ve arka plan olmadan, yalnızca yazı ve biçimiyle kopyalar') });
+  // Yanıt sonradan yeniden çizilebilir: konu satırı tıklama anında aranır
+  bodyBtn.onclick = () => sadeKopyala([...node.children].filter((c, i) => !(konu && i === 0 && konuSatiri(c.textContent))), kind === 'mail').then(() => flash(bodyBtn, bodyLabel, true), () => flash(bodyBtn, bodyLabel, false));
+  const konuLabel = T('Konuyu kopyala');
+  const konuBtn = konu ? el('button', { type: 'button', class: 'btn small', text: konuLabel }) : null;
+  if (konuBtn) konuBtn.onclick = () => navigator.clipboard.writeText(konu).then(() => flash(konuBtn, konuLabel, true), () => flash(konuBtn, konuLabel, false));
+  node.after(el('div', { class: 'yazim-bar' }, bodyBtn, konuBtn));
+}
+
 function renderUserBubble(text, images = [], files = []) {
   if (!text && !images.length && !files.length) return;
   dropContinueButtons();
+  yazimBitir(); // önceki tur "/mail" ya da "/teams" idiyse kopyalama düğmesi (geçmişte tur sonu olayı yoktur)
+  state.yazim = yazimTuru(text);
   append(el('div', { class: 'msg-user' },
     images.length ? el('div', { class: 'imgs' }, images.map((src) => el('img', { src, alt: T('Ek görsel') }))) : null,
     files.length ? el('div', { class: 'files' }, files.map((f) => fileChip(f.name, f.size))) : null,
@@ -1096,6 +1179,7 @@ function renderResult(msg) {
   if (typeof msg.total_cost_usd === 'number') state.cost = msg.total_cost_usd;
   if (msg.copilot_credits) state.credits = msg.copilot_credits;
   trackResult(msg);
+  if (msg.subtype === 'success' && !msg.is_error) yazimBitir(); else state.yazim = null;
   // Tur hatayla bittiyse (kullanıcının durdurması hariç) aktarım özeti bu yapay zekâdan beklenmez (bkz. handoffFallback)
   if (msg.is_error || (msg.subtype !== 'success' && !/interrupt/i.test(String(msg.terminal_reason || '')))) state.turnFailed = true;
   const contextFull = msg.is_error && CONTEXT_FULL.test(String(msg.result || ''));
@@ -1781,10 +1865,10 @@ function send() {
   // Mesaj balonu sunucudan "user_prompt" olarak geri gelince çizilir;
   // böylece sayfa yenilenince de aynı sırayla yeniden oluşur.
   warnIfLinkUnavailable();
-  const outgoing = text && !text.startsWith('/') && !text.includes(T('[veri sonu]')) && usesFetchProtocol() ? `${withFetchProtocol(text)}${activeLinks.filter((id) => !fetchLinks().includes(id)).map((id) => `\n${withOneLinkHint('', id).trim()}`).join('')}` : withLinkHint(text || (files.length ? T('Ekteki dosyaya bak.') : T('Bu görsele bak.')));
+  const outgoing = text && !isSlash(text) && !text.includes(T('[veri sonu]')) && usesFetchProtocol() ? `${withFetchProtocol(text)}${activeLinks.filter((id) => !fetchLinks().includes(id)).map((id) => `\n${withOneLinkHint('', id).trim()}`).join('')}` : withLinkHint(text || (files.length ? T('Ekteki dosyaya bak.') : T('Bu görsele bak.')));
   // Başka bir motordan aktarılan özet, bu oturumun ilk mesajıyla birlikte (gizli bağlam olarak) gider
-  const carried = state.handoff && state.handoff.liveId === state.liveId && !text.startsWith('/') ? state.handoff : null;
-  wsSend({ type: 'send', text: outgoing, images, work: state.work, ...(files.length ? { files } : {}), ...(carried ? { handoff: carried.text } : {}), ...(ref && !text.startsWith('/') ? { reference: { name: ref.command, text: ref.text, sources: ref.sources } } : {}) });
+  const carried = state.handoff && state.handoff.liveId === state.liveId && !isSlash(text) ? state.handoff : null;
+  wsSend({ type: 'send', text: outgoing, images, work: state.work, ...(files.length ? { files } : {}), ...(carried ? { handoff: carried.text } : {}), ...(ref && !isSlash(text) ? { reference: { name: ref.command, text: ref.text, sources: ref.sources } } : {}) });
   if (carried) { state.handoff = null; $('.handoff-card', dom.messages)?.remove(); notice(T('{from} konuşmasının özeti bu mesajla birlikte gönderildi.', { from: carried.from }), 'info'); }
   dom.input.value = '';
   state.attachments = [];
@@ -1919,7 +2003,7 @@ async function updatePopup() {
   const slash = before.match(/^\/(\S*)$/);
   if (slash) {
     const q = slash[1].toLowerCase();
-    const items = [{ name: 'clear', description: T('Yeni oturum başlat') }, ...sessionSlash(), ...state.commands]
+    const items = [{ name: 'clear', description: T('Yeni oturum başlat') }, ...yazimSlash(), ...sessionSlash(), ...state.commands.filter((c) => !yazimTuru(`/${c.name}`))]
       .filter((c) => c.name.toLowerCase().includes(q))
       .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
       .slice(0, 40)
@@ -2633,6 +2717,13 @@ function sessionIntent(text) {
   }
   return null;
 }
+// "/mail istek" ve "/teams istek": yanıt Outlook'a ya da Teams'e yapıştırılacak biçimde yazılır (bkz. src/yazim.js)
+const yazimSlash = () => [
+  { name: 'mail', description: T("İsteğinizi Outlook'a yapıştırılacak bir e-posta olarak yazar") },
+  { name: 'teams', description: T("İsteğinizi Teams'e yapıştırılacak bir mesaj olarak yazar") },
+];
+/** Yapay zekânın kendi "/komut"u mu? "/mail" ve "/teams" olağan istek gibi gider (bağlantı notları eklenir) */
+const isSlash = (text) => text.startsWith('/') && !yazimTuru(text);
 const sessionSlash = () => [
   { name: T('komut-öğret'), description: T('Bu oturumdaki konuşmadan komut çıkar') },
   { name: T('job-tanımla'), description: T('Bu oturumdaki konuşmadan zamanlanmış iş çıkar') },
@@ -5101,12 +5192,12 @@ function clearActiveLink() {
 const linkPlaceholder = dom.input.placeholder;
 function withLinkHint(text) {
   if (activeLinks.length < 2) return withOneLinkHint(text, activeLink);
-  if (text.startsWith('/') || text.includes(T('[veri sonu]'))) return text;
+  if (isSlash(text) || text.includes(T('[veri sonu]'))) return text;
   // Birden fazla bağlantı: her birinin notu eklenir ve yapay zekâdan sonuçları birleştirmesi istenir
   return `${text}\n\n${T('(Bu soruda {n} bağlantı birlikte seçili: {names}. Gerekiyorsa hepsinden veri topla, sonuçları bağlantılar arasında ilişkilendir ve tek bir özet hâlinde sun.)', { n: activeLinks.length, names: linkNames(activeLinks) })}\n${activeLinks.map((id) => withOneLinkHint('', id).trim()).join('\n')}`;
 }
 function withOneLinkHint(text, activeLink) {
-  if (!activeLink || text.startsWith('/')) return text; // komutlara not eklenmez
+  if (!activeLink || isSlash(text)) return text; // komutlara not eklenmez
   // Veri mesaja zaten eklendiyse yapay zekânın araç aramasına gerek yok
   if (text.includes(T('[veri sonu]'))) return text;
   // Tarayıcı + Copilot: araçlar kuruluş politikasıyla kapalı olabilir. Bağlantı kurulurken Playwright zaten kuruldu;

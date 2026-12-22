@@ -9,6 +9,8 @@
 // Sunucudan arayüze (ve Claude'a reddetme sebebi olarak) giden mesajlar.
 // Türkçe metin anahtardır; İngilizce karşılığı aşağıdadır (bkz. public/i18n.js).
 export const EN = {
+  'Son yanıtını e-posta olarak yaz.': 'Write your last answer as an e-mail.',
+  'Son yanıtını Teams mesajı olarak yaz.': 'Write your last answer as a Teams message.',
   'Adsız oturum': 'Untitled session',
   'Orkestrasyon kurulu değil. Ayarlar > Orkestrasyon bölümünden bir master ve en az bir işçi seçin.': 'Orchestration is not set up. Choose a master and at least one worker under Settings > Orchestration.',
   'Orkestrasyonda seçili bir motor artık yok. Ayarlar > Orkestrasyon bölümünden düzeltin.': 'An engine chosen for orchestration no longer exists. Fix it under Settings > Orchestration.',

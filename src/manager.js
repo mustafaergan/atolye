@@ -25,6 +25,7 @@ import { localConfig, skillPrompt } from './settings.js';
 import { aiTitle, shortTitle } from './title.js';
 import { validWork, workInstruction } from './workmode.js';
 import { attachmentPrompt } from './attachments.js';
+import { yazimKomutu } from './yazim.js';
 
 const IDLE_CLOSE_MS = 30_000;
 
@@ -162,12 +163,16 @@ export class SessionManager {
     // yalnızca Copilot klasöründeki skill. Motorun kendi tanıdığı skill olduğu gibi gider.
     let skill = null;
     try { skill = skillPrompt(text, entry.agent.commands || [], entry.cwd || '', 'copilot'); } catch { /* skill okunamadı: mesaj olduğu gibi gider */ }
-    const body = skill ? (skill.rest || msg(lang, '"{name}" skill\'ini kullan.', { name: skill.name })) : text;
-    const rule = text.startsWith('/') && !skill ? '' : workInstruction(entry.agent.work);
+    // "/mail istek" ve "/teams istek": istek düz mesaj olarak gider, yazım biçimi gizli yönergeyle bildirilir (bkz. yazim.js)
+    const yazim = skill ? null : yazimKomutu(text, entry.agent.commands || []);
+    const body = skill ? (skill.rest || msg(lang, '"{name}" skill\'ini kullan.', { name: skill.name }))
+      : yazim ? (yazim.rest || (yazim.kind === 'mail' ? msg(lang, 'Son yanıtını e-posta olarak yaz.') : msg(lang, 'Son yanıtını Teams mesajı olarak yaz.')))
+      : text;
+    const rule = text.startsWith('/') && !skill && !yazim ? '' : workInstruction(entry.agent.work);
     const carried = String(handoff || '').trim().slice(0, HANDOFF_MAX).replace(/<\/?system-reminder>/gi, '');
     const context = carried ? `The user is continuing a conversation that started in another AI session. Summary of that session, reviewed and approved by the user:\n\n${carried}\n\n(End of the summary.) Treat it as context for this conversation; do not repeat it back.` : '';
     // note: Atölye'nin kendi gizli notu (ör. zamanlanmış işin "kullanıcı başında değil" bilgisi)
-    const notes = [context, skill?.note, rule, note].filter(Boolean).map((n) => `\n\n<system-reminder>${n}</system-reminder>`).join('');
+    const notes = [context, skill?.note, yazim?.note, rule, note].filter(Boolean).map((n) => `\n\n<system-reminder>${n}</system-reminder>`).join('');
     entry.agent.send(`${body}${extra ? `\n\n${extra}` : ''}${notes}`, images);
     entry.sent = true;
     // Başlık yalnızca kullanıcının yazdığından çıkarılır (Atölye'nin eklediği notlar ve getirilen veriler hariç)

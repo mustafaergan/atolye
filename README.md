@@ -397,6 +397,14 @@ konuşmadan çıkar** ile de yapılır. Taslağı konuşmayı yürüten yapay ze
 oturumdaki kendi mesajlarınız olduğu gibi alınır. Soru cümleleri ("komut öğret nasıl çalışıyor?") olağan mesaj sayılır;
 oturum boşsa aynı söz olağan **Komut öğret** ekranını açar.
 
+**E-posta ve Teams mesajı yazdırma:** mesajın başına `/mail` yazarsanız (`/mail ekibe yarınki bakımı duyur`) yanıt
+Outlook'a yapıştırılacak bir e-posta olarak yazılır: ilk satırda konu, sonra selamlama, kısa paragraflar ve kapanış;
+sade ve gündelik bir dille, başlık ve kod bloğu olmadan. `/teams` aynı işi kısa bir Teams mesajı için yapar (konu ve
+imza olmadan). Yalnızca `/mail` ya da `/teams` yazarsanız bir önceki yanıt e-postaya ya da mesaja çevrilir. Yanıtın
+altındaki **Outlook için kopyala** (ya da **Teams için kopyala**) düğmesi metni renk ve arka plan olmadan, yalnızca
+kalın, liste, tablo ve bağlantılarıyla kopyalar; **Konuyu kopyala** konu satırını ayrı verir. Mesaj alanında fareyle
+seçip kopyaladığınız her metin de aynı biçimde, arka plan rengi taşımadan kopyalanır.
+
 **Komuta örnek belge:** öğretirken **+ Örnek dosya ekle** ile şablon, örnek rapor gibi en fazla 5 belge eklenebilir
 (Word, PowerPoint, Excel, metin; PDF'in metni elden geldiğince çıkarılır, taranmış PDF okunmaz). Dosyalar saklanmaz:
 derlerken yapay zekâ onlardan komutun işine yarayan bir özet çıkarır, siz görüp düzeltirsiniz. Komut her çalıştığında
