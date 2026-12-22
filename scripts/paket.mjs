@@ -144,8 +144,18 @@ fs.writeFileSync(path.join(stage, '.paket'), JSON.stringify({
 // koduyla çıkarsa kurulumu görünür bir komut penceresinde sürdürür: kurulum ya orada tamamlanır ya da hata ekranda kalır.
 // Kurum ilkesi (AppLocker / WDAC) PowerShell'i kısıtlı dil kipine almışsa ne sihirbaz ne atolye.ps1 çalışabilir: betik
 // anlaşılmaz bir hatayla durur. Bu durum baştan denetlenir ve sebebi açıkça yazılır.
+// İnternetten indirilen zip'ten çıkan dosyalar "internetten indirildi" işareti (Zone.Identifier) taşır. Kurum ilkesi
+// işaretli betikleri çalıştırmıyorsa -ExecutionPolicy Bypass de işe yaramaz ve kurulum hiç başlamaz. İşaret, paketin
+// kendi klasöründeki dosyalardan en başta kaldırılır (betik dosyası değil komut olduğu için ilkeye takılmaz).
+// Klasör yolu ortam değişkeniyle verilir: yoldaki tırnak ve kesme işaretleri komutu bozmasın.
+const engelKaldir = [
+  'set "ATOLYE_PAKET_KLASORU=%~dp0."',
+  'powershell -NoProfile -Command "Get-ChildItem -LiteralPath $env:ATOLYE_PAKET_KLASORU -Recurse -File -Force | Unblock-File" >nul 2>&1',
+];
 const konsol = [
   'chcp 65001 >nul',
+  'echo Dosyalar hazirlaniyor...',
+  ...engelKaldir,
   'powershell -NoProfile -Command "if ($ExecutionContext.SessionState.LanguageMode -ne \'FullLanguage\') { exit 9 }"',
   'if "%errorlevel%"=="9" goto kisitli',
   'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0atolye.ps1" kur',
@@ -166,6 +176,7 @@ fs.writeFileSync(path.join(stage, 'Kur.bat'), [
   'start "" /min cmd /c ""%~f0" --sihirbaz"',
   'exit /b',
   ':sihirbaz',
+  ...engelKaldir,
   'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0src\\masaustu\\sihirbaz.ps1"',
   'if "%errorlevel%"=="0" exit /b 0',
   'start "" cmd /c ""%~f0" --yedek"',
@@ -219,6 +230,9 @@ const kurulum = (hedef) => BOM + [
   '     sabitlenebilir) yoksa tarayıcıda mı açılacağını, masaüstü kısayolunu ve Windows açılışında',
   '     başlatmayı seçersiniz. Komut penceresinden kurmak isterseniz Kur-konsol.bat kullanın.',
   '     (Windows "bilinmeyen yayımcı" uyarısı verirse "Ek bilgi" > "Yine de çalıştır".)',
+  '     Kur.bat, bu klasördeki dosyalardan Windows\'un "internetten indirildi" işaretini kaldırır;',
+  '     bazı kurum bilgisayarlarında kurulum ancak böyle başlayabilir. Sihirbazın açılması bu yüzden',
+  '     birkaç saniye sürebilir.',
   '',
   'Kurulum başında kullanım koşulları gösterilir: şirketinizin Claude Code, GitHub Copilot ve',
   '(bağlanacaksa) Atlassian ürünleri için lisansı olduğunu kabul etmeniz istenir.',
