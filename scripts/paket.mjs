@@ -142,9 +142,19 @@ fs.writeFileSync(path.join(stage, '.paket'), JSON.stringify({
 // Sihirbaz gizli pencerede çalıştığı için açılamadığında (ör. şirket ilkesi betik çalıştırmayı engelliyorsa) hatası
 // görünmez. Bu yüzden Kur.bat kendini simge durumunda yeniden başlatır, sihirbazın bitmesini bekler ve sihirbaz hata
 // koduyla çıkarsa kurulumu görünür bir komut penceresinde sürdürür: kurulum ya orada tamamlanır ya da hata ekranda kalır.
+// Kurum ilkesi (AppLocker / WDAC) PowerShell'i kısıtlı dil kipine almışsa ne sihirbaz ne atolye.ps1 çalışabilir: betik
+// anlaşılmaz bir hatayla durur. Bu durum baştan denetlenir ve sebebi açıkça yazılır.
 const konsol = [
   'chcp 65001 >nul',
+  'powershell -NoProfile -Command "if ($ExecutionContext.SessionState.LanguageMode -ne \'FullLanguage\') { exit 9 }"',
+  'if "%errorlevel%"=="9" goto kisitli',
   'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0atolye.ps1" kur',
+  'goto son',
+  ':kisitli',
+  'echo Atolye kurulamadi: bu bilgisayarda PowerShell kurum ilkesiyle kisitlanmis',
+  'echo (kisitli dil kipi / ConstrainedLanguage). Kurulum betigi bu kipte calisamaz.',
+  'echo Bu klasordeki betiklerin calismasina izin verilmesi icin BT biriminize danisin.',
+  ':son',
   'echo.',
   'pause',
 ];
@@ -157,7 +167,7 @@ fs.writeFileSync(path.join(stage, 'Kur.bat'), [
   'exit /b',
   ':sihirbaz',
   'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0src\\masaustu\\sihirbaz.ps1"',
-  'if not errorlevel 1 exit /b 0',
+  'if "%errorlevel%"=="0" exit /b 0',
   'start "" cmd /c ""%~f0" --yedek"',
   'exit /b',
   ':yedek',

@@ -30,8 +30,9 @@ try {
   } catch { }
   [Windows.Forms.Application]::EnableVisualStyles()
 } catch {
-  Start-ConsoleInstall
-  exit
+  # Pencere açılamıyor (Windows Forms yok ya da kurum ilkesi PowerShell'i kısıtlamış). Buradan açılan komut penceresi
+  # hata verince kendiliğinden kapanırdı; hata koduyla çıkılır, Kur.bat kurulumu kapanmayan pencerede sürdürür.
+  exit 3
 }
 # Alt süreçlerin (atolye.ps1) Türkçe çıktısı doğru okunsun
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
