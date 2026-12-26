@@ -34,6 +34,7 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 🗃️ **Birden fazla proje**: kenar çubuğunda klasörler alt alta, her birinin altında kendi oturumları; farklı projelerde aynı anda çalışma, her projede tek tıkla yeni oturum, daraltma/kaldırma; liste diskte (`~/.atolye/durum.json`) tutulur, tarayıcı verileri silinse, port değişse ya da bilgisayar yeniden başlasa da korunur
 - 📁 Klasör seçici, `@dosya` önerisi, `/komut` menüsü (`/compact`, `/context`, kendi komutlarınız…)
 - 🖼️ Görsel ve dosya ekleme (yapıştır, sürükle-bırak, dosya seç): CSV, Excel (`.xlsx`, sayfa sayfa CSV'ye çevrilir), Word (`.docx`) ve PowerPoint (`.pptx`, metne çevrilir), metin, JSON, PDF… Dosyalar bu bilgisayarda `~/.atolye/ekler` altına kaydedilir (30 gün sonra silinir); içeriğin başı mesaja eklenir, tamamını yapay zekâ verilen yoldan okur
+- 📨 **Sıradaki mesajlar**: yapay zekâ çalışırken yazdığınız mesaj sıraya girer ve tur bitince kendiliğinden gönderilir (her turdan sonra bir mesaj); yazma kutusunun üstündeki listeden beklemeden gönderebilir, düzenleyebilir ya da sıradan çıkarabilirsiniz. Turu durdurursanız ya da tur hata verirse sıradakiler siz gönderene kadar bekler
 - ⏹️ Durdurma (iki kez Esc), açık/koyu tema, mobil uyumlu düzen
 
 ## Gereksinimler

@@ -10,6 +10,7 @@
 // izin onayları, sorular, slash komutları ve @dosya önerileri.
 import { lineDiff, renderDiff } from './diff.js';
 import { temizHtml, yazimTuru, konuSatiri } from './temiz-kopya.js';
+import { mesajKuyrugu } from './kuyruk.js';
 import { t as T, getLang, setLang, locale, translatePage } from './i18n.js';
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -55,6 +56,7 @@ const ICONS = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  sag: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
   unarchive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M12 17v-5M9.5 14.2L12 11.7l2.5 2.5"/>',
@@ -870,7 +872,9 @@ function applyOpened(ev) {
   if (ev.engine === 'copilot' && ev.ready === false) append(el('div', { class: 'notice info boot-notice', text: T("Copilot'a bağlanılıyor… Hazır olunca mesajınız gönderilir; bu, şirket ağında bir dakikaya kadar sürebilir.") }));
   if (ev.engine === 'acp' && ev.ready === false) append(el('div', { class: 'notice info boot-notice', text: T('{name} başlatılıyor… Hazır olunca mesajınız gönderilir.', { name: aiName() }) }));
   requestContext();
+  state.openedLiveId = ev.liveId;
   setBusy(ev.busy);
+  scheduleDrain();
   setTasks(ev.tasks || []);
   // Başka bir motordan aktarılan özet: açılan ilk (boş) oturuma bağlanır, o oturuma dönüldüğünde kartı yeniden çizilir
   if (state.handoff && !state.handoff.liveId && !ev.sessionId && !(ev.history || []).length) state.handoff.liveId = ev.liveId;
@@ -889,7 +893,7 @@ function handleEvent(ev) {
   state.evAt = ev.at || null; // sunucunun olaya vurduğu zaman (bkz. manager.js); akış parçalarında yoktur
   switch (ev.type) {
     case 'sdk': return handleSdk(ev.msg);
-    case 'busy': return setBusy(ev.busy);
+    case 'busy': setBusy(ev.busy); if (!ev.busy) scheduleDrain(); return;
     case 'tasks': return setTasks(ev.tasks || []);
     case 'permission': return renderPermission(ev);
     case 'question': return renderQuestion(ev);
@@ -1756,6 +1760,7 @@ function setBusy(busy) {
   if (busy) setWorking(T('Çalışıyor…'));
   else $('.working', dom.messages)?.remove();
   updateSendBtn();
+  renderQueue();
 }
 
 // ---------- Arka plandaki işlemler ----------
@@ -1773,7 +1778,7 @@ function renderTasks() {
   if (!state.tasks.length) { bar?.remove(); return; }
   if (!bar) {
     bar = el('div', { class: 'task-bar', id: 'taskBar', role: 'status' });
-    dom.composer.before(bar);
+    ($('#queueBar') || dom.composer).before(bar); // sıradaki mesajlar yazma kutusunun hemen üstünde kalır
   }
   const n = state.tasks.length;
   bar.replaceChildren(
@@ -1956,10 +1961,28 @@ function send() {
   }
   // Bağlam taşmışken /compact da aynı sınıra takılır ve takılıp kalır: gönderilmez, taşıma seçenekleri gösterilir
   if (/^\/compact\b/.test(text) && state.contextFull) { dom.input.value = ''; autoGrow(); offerContextRescue(); return; }
-  const images = state.attachments.filter((a) => !a.file && !a.ref).map(({ mediaType, data }) => ({ mediaType, data }));
+  const attachments = state.attachments;
+  dom.input.value = '';
+  state.attachments = [];
+  renderAttachments();
+  autoGrow();
+  hidePopup();
+  // Yapay zekâ çalışıyorsa mesaj sıraya girer; tur bitince gönderilir (bkz. "Sıradaki mesajlar")
+  if (state.busy && state.liveId) {
+    queue.ekle(state.liveId, text, attachments);
+    queueUi.open = true;
+    renderQueue();
+    return;
+  }
+  deliver(text, attachments);
+}
+
+/** Mesajı (ekleri ve seçili bağlantıların yönergeleriyle) yapay zekâya gönderir */
+function deliver(text, attachments = []) {
+  const images = attachments.filter((a) => !a.file && !a.ref).map(({ mediaType, data }) => ({ mediaType, data }));
   // Öğretilen komutun örnek belgelerinden çıkarılmış özet (bkz. runCommand): yapay zekâya gizli not olarak gider
-  const ref = state.attachments.find((a) => a.ref);
-  const files = state.attachments.filter((a) => a.file).map(({ name, data }) => ({ name, data }));
+  const ref = attachments.find((a) => a.ref);
+  const files = attachments.filter((a) => a.file).map(({ name, data }) => ({ name, data }));
   // Mesaj balonu sunucudan "user_prompt" olarak geri gelince çizilir;
   // böylece sayfa yenilenince de aynı sırayla yeniden oluşur.
   warnIfLinkUnavailable();
@@ -1968,13 +1991,79 @@ function send() {
   const carried = state.handoff && state.handoff.liveId === state.liveId && !isSlash(text) ? state.handoff : null;
   wsSend({ type: 'send', text: outgoing, images, work: state.work, ...(files.length ? { files } : {}), ...(carried ? { handoff: carried.text } : {}), ...(ref && !isSlash(text) ? { reference: { name: ref.command, text: ref.text, sources: ref.sources } } : {}) });
   if (carried) { state.handoff = null; $('.handoff-card', dom.messages)?.remove(); notice(T('{from} konuşmasının özeti bu mesajla birlikte gönderildi.', { from: carried.from }), 'info'); }
-  dom.input.value = '';
-  state.attachments = [];
-  renderAttachments();
-  autoGrow();
-  hidePopup();
   setBusy(true);
   scrollDown(true);
+}
+
+// ---------- Sıradaki mesajlar ----------
+// Yapay zekâ çalışırken yazılan mesaj hemen gitmez: oturumun kuyruğunda bekler ve tur bitince sırayla gönderilir
+// (her turdan sonra bir mesaj). Kullanıcı sıradakini beklemeden gönderebilir, düzenleyebilir ya da sıradan çıkarabilir.
+// Kuyruk yalnızca ekrandaki oturum için ilerler: başka oturuma geçilirse o oturuma dönülünce sürer.
+const queue = mesajKuyrugu({
+  get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => sessionStorage.setItem(k, v),
+});
+const queueUi = { open: true, timer: null };
+
+/** Kuyruk şu an ilerleyemiyorsa nedenini söyler (ilerleyebiliyorsa ''): önceki tur durduruldu ya da hata verdi, ya da Atölye bir yanıt bekliyor */
+function queueHeld() {
+  if (state.busy) return '';
+  if (state.turnFailed) return T('Önceki tur durdu ya da hata verdi; sıradaki mesajlar bekliyor. Göndermek için oka basın.');
+  if (autoFetch.active || handoffUi.waiting) return T('Atölye sizden bir yanıt bekliyor; sıradaki mesajlar ondan sonra gönderilir.');
+  return '';
+}
+
+function scheduleDrain() {
+  clearTimeout(queueUi.timer);
+  queueUi.timer = setTimeout(drainQueue, 0);
+}
+
+/** Tur bittiyse sıranın başındaki mesajı gönderir */
+function drainQueue() {
+  const liveId = state.liveId;
+  if (!liveId || state.openedLiveId !== liveId || state.busy || queueHeld() || !queue.liste(liveId).length) return renderQueue();
+  const oge = queue.ilk(liveId);
+  deliver(oge.text, oge.attachments);
+}
+
+function renderQueue() {
+  const items = state.liveId ? queue.liste(state.liveId) : [];
+  let bar = $('#queueBar');
+  if (!items.length) { bar?.remove(); return; }
+  if (!bar) {
+    bar = el('div', { class: 'queue-bar', id: 'queueBar' });
+    dom.composer.before(bar);
+  }
+  const liveId = state.liveId;
+  const held = queueHeld();
+  const rowBtn = (cls, label, paths, onclick) => el('button', { class: `queue-btn ${cls}`, type: 'button', title: label, 'aria-label': label, onclick }, icon(paths));
+  bar.classList.toggle('closed', !queueUi.open);
+  bar.replaceChildren(
+    el('button', { class: 'queue-head', type: 'button', 'aria-expanded': String(queueUi.open), title: T(queueUi.open ? 'Gizle' : 'Göster'), onclick: () => { queueUi.open = !queueUi.open; renderQueue(); } },
+      el('span', { class: 'queue-title', text: T('Sıradaki mesajlar') }),
+      el('span', { class: 'queue-count', text: String(items.length) }),
+      el('span', { class: `queue-hint${held ? ' held' : ''}`, text: held || T('Yapay zekâ işini bitirince gönderilir') }),
+      el('span', { class: 'queue-chevron' }, icon(ICONS.chevron))),
+    ...(queueUi.open ? items.map((o) => {
+      const ekler = o.attachments.length;
+      return el('div', { class: 'queue-row' },
+        el('span', { class: 'queue-text', title: o.text, text: o.text || T('(yalnızca ek)') }),
+        ekler ? el('span', { class: 'queue-att', text: T('{n} ek', { n: ekler }) }) : null,
+        rowBtn('', T('Şimdi gönder (beklemeden)'), ICONS.sag, () => { const x = queue.cikar(liveId, o.id); if (x) deliver(x.text, x.attachments); }),
+        rowBtn('', T('Düzenle'), ICONS.pencil, () => {
+          // Yazma kutusunda taslak varsa üzerine yazılmaz
+          if (dom.input.value.trim() || state.attachments.length) { dom.input.focus(); return notice(T('Yazma kutusunda bir taslak var. Önce onu gönderin ya da silin; sonra sıradaki mesajı düzenleyebilirsiniz.'), 'info'); }
+          const x = queue.cikar(liveId, o.id);
+          if (!x) return renderQueue();
+          dom.input.value = x.text;
+          state.attachments = x.attachments;
+          renderAttachments();
+          autoGrow();
+          renderQueue();
+          dom.input.focus();
+        }),
+        rowBtn('del', T('Sıradan çıkar'), ICONS.trash, () => { queue.cikar(liveId, o.id); renderQueue(); }));
+    }) : []));
 }
 
 dom.sendBtn.addEventListener('click', () => {
@@ -9460,7 +9549,7 @@ function checkFetchRequest() {
     el('div', { class: 'actions' },
       el('button', { class: 'btn primary', type: 'button', text: write ? T('Onayla ve yap') : T('Getir'), onclick: () => runAutoFetch(req, card, write) }),
       write ? null : el('button', { class: 'btn', type: 'button', text: T('Bu oturumda sormadan getir'), onclick: () => { autoFetch.allowed = true; runAutoFetch(req, card); } }),
-      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { autoFetch.active = false; card.classList.add('resolved'); $('.actions', card).remove(); card.append(el('div', { class: 'resolved-note', text: T('Vazgeçildi.') })); } })));
+      el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { autoFetch.active = false; scheduleDrain(); card.classList.add('resolved'); $('.actions', card).remove(); card.append(el('div', { class: 'resolved-note', text: T('Vazgeçildi.') })); } })));
   append(card);
   scrollDown(true);
 }

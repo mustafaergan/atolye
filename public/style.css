@@ -1335,6 +1335,33 @@ body.resizing { cursor: col-resize; user-select: none; }
 .task-stop:hover { border-color: var(--err); color: var(--err); background: var(--err-soft); }
 .task-stop:disabled { opacity: .4; cursor: default; }
 .task-stop svg { width: 11px; height: 11px; fill: currentColor; }
+/* Sıradaki mesajlar (yazma kutusunun hemen üstünde): yapay zekâ çalışırken yazılanlar tur bitince gönderilir */
+.queue-bar {
+  max-width: var(--content-w, 820px); margin: 0 auto 8px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px; padding: 4px 6px 4px 12px; font-size: 12.5px;
+}
+.queue-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 0 4px 0 0;
+  border: 0; background: none; color: var(--text-2); font: inherit; text-align: left; cursor: pointer;
+}
+.queue-title { flex: none; font-weight: 600; color: var(--text); }
+.queue-count { flex: none; min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--surface-2); color: var(--text-2); font-size: 11.5px; line-height: 18px; text-align: center; }
+.queue-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
+.queue-hint.held { color: var(--err); }
+.queue-chevron { flex: none; display: inline-flex; }
+.queue-chevron svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transform: rotate(90deg); transition: transform .15s; }
+.queue-bar.closed .queue-chevron svg { transform: none; }
+.queue-row { display: flex; align-items: center; gap: 4px; min-height: 30px; }
+.queue-row + .queue-row { border-top: 1px solid var(--border); }
+.queue-text { flex: 1; min-width: 0; margin-right: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 13.5px; }
+.queue-att { flex: none; margin-right: 4px; color: var(--text-3); font-size: 11.5px; }
+.queue-btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+  border: 0; border-radius: 7px; background: none; color: var(--text-3); cursor: pointer;
+}
+.queue-btn:hover { background: var(--surface-2); color: var(--text); }
+.queue-btn.del:hover { background: var(--err-soft); color: var(--err); }
+.queue-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .s-badge.run.bg .spin { border-color: var(--text-3); border-right-color: transparent; }
 /* Uygulama sunucusu (Tomcat) bölümü */
 .tc-scan, .tc-list { display: flex; flex-direction: column; gap: 10px; margin: 8px 0; }
