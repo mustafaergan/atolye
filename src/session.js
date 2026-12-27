@@ -14,6 +14,7 @@ import { localEnv, skillCommands } from './settings.js';
 import { randomUUID } from 'node:crypto';
 import { query } from './motor/index.js';
 import { msg } from './messages.js';
+import * as izinler from './izinler.js';
 
 // Arayüze iletilen SDK mesaj tipleri. Geri kalanlar (hook, telemetri vb.) gürültü.
 const FORWARDED = new Set(['system', 'assistant', 'user', 'stream_event', 'result']);
@@ -43,6 +44,11 @@ const GENERAL_PROMPT = [
 ].join(' ');
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Kullanıcının seçebildiği bağlam penceresi (Claude modelleri): motor bu sınıra göre sıkıştırır. Sunucu (gateway) o kadarını
+// kabul etmezse motor taşma hatasından gerçek sınırı öğrenip onunla sürer (bkz. motor/index.js #recoverOverflow), yani
+// desteklenmeyen bir seçim konuşmayı bozmaz.
+export const CONTEXT_SIZES = { '200k': 200_000, '1m': 1_000_000 };
+const CLAUDE_MODEL = /claude|opus|sonnet|haiku|fable|mythos/i;
 const MODEL_RETRY_MS = Number(process.env.ATOLYE_MODEL_RETRY_MS) || 1500;
 
 // Kullanım rolüne göre Claude'a verilen ek yönerge (bilinmeyen rolde eklenmez). Yeni rol eklemek için buraya
@@ -90,7 +96,7 @@ export class AgentSession {
    * @param {string} [opts.permissionMode]
    * @param {(event: object) => void} opts.emit  Arayüze olay gönderir
    */
-  constructor({ cwd, resume, model, effort, permissionMode, emit, general = false, role, lang = 'tr', work = 'agent', local = null, extraDirs = [] }) {
+  constructor({ cwd, resume, model, effort, context, permissionMode, emit, general = false, role, lang = 'tr', work = 'agent', local = null, extraDirs = [] }) {
     this.cwd = cwd;
     this.extraDirs = Array.isArray(extraDirs) ? extraDirs.filter((d) => typeof d === 'string' && d) : []; // ek çalışma klasörleri
     this.local = local; // yerel LLM ayarı: doluysa istekler o sunucuya ve modele gider (bkz. settings.js)
@@ -101,10 +107,13 @@ export class AgentSession {
     // Yerel kayıt birden çok model taşıyorsa (Claude gateway'i) kullanıcının seçtiği model, listede varsa korunur
     this.model = (local ? (model && Array.isArray(local.models) && local.models.includes(model) ? model : local.model) : model) || undefined;
     this.effort = EFFORTS.includes(effort) ? effort : undefined; // düşünme seviyesi (boş: modelin varsayılanı)
+    this.context = CONTEXT_SIZES[context] ? context : ''; // bağlam penceresi seçimi (boş: sunucudan öğrenilen / varsayılan)
     this.modelInfos = [];
     this.commands = [];
     this.activeModel = null; // Claude Code'un gerçekte kullandığı model (init mesajından)
-    this.permissionMode = permissionMode || 'default';
+    // Autopilot: motor "izinleri atla" ile çalışır; sorular ve yarım kalan turlar manager.js'te kendiliğinden yürütülür
+    this.autopilot = permissionMode === 'autopilot';
+    this.permissionMode = this.autopilot ? 'bypassPermissions' : permissionMode || 'default';
     this.work = validWork(work); // Agent / Ask / Plan (bkz. workmode.js)
     this.emit = emit;
     this.sessionId = resume || null;
@@ -135,7 +144,7 @@ export class AgentSession {
       // arayüz "çalışıyor" göstersin ve durdurulabilsin.
       // Yerel LLM: ortam değişkenleri hem sürece hem de (kullanıcı ayarlarındaki gateway adresinin önüne geçsin diye)
       // komut satırı ayarı olarak verilir
-      env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', ...(this.local ? localEnv(this.local) : {}) },
+      env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', ...(this.local ? localEnv(this.local) : {}), ...(this.#contextChoice() && this.context ? { ATOLYE_MOTOR_BAGLAM: String(CONTEXT_SIZES[this.context]) } : {}) },
       ...(this.local ? { extraArgs: { settings: JSON.stringify({ env: localEnv(this.local) }) } } : {}),
       systemPrompt: { type: 'preset', preset: 'claude_code', ...(this.#promptAppend() ? { append: this.#promptAppend() } : {}) },
       canUseTool: (toolName, input, ctx) => this.#askPermission(toolName, input, ctx),
@@ -199,7 +208,8 @@ export class AgentSession {
           if (msg.state === 'running') this.#setBusy(true);
           else if (msg.state === 'idle') this.#setBusy(false);
         }
-        if (FORWARDED.has(msg.type)) this.emit({ type: 'sdk', msg });
+        // Arayüz kipi init mesajından okur: Autopilot'ta motorun gördüğü "izinleri atla" yerine Autopilot bildirilir
+        if (FORWARDED.has(msg.type)) this.emit({ type: 'sdk', msg: this.autopilot && msg.type === 'system' && msg.subtype === 'init' ? { ...msg, permissionMode: 'autopilot' } : msg });
       }
     } catch (err) {
       if (!this.closed && gen === this.gen) this.emit({ type: 'error', message: friendlyError(err, this.lang) });
@@ -237,6 +247,21 @@ export class AgentSession {
     try { return skillCommands(this.commands, this.cwd, 'copilot'); } catch { return []; }
   }
 
+  /** Bağlam boyutu seçimi yalnızca Claude modellerinde sunulur (gateway kaydı ya da model adından anlaşılır) */
+  #contextChoice() {
+    return this.local?.kaynak === 'claude-ayarlari' || CLAUDE_MODEL.test(String(this.model || this.activeModel || this.local?.model || ''));
+  }
+
+  /** Bağlam penceresini değiştirir: oturum aynı konuşmayla yeniden başlatılır (boştayken) */
+  async setContext(value) {
+    const next = CONTEXT_SIZES[value] ? value : '';
+    if (next === this.context) return;
+    if (this.busy || this.pending.size) throw new Error(msg(this.lang, 'Bağlam boyutu yanıt sürerken değiştirilemez; tur bitince yeniden seçin.'));
+    this.context = next;
+    if (this.q && !this.closed) this.#restart();
+    else this.#emitCapabilities();
+  }
+
   #emitCapabilities() {
     const levels = this.#effortLevels();
     if (this.effort && levels.length && !levels.includes(this.effort)) this.effort = undefined; // bu model o seviyeyi desteklemiyor
@@ -245,6 +270,11 @@ export class AgentSession {
       models: this.modelInfos.map((m) => ({ value: m.value, name: m.displayName, description: m.description })),
       commands: [...this.commands, ...this.#extraSkills()],
       effort: { current: this.effort || '', hasDefault: true, options: levels.map((v) => ({ value: v, name: v })) },
+      ...(this.#contextChoice() ? { context: { current: this.context || 'auto', restart: false, options: [
+        { value: 'auto', name: 'auto' },
+        { value: '200k', name: '200K' },
+        { value: '1m', name: '1M' },
+      ] } } : {}),
     });
   }
 
@@ -298,10 +328,14 @@ export class AgentSession {
     return this.q.getContextUsage();
   }
 
+  /** Arayüzde görünen kip: Autopilot açıksa o, değilse motorun izin kipi */
+  get uiMode() { return this.autopilot ? 'autopilot' : this.permissionMode; }
+
   async setPermissionMode(mode) {
-    this.permissionMode = mode;
-    await this.q?.setPermissionMode(mode);
-    this.emit({ type: 'mode', mode });
+    this.autopilot = mode === 'autopilot';
+    this.permissionMode = this.autopilot ? 'bypassPermissions' : mode;
+    await this.q?.setPermissionMode(this.permissionMode);
+    this.emit({ type: 'mode', mode: this.uiMode });
   }
 
   async setModel(model) {
@@ -348,6 +382,9 @@ export class AgentSession {
     this.emit({ type: 'effort', effort: this.effort || '' });
   }
 
+  /** Cevap bekleyen onay / soru isteklerinin olayları: kartı ekranda olmayan arayüze yeniden gönderilir (bkz. manager.js) */
+  pendingPrompts() { return [...this.pending.values()].map((p) => p.ev).filter(Boolean); }
+
   /** Arayüzden gelen izin / soru cevabı */
   answer(id, decision) {
     const p = this.pending.get(id);
@@ -363,6 +400,11 @@ export class AgentSession {
       p.resolve({ behavior: 'allow', updatedInput: input });
     }
     this.emit({ type: 'permission_resolved', id, behavior: decision.behavior, always: Boolean(decision.always), ...(decision.auto ? { auto: String(decision.auto) } : {}) });
+
+    // "Bu komuta hep izin ver": komut başlangıcı kalıcı listeye yazılır (geçersizse yalnızca bu seferlik izin verilmiş olur)
+    if (decision.remember && decision.behavior === 'allow' && allowanceGroup(toolName) === 'shell') {
+      try { izinler.add(decision.remember); } catch { /* geçersiz kural ya da dolu liste */ }
+    }
 
     if (decision.always && decision.behavior === 'allow' && !NEVER_ALWAYS.has(toolName)) {
       const group = allowanceGroup(toolName);
@@ -389,17 +431,13 @@ export class AgentSession {
     if (this.work !== 'agent' && DB_WRITE_TOOL.test(toolName)) return Promise.resolve({ behavior: 'deny', message: dbWriteDenyMessage(this.work) });
     if (!NEVER_ALWAYS.has(toolName) && this.allowed.has(allowanceGroup(toolName)))
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    // Kalıcı izin listesi (Ayarlar > İzinler): kullanıcının "hep izin ver" dediği komut başlangıçları sorulmaz
+    const shell = allowanceGroup(toolName) === 'shell';
+    if (shell && izinler.allows(input?.command)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
 
     const id = randomUUID();
     return new Promise((resolve) => {
-      this.pending.set(id, { resolve, toolName, input });
-      signal?.addEventListener('abort', () => {
-        if (!this.pending.has(id)) return;
-        this.pending.delete(id);
-        resolve({ behavior: 'deny', message: msg(this.lang, 'İptal edildi') });
-        this.emit({ type: 'permission_resolved', id, behavior: 'cancelled' });
-      });
-      this.emit({
+      const ev = {
         type: toolName === 'AskUserQuestion' ? 'question' : 'permission',
         id,
         toolName,
@@ -409,7 +447,16 @@ export class AgentSession {
         decisionReason,
         canAlways: !NEVER_ALWAYS.has(toolName),
         alwaysGroup: allowanceGroup(toolName),
+        ...(shell && izinler.suggest(input?.command) ? { rememberHint: izinler.suggest(input.command) } : {}),
+      };
+      this.pending.set(id, { resolve, toolName, input, ev });
+      signal?.addEventListener('abort', () => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        resolve({ behavior: 'deny', message: msg(this.lang, 'İptal edildi') });
+        this.emit({ type: 'permission_resolved', id, behavior: 'cancelled' });
       });
+      this.emit(ev);
     });
   }
 

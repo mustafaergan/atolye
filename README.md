@@ -16,6 +16,8 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - ❓ Claude'un sorduğu sorular için seçenekli cevap kartları
 - ✅ Yapılacaklar listesi (TodoWrite) görünümü
 - 🔀 İzin modları: *Her işlemde sor*, *Düzenlemeleri kabul et*, *Plan modu*, *İzinleri atla* (Shift+Tab ile geçiş).
+  *Autopilot*: izinleri atlar, yapay zekânın sorularını "en makul varsayımla devam et" diye kendisi yanıtlar ve hatayla
+  yarım kalan turu en çok iki kez kendiliğinden sürdürür (siz durdurduysanız ya da bağlam dolduysa sürdürmez).
   En son seçtiğiniz mod yeni açılan oturumlarda da geçerlidir (pencere yeniden yüklenince *Her işlemde sor*'a döner); bir
   akış başlatıldığında Agent adımlarının oturumları da bu modla açılır, Ask adımları hep sorar. Yıkıcı olabilecek
   komutlar ve veritabanında değişiklik (`oracle_execute`) her modda sorulur
@@ -32,7 +34,7 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 🗃️ **Birden fazla proje**: kenar çubuğunda klasörler alt alta, her birinin altında kendi oturumları; farklı projelerde aynı anda çalışma, her projede tek tıkla yeni oturum, daraltma/kaldırma; liste diskte (`~/.atolye/durum.json`) tutulur, tarayıcı verileri silinse, port değişse ya da bilgisayar yeniden başlasa da korunur
 - 📁 Klasör seçici, `@dosya` önerisi, `/komut` menüsü (`/compact`, `/context`, kendi komutlarınız…)
 - 🖼️ Görsel ve dosya ekleme (yapıştır, sürükle-bırak, dosya seç): CSV, Excel (`.xlsx`, sayfa sayfa CSV'ye çevrilir), Word (`.docx`) ve PowerPoint (`.pptx`, metne çevrilir), metin, JSON, PDF… Dosyalar bu bilgisayarda `~/.atolye/ekler` altına kaydedilir (30 gün sonra silinir); içeriğin başı mesaja eklenir, tamamını yapay zekâ verilen yoldan okur
-- ⏹️ Durdurma (Esc), açık/koyu tema, mobil uyumlu düzen
+- ⏹️ Durdurma (iki kez Esc), açık/koyu tema, mobil uyumlu düzen
 
 ## Gereksinimler
 
@@ -971,7 +973,7 @@ Kurumsal ağlarda TLS denetimi sertifikaları genelde yalnızca işletim sistemi
 | Tuş | İşlev |
 |---|---|
 | Enter / Shift+Enter | Gönder / yeni satır |
-| Esc | Çalışmayı durdur · izin isteğini reddet |
+| Esc (iki kez) | Çalışmayı durdur (ilk basış yalnızca uyarır) |
 | Enter (izin kartı açıkken) | İzin ver |
 | Shift+Tab | İzin modunu değiştir |
 | `/` · `@` | Komut menüsü · dosya önerisi |
@@ -984,7 +986,7 @@ Kurumsal ağlarda TLS denetimi sertifikaları genelde yalnızca işletim sistemi
   anahtarla çağrılabilir; model sunucusunun asıl API anahtarı Atölye'nin dışına yalnızca o sunucuya giderken çıkar.
 - Token tarayıcıya hiçbir zaman gönderilmez; yalnızca Node.js sürecinde kalır.
 - Chrome eklentisinin kapısı (`/chrome`) yalnızca tarayıcı eklentisi kökeninden ve eşleştirme koduyla açılır.
-- Claude dosya düzenleyebilir ve komut çalıştırabilir. *İzinleri atla* modunu yalnızca güvendiğiniz klasörlerde kullanın.
+- Claude dosya düzenleyebilir ve komut çalıştırabilir. *İzinleri atla* ve *Autopilot* modlarını yalnızca güvendiğiniz klasörlerde kullanın.
 
 ## Mimari
 

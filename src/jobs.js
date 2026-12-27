@@ -27,6 +27,7 @@ export const DAYS = [1, 2, 3, 4, 5, 6, 0]; // Pzt…Paz (Date#getDay değerleri)
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const LINK_ID = /^[a-z][a-z0-9_-]{0,31}$/;
 const MAX_JOBS = 50;
+export const JOB_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const MAX_TIMES = 24;
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -51,12 +52,15 @@ export function cleanJob(input = {}, previous = null) {
   const times = [...new Set((Array.isArray(input.times) ? input.times : []).map((t) => String(t).trim()).filter((t) => TIME.test(t)))].sort().slice(0, MAX_TIMES);
   if (!times.length) throw fail('times');
   const work = input.work === 'agent' ? 'agent' : 'ask';
+  // Model ve düşünme seviyesi (isteğe bağlı): boşsa motorun varsayılanı. Oturum açılırken verilir; açık oturumda da uygulanır.
+  const model = str(input.model, 120) || null;
+  const effort = JOB_EFFORTS.includes(input.effort) ? input.effort : null;
   const links = [...new Set((Array.isArray(input.links) ? input.links : []).filter((l) => typeof l === 'string' && LINK_ID.test(l)))].slice(0, 4);
   const sameTarget = previous && previous.engine === engine && (previous.local || '') === local && previous.cwd === cwd;
   const sameSchedule = previous && String(previous.days) === String(days) && String(previous.times) === String(times);
   return {
     id: previous?.id || randomUUID(),
-    name, engine, local: local || null, work, links,
+    name, engine, local: local || null, model, effort, work, links,
     linkHint: str(input.linkHint, 8000), // bağlantı notları (arayüz, kayıt anında üretir; mesajın sonuna eklenir)
     prompt, cwd, codeDir, days, times,
     enabled: input.enabled !== false,
@@ -289,7 +293,11 @@ export function createScheduler({ manager, store, canRun = async () => null, gen
         engine: job.engine, localId: job.local || undefined, sessionId: job.sessionId || null, cwd: job.cwd,
         extraDirs: job.codeDir ? [job.codeDir] : [],
         mode: 'default', work: job.work, general: general(job.cwd), lang: 'tr',
+        model: job.model || undefined, effort: job.effort || undefined,
       });
+      // Oturum zaten açıksa işin modeli ve düşünme seviyesi ona da uygulanır (uygulanamazsa oturumun kendi ayarıyla sürer)
+      if (job.model && entry.agent.model !== job.model) await entry.agent.setModel?.(job.model)?.catch?.(() => {});
+      if (job.effort && entry.agent.effort !== job.effort) await entry.agent.setEffort?.(job.effort)?.catch?.(() => {});
     } catch (err) {
       update(id, { lastStatus: 'error', lastError: String(err?.message || err).slice(0, 400) });
       return { ok: false, error: String(err?.message || err) };

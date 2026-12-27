@@ -658,7 +658,7 @@ input[type="text"]:focus { outline: 2px solid var(--accent-soft); border-color: 
 .select-wrap select option { background: var(--surface); color: var(--text); }
 #modeSelect.m-acceptEdits { color: var(--accent); }
 #modeSelect.m-plan { color: var(--ok); }
-#modeSelect.m-bypassPermissions { color: var(--err); }
+#modeSelect.m-bypassPermissions, #modeSelect.m-autopilot { color: var(--err); }
 .hint { font-size: 11.5px; color: var(--text-3); margin-right: 6px; white-space: nowrap; }
 .send-btn {
   width: 34px; height: 34px; border-radius: 10px; border: 0;
@@ -1384,3 +1384,29 @@ body.resizing { cursor: col-resize; user-select: none; }
 @keyframes confetti-fall { 0% { opacity: 1; transform: translateY(0) rotate(var(--r)); } 85% { opacity: 1; } 100% { opacity: 0; transform: translateY(520px) rotate(calc(var(--r) + 540deg)); } }
 @media (prefers-reduced-motion: reduce) { .confetti { display: none; } }
 .journey-step { opacity: .8; font-size: 12px; }
+
+.job-model { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.job-model label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); flex: 1 1 180px; }
+
+.remember-row { margin-top: 8px; font-size: 13px; }
+.remember-row .link-btn { background: none; border: 0; padding: 0; color: var(--text-2); font: inherit; text-decoration: underline dotted; cursor: pointer; }
+.remember-row .link-btn:hover { color: var(--accent); }
+.remember-box { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-2); }
+.remember-box[hidden] { display: none; }
+.remember-box input { flex: 1 1 160px; font-family: var(--mono); font-size: 13px; padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); }
+.izin-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.izin-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.izin-row code { font-family: var(--mono); font-size: 13px; }
+
+/* ---------- Geri bildirim: mesaj zamanı, yanıt başlığı, Esc uyarısı, izinleri atla çerçevesi ---------- */
+.msg-user .bubble { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); }
+.msg-user { display: flex; flex-direction: column; align-items: flex-end; }
+.msg-time { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.msg-user .msg-time { margin-top: 3px; margin-right: 6px; }
+.msg-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: -8px; font-size: 12px; color: var(--text-3); }
+.msg-head .msg-who { font-weight: 600; color: var(--accent); }
+.day-sep { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text-3); }
+.day-sep::before, .day-sep::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.esc-hint { max-width: var(--content-w, 820px); margin: 0 auto 6px; padding: 6px 12px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-size: 13px; text-align: center; }
+.composer.bypass { border-color: var(--err); box-shadow: 0 0 0 2px var(--err-soft), var(--shadow); }
+.bypass-note { max-width: var(--content-w, 820px); margin: 0 auto 6px; font-size: 12px; color: var(--err); text-align: center; }

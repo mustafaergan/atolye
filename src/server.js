@@ -73,9 +73,10 @@ import { hata as yedekKodu, yedekYonetici } from './yedek/yedek.js';
 import { yeniSurec } from './yeniden-baslat.js';
 import { pathiYenile } from './ortam.js';
 import { dagitim, storeMu } from './dagitim.js';
+import * as izinler from './izinler.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MODES = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
+const MODES = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions', 'autopilot']);
 // Claude Code / Copilot sürecine giden bir isteğin en fazla bekleneceği süre
 const CONTROL_TIMEOUT_MS = Number(process.env.ATOLYE_CONTROL_TIMEOUT_MS) || 10_000;
 // Klasörsüz sohbet oturumlarının çalıştığı boş klasör (hiçbir projeye bağlı değil)
@@ -780,6 +781,13 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.delete('/api/copilot/login', wrap(async (_req, res) => res.json(cancelLogin())));
 
   // Kurumsal proxy ayarı (bkz. proxy.js). Parola arayüze geri gönderilmez.
+  // Kalıcı izin listesi: sorulmadan çalışan komut başlangıçları (bkz. izinler.js)
+  app.get('/api/izinler', wrap(async (_req, res) => res.json({ komutlar: izinler.list(), enCok: izinler.MAX_RULES })));
+  app.post('/api/izinler', wrap(async (req, res) => {
+    try { res.json({ ok: true, komutlar: izinler.add(req.body?.komut) }); }
+    catch (err) { res.status(400).json({ ok: false, error: err.code || String(err?.message || err) }); }
+  }));
+  app.post('/api/izinler/sil', wrap(async (req, res) => res.json({ ok: true, komutlar: izinler.remove(req.body?.komut) })));
   app.get('/api/proxy', wrap(async (_req, res) => res.json(proxy.status())));
   app.post('/api/proxy', wrap(async (req, res) => {
     try {
@@ -1636,6 +1644,10 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
           return;
         case 'set_effort':
           if (current) await timed(current.agent.setEffort(typeof m.effort === 'string' ? m.effort : ''), 'düşünme seviyesi');
+          return;
+        case 'resend_prompts':
+          // Arayüz "onay bekleniyor" görüyor ama ekranında kart yok: bekleyen istekler yalnızca bu bağlantıya yeniden gider
+          if (current) for (const ev of current.agent.pendingPrompts?.() || []) emit({ ...ev, liveId: current.liveId });
           return;
         case 'set_context':
           // Copilot yeniden başlatılıp oturum yüklenebilir (büyük oturumda uzun sürer): zaman aşımı yok

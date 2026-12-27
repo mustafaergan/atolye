@@ -26,6 +26,7 @@ import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
 import { ensureInstalled, spawnMotor } from './motorlar.js';
 import { acpServers } from './mcp-sunuculari.js';
+import * as izinler from './izinler.js';
 
 export const PROTOCOL_VERSION = 1;
 const isWin = process.platform === 'win32';
@@ -351,12 +352,15 @@ export class CopilotSession {
     // Yerel kopyası olan oturum yüklenirken Copilot'un yeniden gönderdiği eski mesajlar arayüze iletilmez
     this.skipReplay = skipReplay;
     this.emit = (ev) => {
-      if (this.loading && this.skipReplay && !['capabilities', 'model', 'session_title', 'error'].includes(ev.type)) return;
+      // Onay isteği ve sonucu yükleme sırasında da iletilir: yutulursa Copilot cevap bekler ama ekranda kart olmaz
+      if (this.loading && this.skipReplay && !['capabilities', 'model', 'session_title', 'error', 'permission', 'question', 'permission_resolved'].includes(ev.type)) return;
       emit(ev);
     };
     this.hadHistory = skipReplay; // yerel kopyada konuşma var mı
     this.booted = false; // Copilot oturumu hazır mı (arayüzde "bağlanılıyor" göstergesi)
-    this.permissionMode = permissionMode === 'plan' ? 'default' : permissionMode || 'default';
+    // Autopilot: izinler atlanır; yarım kalan turlar manager.js'te kendiliğinden sürdürülür
+    this.autopilot = permissionMode === 'autopilot';
+    this.permissionMode = this.autopilot ? 'bypassPermissions' : permissionMode === 'plan' ? 'default' : permissionMode || 'default';
     this.model = ''; // Copilot'un kendi model kimliği (Claude modelleriyle karışmaz)
     this.wantModel = model || null; // arayüzde Copilot için son seçilen model
     this.models = []; // Copilot'un sunduğu modeller
@@ -492,7 +496,7 @@ export class CopilotSession {
     }
     if (this.wantEffort && this.wantEffort !== this.effort.current) await this.setEffort(this.wantEffort).catch(() => {});
     if (this.wantContext && this.contextOpt.id && this.wantContext !== this.contextOpt.current) await this.setContext(this.wantContext).catch(() => {});
-    this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'init', session_id: this.sessionId, permissionMode: this.permissionMode, model: this.#modelName() } });
+    this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'init', session_id: this.sessionId, permissionMode: this.uiMode, model: this.#modelName() } });
     this.#drain();
   }
 
@@ -884,15 +888,24 @@ export class CopilotSession {
 
     const id = randomUUID();
     const { name, input } = toolForUi(tc);
+    // Kalıcı izin listesi (Ayarlar > İzinler): kullanıcının "hep izin ver" dediği komut başlangıçları sorulmaz
+    const canAllow = Boolean(pick('allow_once', 'allow_always'));
+    if (group === 'shell' && canAllow && izinler.allows(input?.command)) return { outcome: { outcome: 'selected', optionId: pick('allow_once', 'allow_always') } };
+    const hint = group === 'shell' && canAllow ? izinler.suggest(input?.command) : '';
     return new Promise((resolve) => {
-      this.pending.set(id, { resolve, tc, pick, group, also: [] });
-      this.emit({
+      const ev = {
         type: 'permission', id, toolName: name, input,
         title: tc.title && name === 'Bash' ? undefined : tc.title,
-        canAlways: Boolean(pick('allow_once', 'allow_always')), alwaysGroup: group,
-      });
+        canAlways: canAllow, alwaysGroup: group,
+        ...(hint ? { rememberHint: hint } : {}),
+      };
+      this.pending.set(id, { resolve, tc, pick, group, also: [], ev });
+      this.emit(ev);
     });
   }
+
+  /** Cevap bekleyen onay isteklerinin olayları: kartı ekranda olmayan arayüze yeniden gönderilir (bkz. manager.js) */
+  pendingPrompts() { return [...this.pending.values()].map((p) => p.ev).filter(Boolean); }
 
   answer(id, decision) {
     const p = this.pending.get(id);
@@ -906,6 +919,9 @@ export class CopilotSession {
       o.resolve(oid ? { outcome: { outcome: 'selected', optionId: oid } } : { outcome: { outcome: 'cancelled' } });
     }
     this.emit({ type: 'permission_resolved', id, behavior: decision.behavior, always: Boolean(decision.always), ...(decision.auto ? { auto: String(decision.auto) } : {}) });
+    if (allow && decision.remember && p.group === 'shell') {
+      try { izinler.add(decision.remember); } catch { /* geçersiz kural ya da dolu liste */ }
+    }
     if (allow && decision.always) {
       this.allowed.add(p.group);
       for (const [otherId, other] of this.pending) {
@@ -996,9 +1012,13 @@ export class CopilotSession {
 
   async setPermissionMode(mode) {
     // Plan modu Copilot'ta /plan komutuyla kullanılır; burada "her işlemde sor" gibi davranır
-    this.permissionMode = mode === 'plan' ? 'default' : mode;
-    this.emit({ type: 'mode', mode: this.permissionMode });
+    this.autopilot = mode === 'autopilot';
+    this.permissionMode = this.autopilot ? 'bypassPermissions' : mode === 'plan' ? 'default' : mode;
+    this.emit({ type: 'mode', mode: this.uiMode });
   }
+
+  /** Arayüzde görünen kip: Autopilot açıksa o, değilse izin kipi */
+  get uiMode() { return this.autopilot ? 'autopilot' : this.permissionMode; }
 
   async setModel(model) {
     // Boş seçim "Copilot'un varsayılanı" demektir: oturumun modeline dokunulmaz

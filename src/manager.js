@@ -21,6 +21,11 @@ import * as transcript from './transcript.js';
 import { CopilotSession } from './copilot.js';
 import { motorConfig } from './motorlar.js';
 import { msg } from './messages.js';
+
+// Autopilot: soruya verilen kendiliğinden yanıt, yarım kalan turun kendiliğinden sürdürülme sayısı ve beklemesi
+const AUTOPILOT_ANSWER = 'Autopilot mode is on: the user chose not to be asked questions. Continue with the most reasonable assumption and mention it in your summary.';
+export const AUTOPILOT_CONTINUES = 2;
+const AUTOPILOT_DELAY_MS = Number(process.env.ATOLYE_AUTOPILOT_BEKLEME) >= 0 && process.env.ATOLYE_AUTOPILOT_BEKLEME !== undefined ? Number(process.env.ATOLYE_AUTOPILOT_BEKLEME) : 1500;
 import { localConfig, skillPrompt } from './settings.js';
 import { aiTitle, shortTitle } from './title.js';
 import { validWork, workInstruction } from './workmode.js';
@@ -127,7 +132,7 @@ export class SessionManager {
       sessionId: entry.agent.sessionId,
       cwd: entry.cwd,
       title: entry.title,
-      mode: entry.agent.permissionMode,
+      mode: entry.agent.uiMode || entry.agent.permissionMode,
       model: entry.agent.model || '',
       busy: entry.agent.busy,
       tasks: entry.agent.tasks || [],
@@ -135,7 +140,8 @@ export class SessionManager {
       ready: entry.agent.ready !== false && entry.agent.booted !== false,
       orkestra: Boolean(entry.orkestra), // orkestrasyon oturumu: bu oturum master'dır (bkz. orkestra.js)
       history,
-      events: entry.buffer.slice(),
+      // Cevap bekleyen onay isteği tamponda yoksa (ör. olay bir sebeple yazılmadıysa) sona eklenir: kartsız bekleme olmaz
+      events: [...entry.buffer, ...this.missingPrompts(entry)],
     });
     entry.subs.add(fn);
     return () => {
@@ -154,6 +160,7 @@ export class SessionManager {
    * yönerge olarak); ekrandaki mesaj balonunda ve oturum başlığında yer almaz.
    */
   send(entry, text, images, lang = 'tr', files = [], work, handoff = '', note = '') {
+    entry.autoContinues = 0; // kullanıcının (ya da işin) yeni mesajı: Autopilot'un kendiliğinden devam hakkı yenilenir
     if (work) entry.agent.work = validWork(work);
     // Ekli dosyaların yolu ve içeriğinin başı yalnızca yapay zekâya giden mesaja eklenir; ekranda dosya adları görünür.
     // Ask / Plan kipinin yönergesi de yalnızca yapay zekâya gider (geçmişte system-reminder olarak gizlenir).
@@ -219,6 +226,46 @@ export class SessionManager {
       }));
   }
 
+  /**
+   * Autopilot kipi (bkz. session.js / copilot.js `autopilot`): izinler motorda zaten atlanır; burada
+   *  - yapay zekânın soruları cevapsız bırakılmaz: "en makul varsayımla devam et" diye kendiliğinden yanıtlanır,
+   *  - hata ya da sınırla yarım kalan tur (kullanıcı durdurmadıysa) en çok AUTOPILOT_CONTINUES kez kendiliğinden sürdürülür.
+   * Veritabanı değişikliği ve yıkıcı komut onayları (motorun atlama kipinde de sordukları) kullanıcıya sorulmaya devam eder.
+   */
+  #autopilot(entry, ev) {
+    if (!entry.agent?.autopilot || entry.job || entry.flow) return;
+    if (ev.type === 'question') {
+      setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: AUTOPILOT_ANSWER, auto: 'autopilot' }), 0);
+      return;
+    }
+    if (ev.type !== 'sdk' || ev.msg?.type !== 'result' || ev.msg.parent_tool_use_id) return;
+    const m = ev.msg;
+    const failed = m.is_error || m.subtype !== 'success';
+    const stopped = /interrupt/i.test(String(m.terminal_reason || '')) || /abort/i.test(String(m.result || ''));
+    // Bağlam dolduysa yeniden denemek aynı hatayı verir: kullanıcıya bırakılır
+    const full = /prompt budget|prompt is too long|maximum context length|context_length_exceeded|too many tokens/i.test(String(m.result || ''));
+    if (!failed || stopped || full) return;
+    const used = entry.autoContinues || 0;
+    if (used >= AUTOPILOT_CONTINUES) return;
+    setTimeout(() => {
+      if (!this.entries.has(entry.liveId) || !entry.agent.autopilot || entry.agent.busy) return;
+      const own = entry.engine !== 'copilot' && entry.engine !== 'acp';
+      try {
+        const lang = entry.lang || 'tr';
+        this.send(entry, own ? '/devam' : msg(lang, 'Kaldığın yerden devam et.'), [], lang);
+        entry.autoContinues = used + 1; // send sayacı sıfırlar: kendiliğinden devam sayılır
+      } catch (err) { console.warn(`[autopilot] devam ettirilemedi: ${String(err?.message || err).slice(0, 200)}`); }
+    }, AUTOPILOT_DELAY_MS);
+  }
+
+  /** Motorun cevap beklediği ama olay tamponunda bulunmayan onay / soru istekleri */
+  missingPrompts(entry) {
+    const pending = entry.agent?.pendingPrompts?.() || [];
+    if (!pending.length) return [];
+    const known = new Set(entry.buffer.filter((e) => e.type === 'permission' || e.type === 'question').map((e) => e.id));
+    return pending.filter((e) => !known.has(e.id));
+  }
+
   onChange(fn) {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
@@ -226,6 +273,9 @@ export class SessionManager {
 
   #onEvent(entry, ev) {
     entry.lastActivity = Date.now();
+    // Mesajın zamanı: arayüz saat olarak gösterir, Copilot'un yerel kopyasına da yazılır. Motor eski konuşmayı yeniden
+    // oynatırken (loading) vurulmaz: o mesajların gerçek zamanı bilinmez.
+    if (ev.at == null && !entry.agent?.loading && (ev.type === 'user_prompt' || (ev.type === 'sdk' && (ev.msg?.type === 'assistant' || ev.msg?.type === 'result')))) ev.at = Date.now();
     // Zamanlanmış işin oturumunun başlığı işin adıdır: motorun (Copilot) kendi verdiği başlık yok sayılır.
     // Akış adımının oturumu da öyle (başlık: akış · adım; bkz. akis.js)
     if (ev.type === 'session_title' && (entry.job || entry.flow || this.store?.jobs?.().some((j) => j.sessionId && j.sessionId === entry.agent.sessionId))) return;
@@ -261,6 +311,7 @@ export class SessionManager {
         entry.buffer = entry.buffer.filter((e) => !(e.type === 'sdk' && e.msg.type === 'stream_event'));
     }
     for (const fn of entry.subs) fn(ev);
+    this.#autopilot(entry, ev);
 
     if (ev.type === 'session_ended') return this.close(entry);
     if (['busy', 'tasks', 'permission', 'question', 'permission_resolved', 'user_prompt'].includes(ev.type)) {
