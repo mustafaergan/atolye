@@ -110,7 +110,8 @@ const STAGES = {
     fs.mkdirSync(dir, { recursive: true });
     fs.copyFileSync(process.execPath, path.join(dir, 'node.exe'));
     const lic = path.join(path.dirname(process.execPath), 'LICENSE');
-    if (fs.existsSync(lic)) fs.copyFileSync(lic, path.join(dir, 'LICENSE'));
+    if (!fs.existsSync(lic)) fail('node', `Node lisans dosyası yok: ${lic} (LISANS-KURALLARI.md 4: pakette korunur)`);
+    fs.copyFileSync(lic, path.join(dir, 'LICENSE'));
     log('node', `Node ${process.version} → ${dir}`);
   },
 
