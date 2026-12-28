@@ -9699,6 +9699,7 @@ if (new URLSearchParams(location.search).has('debug')) window.atolyeDebug = { ha
   state.config = await fetch('/api/config').then((r) => r.json());
   // Store paketini Store günceller: elle denetim düğmesi gösterilmez
   if (isStore()) $('#checkUpdateBtn').hidden = true;
+  if (isStore()) $('#snipBtn').hidden = true; // Store penceresinde ekran alıntısı programı yok
   // Eski sürümler Copilot etiketini Claude model seçimi olarak kaydedebiliyordu
   if (store.get('atolye:model', '') === 'GitHub Copilot') store.del('atolye:model');
   // Kalıcı durum sunucudan gelir. Eski sürümler listeyi tarayıcıda tutuyordu: bulunursa

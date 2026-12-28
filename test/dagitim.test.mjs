@@ -194,3 +194,8 @@ test('store: yapay zekâ cevabı bildirilebilir (Store politikası 11.16); başl
   assert.match(app, /href: `mailto:\$\{REPORT_ADDRESS\}\?subject=/);
   assert.match(fs.readFileSync(new URL('../paket/AtolyeStore.cs', import.meta.url), 'utf8'), /e\.Uri\.StartsWith\("mailto:"\)/);
 });
+
+test('store: ekran alıntısı düğmesi gizli (Store penceresinde alıntı programı yok)', () => {
+  const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /if \(isStore\(\)\) \$\('#snipBtn'\)\.hidden = true;/);
+});
