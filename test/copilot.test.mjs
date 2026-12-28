@@ -97,6 +97,70 @@ test('reddedilen izin araç kartında hata olarak görünür; "hep izin ver" gru
   s.close();
 });
 
+const texts = (events) => sdk(events, 'assistant').flatMap((m) => m.message.content).filter((c) => c.type === 'text').map((c) => c.text);
+
+test('onayı reddetmek turu bitirmez: ajan turu keserse iş reddedilen işlem olmadan sürer', async () => {
+  for (const how of ['iptal', 'sessiz']) {
+    const { s, events } = run(() => ({ behavior: 'deny', message: 'önce testleri çalıştır' }));
+    s.send(`REDKES ${how}`);
+    await until(() => sdk(events, 'result').length);
+    const out = texts(events).join('');
+    assert.match(out, /devam: <system-reminder>/, how);
+    assert.match(out, /npm publish/);
+    assert.match(out, /önce testleri çalıştır/, 'kullanıcının ret notu ajana ulaşır');
+    assert.equal(sdk(events, 'result').length, 1, 'arada "durduruldu" sonucu görünmez');
+    assert.equal(sdk(events, 'result')[0].subtype, 'success');
+    s.close();
+  }
+});
+
+test('ajan redden sonra kendisi sürdürürse ek istem gitmez; ret notu yazıldıysa iletilir', async () => {
+  const a = run(() => ({ behavior: 'deny' }));
+  a.s.send('REDKES sürer');
+  await until(() => sdk(a.events, 'result').length);
+  assert.deepEqual(texts(a.events), ['onsuz sürüyorum']);
+  a.s.close();
+  const b = run(() => ({ behavior: 'deny', message: 'elle yapacağım' }));
+  b.s.send('REDKES sürer');
+  await until(() => sdk(b.events, 'result').length);
+  assert.match(texts(b.events).join(''), /elle yapacağım/);
+  b.s.close();
+});
+
+test('onay beklerken durdurmak turu gerçekten bitirir', async () => {
+  const events = [];
+  const s = new CopilotSession({ cwd, emit: (e) => events.push(e) });
+  s.start();
+  s.send('REDKES iptal');
+  await until(() => events.some((e) => e.type === 'permission'));
+  await s.interrupt();
+  await until(() => sdk(events, 'result').length);
+  assert.equal(sdk(events, 'result')[0].terminal_reason, 'interrupted');
+  assert.deepEqual(texts(events), []);
+  s.close();
+});
+
+test("Copilot'un kendi plan kipi arayüzle eşleşir; Agent seçiliyken plan kipinde kalmaz", async () => {
+  process.env.FAKE_MODES = 'plan';
+  try {
+    const { s, events } = run(() => ({ behavior: 'allow' }));
+    s.send('KIP');
+    await until(() => sdk(events, 'result').length === 1);
+    assert.deepEqual(texts(events), ['kip: agent'], 'Agent seçiliyken istemden önce plan kipinden çıkılır');
+    s.send('/plan yeni özellik');
+    await until(() => sdk(events, 'result').length === 2);
+    assert.deepEqual(events.filter((e) => e.type === 'work').map((e) => e.work), ['plan'], 'arayüz Plan gösterir');
+    s.send('KIP');
+    await until(() => sdk(events, 'result').length === 3);
+    assert.equal(texts(events).at(-1), 'kip: plan', 'Plan seçiliyken dokunulmaz');
+    s.work = 'agent'; // kullanıcı Agent'ı seçti
+    s.send('KIP');
+    await until(() => sdk(events, 'result').length === 4);
+    assert.equal(texts(events).at(-1), 'kip: agent');
+    s.close();
+  } finally { delete process.env.FAKE_MODES; }
+});
+
 test('durdurma çalışan turu iptal eder', async () => {
   const { s, events } = run(() => ({ behavior: 'allow' }));
   s.send('yavaş bir iş');

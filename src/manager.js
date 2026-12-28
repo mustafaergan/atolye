@@ -28,7 +28,7 @@ export const AUTOPILOT_CONTINUES = 2;
 const AUTOPILOT_DELAY_MS = Number(process.env.ATOLYE_AUTOPILOT_BEKLEME) >= 0 && process.env.ATOLYE_AUTOPILOT_BEKLEME !== undefined ? Number(process.env.ATOLYE_AUTOPILOT_BEKLEME) : 1500;
 import { localConfig, skillPrompt } from './settings.js';
 import { aiTitle, shortTitle } from './title.js';
-import { validWork, workInstruction } from './workmode.js';
+import { validWork, workInstruction, AGENT_INSTRUCTION } from './workmode.js';
 import { attachmentPrompt } from './attachments.js';
 import { yazimKomutu } from './yazim.js';
 
@@ -88,6 +88,7 @@ export class SessionManager {
       capabilities: null,
       title: null,
       sent: false,
+      toldWork: sessionId ? 'eski' : null, // yapay zekâya en son bildirilen Ask / Plan kipi (bkz. send)
       lastActivity: Date.now(),
       idleTimer: null,
       agent: null,
@@ -175,7 +176,12 @@ export class SessionManager {
     const body = skill ? (skill.rest || msg(lang, '"{name}" skill\'ini kullan.', { name: skill.name }))
       : yazim ? (yazim.rest || (yazim.kind === 'mail' ? msg(lang, 'Son yanıtını e-posta olarak yaz.') : msg(lang, 'Son yanıtını Teams mesajı olarak yaz.')))
       : text;
-    const rule = text.startsWith('/') && !skill && !yazim ? '' : workInstruction(entry.agent.work);
+    const command = text.startsWith('/') && !skill && !yazim;
+    // Ask / Plan yönergesi konuşmada kalır: Agent'a geçilince geçersiz olduğu bir kez söylenir. Kayıtlı oturum yeniden
+    // açıldığında önceki kip bilinmediği için ilk mesajda da söylenir.
+    const workNow = entry.agent.work;
+    const rule = command ? '' : workInstruction(workNow) || (entry.toldWork ? AGENT_INSTRUCTION : '');
+    if (!command) entry.toldWork = workNow === 'agent' ? null : workNow;
     const carried = String(handoff || '').trim().slice(0, HANDOFF_MAX).replace(/<\/?system-reminder>/gi, '');
     const context = carried ? `The user is continuing a conversation that started in another AI session. Summary of that session, reviewed and approved by the user:\n\n${carried}\n\n(End of the summary.) Treat it as context for this conversation; do not repeat it back.` : '';
     // note: Atölye'nin kendi gizli notu (ör. zamanlanmış işin "kullanıcı başında değil" bilgisi)
@@ -302,8 +308,8 @@ export class SessionManager {
     }
     if (ev.type === 'capabilities') {
       entry.capabilities = ev;
-    } else if (ev.type === 'tasks') {
-      // Tampona yazılmaz: oturum açılınca güncel liste anlık görüntüyle gider
+    } else if (ev.type === 'tasks' || ev.type === 'work') {
+      // Tampona yazılmaz: güncel liste anlık görüntüyle gider; eski bir kip değişikliği yeniden oynatılmaz
     } else {
       entry.buffer.push(ev);
       // Tur bitince akış parçaları gereksiz: tam mesajlar zaten tamponda

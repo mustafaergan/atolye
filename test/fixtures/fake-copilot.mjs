@@ -82,6 +82,9 @@ const initResult = {
     agentInfo: { name: 'sahte-copilot', version: '1.0.0' },
 };
 let usageEvents = false;
+// FAKE_MODES: gerçek Copilot gibi kendi oturum kiplerini bildirir; değeri açılıştaki kiptir (agent / plan)
+const MODE = 'https://agentclientprotocol.com/protocol/session-modes#';
+const sessionModes = () => (process.env.FAKE_MODES ? { modes: { currentModeId: MODE + process.env.FAKE_MODES, availableModes: ['agent', 'plan', 'autopilot'].map((m) => ({ id: MODE + m, name: m })) } } : {});
 
 const effortOptions = (current) => [{ id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', type: 'select', currentValue: current,
   options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }];
@@ -111,7 +114,12 @@ acp.agent({ name: 'sahte-copilot' })
     if (startup && process.env.FAKE_STARTUP_LATE) setTimeout(() => chunk(startup), 60);
     else if (startup) { const cut = Math.ceil(startup.length / 2); chunk(startup.slice(0, cut)); chunk(startup.slice(cut)); }
     crashSoon();
-    return { sessionId, models: { availableModels: MODELS, currentModelId: 'sahte-hizli' }, configOptions: [...effortOptions('medium'), ...contextOptions('default')] };
+    sessions.get(sessionId).mode = process.env.FAKE_MODES;
+    return { sessionId, ...sessionModes(), models: { availableModels: MODELS, currentModelId: 'sahte-hizli' }, configOptions: [...effortOptions('medium'), ...contextOptions('default')] };
+  })
+  .onRequest('session/set_mode', (ctx) => {
+    sessions.get(ctx.params.sessionId).mode = ctx.params.modeId.replace(MODE, '');
+    return {};
   })
   .onRequest('session/set_config_option', (ctx) => {
     const s = sessions.get(ctx.params.sessionId);
@@ -148,6 +156,28 @@ acp.agent({ name: 'sahte-copilot' })
     const text = prompt.filter((b) => b.type === 'text').map((b) => b.text).join('');
     s.history.push({ role: 'user', text });
     const cx = ctx.client;
+    const say = (t) => send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } });
+    // KIP: Copilot'un kendi kipini yazar; "/plan" kendi plan kipine geçirir
+    if (text.startsWith('/plan')) {
+      s.mode = 'plan';
+      await send(cx, sessionId, { sessionUpdate: 'current_mode_update', currentModeId: `${MODE}plan` });
+      await say('plan kipi');
+      return { stopReason: 'end_turn' };
+    }
+    if (text.startsWith('KIP')) { await say(`kip: ${s.mode}`); return { stopReason: 'end_turn' }; }
+    // REDKES <iptal|sessiz|sürer>: komut için izin ister; reddedilince turu keser (cancelled ya da sessizce end_turn) ya da
+    // kendisi sürdürür. Atölye'nin ret yönergesi gelirse onu yazar.
+    if (text.includes('were declined')) { await say(`devam: ${text}`); return { stopReason: 'end_turn' }; }
+    const kes = /^REDKES (\S+)/.exec(text)?.[1];
+    if (kes) {
+      const tc = { toolCallId: `r${++counter}`, title: 'npm publish', kind: 'execute', rawInput: { command: 'npm publish' } };
+      await send(cx, sessionId, { sessionUpdate: 'tool_call', status: 'pending', ...tc });
+      const p = await cx.request(acp.methods.client.session.requestPermission, { sessionId, toolCall: tc, options: [{ optionId: 'izin', name: 'Allow', kind: 'allow_once' }, { optionId: 'red', name: 'Reject', kind: 'reject_once' }] });
+      if (p.outcome.outcome === 'cancelled') return { stopReason: 'cancelled' };
+      await send(cx, sessionId, { sessionUpdate: 'tool_call_update', toolCallId: tc.toolCallId, status: 'failed' });
+      if (kes === 'sürer') await say('onsuz sürüyorum');
+      return { stopReason: kes === 'iptal' ? 'cancelled' : 'end_turn' };
+    }
     // Bağlam taşması: uzun bağlam yokken DOLDUR içeren istek gerçek Copilot'un hatasıyla reddedilir
     if (text.includes('DOLDUR') && !LONG && s.context !== 'long_context') throw new acp.RequestError(-32603, "Execution failed: Request exceeds the model's prompt budget after reserving output (509859 tokens; limit 272000). Reduce context or compact before continuing.");
     // KLASORLER: sürecin "--add-dir" ile aldığı klasörleri ve istemin metnini yazar (mesajdaki yolların açılması denemesi)

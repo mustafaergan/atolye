@@ -393,7 +393,7 @@ export class AgentSession {
     const { toolName, input } = p;
 
     if (decision.behavior === 'deny') {
-      p.resolve({ behavior: 'deny', message: decision.message || msg(this.lang, 'Kullanıcı reddetti') });
+      p.resolve({ behavior: 'deny', message: decision.message || msg(this.lang, 'Kullanıcı bu işlemi reddetti. Yineleme; işin kalanına bu işlem olmadan devam et.') });
     } else if (toolName === 'AskUserQuestion') {
       p.resolve({ behavior: 'allow', updatedInput: { ...input, answers: decision.answers || {} } });
     } else {
@@ -420,6 +420,9 @@ export class AgentSession {
 
     // Plan onaylandıysa seçilen moda geç (Claude Code'daki davranış)
     if (toolName === 'ExitPlanMode' && decision.behavior === 'allow' && decision.nextMode) {
+      // Çalışma kipi de Agent olur: yoksa onaylanan planın dosya değişiklikleri "Plan mode" diye reddedilirdi
+      this.work = 'agent';
+      this.emit({ type: 'work', work: 'agent', mode: decision.nextMode });
       this.setPermissionMode(decision.nextMode).catch(() => {});
     }
   }

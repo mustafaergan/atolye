@@ -21,7 +21,7 @@ import { exec, spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { msg } from './messages.js';
 import { copilotEnv } from './proxy.js';
-import { validWork } from './workmode.js';
+import { validWork, denyMessage, deniedInstruction } from './workmode.js';
 import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
 import { ensureInstalled, spawnMotor } from './motorlar.js';
@@ -336,6 +336,9 @@ export async function grantableDirs(text, { cwd = '', granted = [], platform = p
   return out;
 }
 
+// Reddedilen işlemden sonra aynı turun en çok kaç kez kendiliğinden sürdürüleceği
+const DENIED_CONTINUES = 5;
+
 // ---------- Oturum ----------
 export class CopilotSession {
   constructor({ cwd, resume, permissionMode, model, effort, context, emit, lang = 'tr', skipReplay = false, work = 'agent', extraDirs = [], acp = null }) {
@@ -394,6 +397,10 @@ export class CopilotSession {
     this.lastRevive = 0;
     this.reviving = false;
     this.planCount = 0;
+    this.modes = { current: '', options: [] }; // Copilot'un kendi oturum kipleri (agent / plan / autopilot; ACP "session modes")
+    this.denied = []; // bu turda reddedilen işlemler: [{ title, message }]
+    this.deniedIdle = false; // son redden sonra ajan yeni bir şey yapmadı mı
+    this.interrupted = false; // süren turu kullanıcı mı durdurdu
     this.prompted = false; // bu süreçte Copilot'a en az bir istem gönderildi mi (yeniden başlatmada konuşma var sayılır)
     this.ready = null;
   }
@@ -464,6 +471,7 @@ export class CopilotSession {
       try {
         const res = await this.#withRetry(() => this.conn.request('session/load', { sessionId: this.resume, cwd: this.cwd, mcpServers }));
         opened = res;
+        this.#readModes(res);
         this.#readModels(res);
         loaded = true;
       } catch (err) {
@@ -482,6 +490,7 @@ export class CopilotSession {
       const res = await this.#withRetry(() => this.conn.request('session/new', { cwd: this.cwd, mcpServers }));
       this.sessionId = res.sessionId;
       opened = res;
+      this.#readModes(res);
       this.#readModels(res);
     }
     this.booted = true;
@@ -608,6 +617,7 @@ export class CopilotSession {
         break;
       case 'agent_message_chunk':
         if (u.content?.type !== 'text') break;
+        if (u.content.text.trim()) this.deniedIdle = false;
         // Tur sürmüyorken (ve eski konuşma yüklenmiyorken) gelen metin bir soruya cevap değildir
         if (!this.draining && !this.loading) this.#appendAside(u.content.text);
         else this.#appendText('text', u.content.text);
@@ -618,6 +628,7 @@ export class CopilotSession {
       case 'tool_call':
       case 'tool_call_update': {
         this.#closeBlock();
+        if (!this.tools.has(u.toolCallId)) this.deniedIdle = false;
         const tc = { ...(this.tools.get(u.toolCallId) || {}), ...strip(u) };
         this.tools.set(u.toolCallId, tc);
         this.#showTool(tc);
@@ -631,6 +642,9 @@ export class CopilotSession {
       case 'available_commands_update':
         this.commands = (u.availableCommands || []).map((c) => ({ name: c.name, description: c.description, hint: c.input?.hint }));
         this.#sendCapabilities();
+        break;
+      case 'current_mode_update':
+        this.#modeChanged(u.currentModeId);
         break;
       case 'config_option_update':
         this.#readModels({ configOptions: u.configOptions });
@@ -652,8 +666,51 @@ export class CopilotSession {
         this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: u.message || u.text || '' } });
         break;
       default:
-        break; // mod, yapılandırma, özetleme bildirimleri: arayüzde karşılığı yok
+        break; // özetleme vb. bildirimleri: arayüzde karşılığı yok
     }
+  }
+
+  // ----- Copilot'un kendi oturum kipi -----
+  #readModes(res) {
+    if (!Array.isArray(res?.modes?.availableModes)) return;
+    this.modes = { current: String(res.modes.currentModeId || ''), options: res.modes.availableModes.filter((m) => m?.id).map((m) => ({ id: String(m.id), name: String(m.name || '') })) };
+  }
+
+  #isPlanMode(id) {
+    return Boolean(id) && (/(^|[#/:_-])plan$/i.test(id) || /^plan\b/i.test(this.modes.options.find((m) => m.id === id)?.name || ''));
+  }
+
+  /** Copilot kipini kendisi değiştirdi (ör. /plan komutu): arayüzdeki Agent / Plan seçimi de ona uyar */
+  #modeChanged(id) {
+    const was = this.#isPlanMode(this.modes.current);
+    this.modes.current = String(id || '');
+    const plan = this.#isPlanMode(this.modes.current);
+    if (this.loading || plan === was) return;
+    const work = plan ? 'plan' : this.work === 'plan' ? 'agent' : this.work;
+    if (work === this.work) return;
+    this.work = work;
+    this.emit({ type: 'work', work });
+  }
+
+  /** Arayüzde Agent seçiliyken Copilot kendi plan kipinde kaldıysa istemden önce oradan çıkarılır */
+  async #leavePlanMode() {
+    if (this.work !== 'agent' || !this.#isPlanMode(this.modes.current)) return;
+    const other = this.modes.options.filter((m) => !this.#isPlanMode(m.id) && !/autopilot/i.test(`${m.id} ${m.name}`));
+    const target = other.find((m) => /(^|[#/:_-])(agent|default|interactive)$/i.test(m.id)) || other[0];
+    if (!target) return;
+    try {
+      await this.conn.request('session/set_mode', { sessionId: this.sessionId, modeId: target.id });
+      this.modes.current = target.id;
+    } catch (err) {
+      console.warn(`${this.tag} plan kipinden çıkılamadı: ${String(err?.message || err).slice(0, 120)}`);
+    }
+  }
+
+  /** Reddedilen işlem not edilir: ajan turu bu yüzden keserse iş onsuz sürdürülür (bkz. #drain) */
+  #noteDenied(tc, message = '', byUser = false) {
+    const { name, input } = toolForUi(tc);
+    this.denied.push({ title: String(input?.command || tc.title || input?.file_path || name || ''), message, byUser });
+    this.deniedIdle = true;
   }
 
   // Copilot modellerini iki biçimde bildirebilir: "models" (availableModels/currentModelId) ya da
@@ -834,7 +891,8 @@ export class CopilotSession {
 
   #flushUser() {
     if (!this.userBuf) return;
-    this.emit({ type: 'user_prompt', text: this.userBuf, images: [] });
+    // Yalnızca gizli yönerge taşıyan istem (bkz. #drain, reddedilen işlem) kullanıcının mesajı değildir
+    if (this.userBuf.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim()) this.emit({ type: 'user_prompt', text: this.userBuf, images: [] });
     this.userBuf = '';
   }
 
@@ -872,6 +930,7 @@ export class CopilotSession {
     const group = allowanceGroup(tc.kind);
     // Ask / Plan kipinde dosya değiştiren işlemler sorulmadan reddedilir
     if (this.work !== 'agent' && group === 'edits') {
+      this.#noteDenied(tc, denyMessage(this.work));
       const reject = pick('reject_once', 'reject_always');
       if (reject) return { outcome: { outcome: 'selected', optionId: reject } };
       return { outcome: { outcome: 'cancelled' } };
@@ -912,6 +971,7 @@ export class CopilotSession {
     if (!p) return;
     this.pending.delete(id);
     const allow = decision.behavior !== 'deny';
+    if (!allow) this.#noteDenied(p.tc, String(decision.message || '').trim(), !decision.auto);
     const optionId = allow ? p.pick('allow_once', 'allow_always') : p.pick('reject_once', 'reject_always');
     p.resolve(optionId ? { outcome: { outcome: 'selected', optionId } } : { outcome: { outcome: 'cancelled' } });
     for (const o of p.also) {
@@ -963,9 +1023,16 @@ export class CopilotSession {
         if (this.closed || !this.booted) break;
         // Modele kısa not: klasöre erişim açıldı (yoksa önceki denemesinden "erişilemiyor" sonucuna varabilir)
         const note = granted.length ? `\n\n[Atölye: ${granted.join(', ')} — access granted; read it with your file/shell tools.]` : '';
-        const prompt = [
+        this.interrupted = false;
+        await this.#leavePlanMode();
+        if (this.closed || !this.booted) break;
+        // Önceki turdan kalan, ajana iletilememiş ret notu bu istemle gider
+        const late = this.denied.length && !text.startsWith('/') ? `\n\n<system-reminder>${deniedInstruction(this.denied)}</system-reminder>` : '';
+        this.denied = [];
+        this.deniedIdle = false;
+        let prompt = [
           ...(this.promptCaps.image ? images.map((i) => ({ type: 'image', mimeType: i.mediaType, data: i.data })) : []),
-          { type: 'text', text: text + note },
+          { type: 'text', text: text + note + late },
         ];
         const started = Date.now();
         let stopReason = 'end_turn';
@@ -973,7 +1040,21 @@ export class CopilotSession {
         try {
           this.promptStart = Date.now();
           this.prompted = true;
-          stopReason = (await this.conn.request('session/prompt', { sessionId: this.sessionId, prompt }))?.stopReason || 'end_turn';
+          for (let continued = 0; ; continued++) {
+            stopReason = (await this.conn.request('session/prompt', { sessionId: this.sessionId, prompt }))?.stopReason || 'end_turn';
+            // Onay reddi yalnızca o işlemi iptal eder. Ajan ret yüzünden turu kestiyse ya da kullanıcının ret notunu almadıysa
+            // (ACP'de ret yanıtı metin taşımaz) aynı tur gizli bir yönergeyle sürdürülür. Kullanıcı durdurduysa ya da
+            // sırada yeni mesajı varsa sürdürülmez.
+            const cut = stopReason === 'cancelled' || (stopReason === 'end_turn' && (this.deniedIdle || this.denied.some((d) => d.byUser && d.message)));
+            if (!this.denied.length || this.interrupted || this.closed) { this.denied = []; break; }
+            if (!cut) { this.denied = []; break; }
+            if (this.queue.length || continued >= DENIED_CONTINUES) break;
+            this.#closeBlock();
+            this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: msg(this.lang, 'Reddedilen işlem yapılmadı; {name} işin kalanına onsuz devam ediyor.', { name: this.agentName }) } });
+            prompt = [{ type: 'text', text: `<system-reminder>${deniedInstruction(this.denied)}</system-reminder>` }];
+            this.denied = [];
+            this.deniedIdle = false;
+          }
           console.log(`${this.tag} tur ${((Date.now() - this.promptStart) / 1000).toFixed(1)} sn (ilk yanıt ${this.firstChunk ? ((this.firstChunk - this.promptStart) / 1000).toFixed(1) : '?'} sn)`);
           this.firstChunk = null;
         } catch (err) {
@@ -1005,6 +1086,7 @@ export class CopilotSession {
   }
 
   async interrupt() {
+    this.interrupted = true;
     this.queue = [];
     this.#cancelPending();
     if (this.sessionId) this.conn?.notify('session/cancel', { sessionId: this.sessionId });

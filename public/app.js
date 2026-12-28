@@ -888,8 +888,10 @@ function handleEvent(ev) {
     case 'question': return renderQuestion(ev);
     case 'permission_resolved': return resolvePrompt(ev.id, ev.behavior, ev.always, ev.auto);
     case 'mode':
-      if (state.work === 'plan' && ev.mode !== 'plan' && currentEngine() === 'claude') { state.agentMode = ev.mode; return setWork('agent', { notify: false }); }
       return setMode(ev.mode, false);
+    case 'work': // çalışma kipini oturum değiştirdi: plan onaylandı ya da Copilot kendi plan kipine girdi / çıktı
+      if (ev.mode) state.agentMode = ev.mode;
+      return setWork(ev.work, { notify: false, save: false });
     case 'model': setModelValue(ev.model || ''); store.set(modelKey(currentEngine()), ev.model || ''); return;
     case 'effort': $('#effortSelect').value = ev.effort || ''; return;
     case 'credits': state.credits = ev.credits; return updateStatus();

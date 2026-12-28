@@ -147,3 +147,29 @@ test('Ask / Plan kipinde dosya değiştiren araçlar sorulmadan reddedilir; Agen
   assert.equal((await pending).behavior, 'allow');
   s.close();
 });
+
+test('plan onaylanınca çalışma kipi Agent olur: dosya değişikliği artık "Plan mode" diye reddedilmez', async () => {
+  const events = [];
+  const s = new AgentSession({ cwd: '.', model: 'model-a', work: 'plan', permissionMode: 'plan', emit: (e) => events.push(e) });
+  const at = started.length;
+  s.start();
+  await until(() => started.length > at);
+  const ask = started[at].canUseTool;
+  const ctx = { signal: new AbortController().signal };
+  assert.equal((await ask('Edit', { file_path: 'a.js' }, ctx)).behavior, 'deny');
+  const plan = ask('ExitPlanMode', { plan: '1. adım' }, ctx);
+  await until(() => events.some((e) => e.type === 'permission'));
+  s.answer(events.find((e) => e.type === 'permission').id, { behavior: 'allow', nextMode: 'default' });
+  assert.equal((await plan).behavior, 'allow');
+  assert.equal(s.work, 'agent');
+  assert.deepEqual(events.filter((e) => e.type === 'work'), [{ type: 'work', work: 'agent', mode: 'default' }]);
+  // Düzenleme artık kullanıcıya sorulur; notsuz ret yapay zekâya "işin kalanına devam et" der
+  const edit = ask('Edit', { file_path: 'a.js' }, ctx);
+  await until(() => events.filter((e) => e.type === 'permission').length === 2);
+  s.answer(events.filter((e) => e.type === 'permission')[1].id, { behavior: 'deny' });
+  const r = await edit;
+  assert.equal(r.behavior, 'deny');
+  assert.match(r.message, /devam et/);
+  assert.ok(!r.interrupt, 'ret turu durdurmaz');
+  s.close();
+});

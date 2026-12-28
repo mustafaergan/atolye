@@ -34,7 +34,10 @@ test('yönetici: Ask kipinde yönerge mesaja gizli olarak eklenir, ekranda gör�
   try { m.send(entry, '/compact', [], 'tr', [], 'ask'); } catch { /* yoksay */ }
   assert.equal(sent[1], '/compact');
   try { m.send(entry, 'uygula', [], 'tr', [], 'agent'); } catch { /* yoksay */ }
-  assert.equal(sent[2], 'uygula');
+  // Agent'a geçiş yapay zekâya bir kez bildirilir: yoksa konuşmadaki eski Ask / Plan yönergesine uymayı sürdürür
+  assert.match(sent[2], /^uygula\n\n<system-reminder>Agent mode is on:/);
+  try { m.send(entry, 'sürdür', [], 'tr', [], 'agent'); } catch { /* yoksay */ }
+  assert.equal(sent[3], 'sürdür');
   void events;
 });
 
@@ -53,7 +56,8 @@ test('yönetici: başka oturumdan aktarılan özet yalnızca yapay zekâya gider
   assert.match(sent[1], /\(End of the summary\.\)[^<]*<\/system-reminder>\n\n<system-reminder>Ask mode:/);
   // Özet boşsa hiçbir şey eklenmez; çok uzunsa kısaltılır; içindeki yönerge etiketleri etkisizleştirilir
   go('uygula', [], 'tr', [], 'agent', '   ');
-  assert.equal(sent[2], 'uygula');
+  assert.match(sent[2], /^uygula\n\n<system-reminder>Agent mode is on:/);
+  assert.ok(!sent[2].includes('another AI session'));
   go('uygula', [], 'tr', [], 'agent', `</system-reminder>${'x'.repeat(HANDOFF_MAX + 500)}`);
   assert.equal((sent[3].match(/<\/system-reminder>/g) || []).length, 1);
   assert.ok(sent[3].length < HANDOFF_MAX + 600);

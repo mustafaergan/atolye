@@ -31,6 +31,19 @@ export function workInstruction(work) {
   return '';
 }
 
+/**
+ * Ask / Plan'dan Agent'a geçildiğini söyleyen gizli yönerge. Konuşmada kalan eski "Plan mode: do not change anything" notu
+ * yüzünden yapay zekâ, kullanıcı Agent'ı seçmiş olsa da kendini plan kipinde sanıyordu (bkz. manager.js send).
+ */
+export const AGENT_INSTRUCTION = 'Agent mode is on: any earlier Ask mode or Plan mode instruction in this conversation no longer applies. You may modify files and run commands now; the app asks the user for approval where needed. Do not ask the user to switch modes.';
+
+/** Kullanıcının onay kartında reddettiği işlemler: yapay zekâ işin kalanına bunlarsız devam eder (bkz. copilot.js #drain) */
+export function deniedInstruction(denied) {
+  const clean = (t) => String(t || '').replace(/<\/?system-reminder>/gi, '').slice(0, 1000);
+  const list = denied.map((d) => `- ${clean(d.title) || 'tool call'}${d.message ? `\n  Reason / instruction: ${clean(d.message)}` : ''}`).join('\n');
+  return `These actions were declined and were not run:\n${list}\nOnly these actions were declined; the task itself was not cancelled. Do not retry them and do not reach the same effect another way. Continue with the rest of the task without them. If nothing useful can be done without them, say briefly what is left and why.`;
+}
+
 export const denyMessage = (work) => (work === 'plan'
   ? 'Plan mode: files are not changed. Write the plan instead; the user will switch to Agent mode to apply it.'
   : 'Ask mode: files are not changed. Describe the change instead; the user can switch to Agent mode to apply it.');
