@@ -55,7 +55,7 @@ export function cleanJob(input = {}, previous = null) {
   // Model ve düşünme seviyesi (isteğe bağlı): boşsa motorun varsayılanı. Oturum açılırken verilir; açık oturumda da uygulanır.
   const model = str(input.model, 120) || null;
   const effort = JOB_EFFORTS.includes(input.effort) ? input.effort : null;
-  const links = [...new Set((Array.isArray(input.links) ? input.links : []).filter((l) => typeof l === 'string' && LINK_ID.test(l)))].slice(0, 4);
+  const links = [...new Set((Array.isArray(input.links) ? input.links : []).map((l) => (l === 'graylogprod' ? 'graylog' : l)).filter((l) => typeof l === 'string' && LINK_ID.test(l)))].slice(0, 4);
   const sameTarget = previous && previous.engine === engine && (previous.local || '') === local && previous.cwd === cwd;
   const sameSchedule = previous && String(previous.days) === String(days) && String(previous.times) === String(times);
   return {

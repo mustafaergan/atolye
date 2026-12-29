@@ -198,6 +198,22 @@ export const EN = {
   "Sunucuya bağlanılamadı: {detail}": "Could not connect to the server: {detail}",
   "Başlık satırı geçersiz: {detail}. Her satır Ad: değer biçiminde olmalı.": "Invalid header line: {detail}. Each line must be Name: value.",
   "{name} şu MCP sunucularının bağlantı türünü desteklemiyor, bu oturuma verilmedi: {list}": "{name} does not support the connection type of these MCP servers; they were not given to this session: {list}",
+  'Bu sunucu giriş istemiyor; doğrudan kullanılabilir': 'This server does not require sign-in; it can be used directly',
+  'Bu hizmet istemci kimliği istiyor: hizmetin geliştirici sayfasında bir uygulama oluşturup dönüş adresi olarak {detail} yazın, sonra istemci kimliğini buraya girin': 'This service requires a client ID: create an app on the service\'s developer page with {detail} as the redirect address, then enter the client ID here',
+  'Hizmet Atölye\'yi istemci olarak kaydetmedi: {detail}': 'The service did not register Atölye as a client: {detail}',
+  'Sunucunun giriş bilgileri okunamadı ya da tutarsız ({detail}); bu sunucu OAuth girişini desteklemiyor olabilir': 'The server\'s sign-in information could not be read or is inconsistent ({detail}); it may not support OAuth sign-in',
+  'Hizmet güvenli giriş yöntemini (PKCE) desteklemiyor; giriş yapılmadı': 'The service does not support the secure sign-in method (PKCE); sign-in was not started',
+  'Giriş için https adresi gerekir: {detail}': 'Sign-in requires an https address: {detail}',
+  'Sunucuya ulaşılamadı: {detail}': 'Could not reach the server: {detail}',
+  'Giriş onaylanmadı: {detail}': 'Sign-in was not approved: {detail}',
+  'Erişim anahtarı alınamadı: {detail}': 'Could not get an access token: {detail}',
+  'Giriş isteğinin süresi doldu ya da tanınmadı; yeniden deneyin': 'The sign-in request expired or was not recognised; try again',
+  'Giriş tamamlandı. Bu sekmeyi kapatıp Atölye\'ye dönebilirsiniz.': 'Sign-in complete. You can close this tab and return to Atölye.',
+  'Geçerli bir adres girin (örnek adres kutusunda yazar); kullanıcı adı ve parola adrese değil ayrı alanlara yazılır': 'Enter a valid address (an example is shown in the address box); the username and password go in their own fields, not in the address',
+  'Bu bağlantı bulunamadı; silinmiş olabilir': 'This connection was not found; it may have been deleted',
+  'Bağlantıya bir ad yazın (ör. Test, Prod, Raporlama)': 'Enter a name for the connection (e.g. Test, Prod, Reporting)',
+  '"{detail}" adlı bir bağlantı zaten var; başka bir ad yazın': 'There is already a connection named "{detail}"; enter another name',
+  'Bu türden en fazla 20 bağlantı eklenebilir': 'You can add at most 20 connections of this type',
 };
 
 export const normalizeLang = (lang) => (lang === 'en' ? 'en' : 'tr');

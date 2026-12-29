@@ -141,7 +141,9 @@ test('HTTP MCP: sunucu oturumu düşürürse yeniden tanışılır ve çağrı y
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const [c] = await connectAll({ uzak: { type: 'http', url: `http://127.0.0.1:${server.address().port}/mcp` } });
+  // OAuth girişleri kullanıcının gerçek veri klasöründen değil, boş bir geçici klasörden okunur
+  const authEnv = { ATOLYE_CLAUDE_JSON: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-mcp-')), 'baglantilar.json') };
+  const [c] = await connectAll({ uzak: { type: 'http', url: `http://127.0.0.1:${server.address().port}/mcp` } }, { authEnv });
   try {
     assert.equal(c.status, 'connected', c.error);
     assert.deepEqual((await c.call('selam', {})).content, [{ type: 'text', text: 'merhaba s1' }]);

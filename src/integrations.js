@@ -16,10 +16,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { asLocal, classicOutlookAvailable, clients, configFromEnv, envKey, outlookMode, SERVICES } from './atlassian.js';
-import { availableTools, callTool, TOOLS } from './mcp-server.js';
+import { asLocal, classicOutlookAvailable, clients, configFromEnv, configsFromEnv, envKey, outlookMode, SERVICES } from './atlassian.js';
+import { availableTools, callTool, currentToolName, TOOLS } from './mcp-server.js';
 import { validDbUrl } from './database.js';
 import { normalizeRoot, s3Config } from './s3.js';
+import { validSourceUrl } from './veri-kaynaklari.js';
+import { drop, MULTI, put, records, TOKEN_OPTIONAL } from './ornekler.js';
 
 export const SERVER_NAME = 'atolye';
 const MCP_SCRIPT = fileURLToPath(new URL('./mcp-server.js', import.meta.url));
@@ -171,7 +173,9 @@ export function status() {
       // Teams de öyle; erişim anahtarının durumu (Teams ve Outlook'un Graph yolu) sunucuda eklenir (bkz. server.js, graph.js)
       // Chrome'da iç kapının adresi ayar dosyasında değil sunucunun ortamındadır; "bağlı" = kullanıcı etkinleştirmiş
       // Veritabanları yalnızca yerel oturumda sunulur ama "bağlı" bilgisi kayıtlı ayara göredir
-      connected: s === 'outlook' ? env.OUTLOOK_ENABLED === '1' : s === 'teams' ? env.TEAMS_ENABLED === '1' : s === 'chrome' ? env.CHROME_ENABLED === '1' : s === 'tomcat' ? env.TOMCAT_ENABLED === '1' : Boolean(configFromEnv(s, ['oracle', 'postgres'].includes(s) ? asLocal(env) : env)),
+      connected: s === 'outlook' ? env.OUTLOOK_ENABLED === '1' : s === 'teams' ? env.TEAMS_ENABLED === '1' : s === 'chrome' ? env.CHROME_ENABLED === '1' : s === 'tomcat' ? env.TOMCAT_ENABLED === '1' : configsFromEnv(s, asLocal(env)).length > 0,
+      // Aynı türden birden çok bağlantı (bkz. ornekler.js): anahtarların kendisi gitmez
+      ...(MULTI.includes(s) ? { items: records(s, env).map((r) => ({ id: r.id, name: r.name, prod: r.prod, url: r.url, email: r.email, hasToken: Boolean(r.token), write: r.write, connected: Boolean(r.url && (r.token || TOKEN_OPTIONAL.includes(s))) })) } : {}),
     };
   }
   out.services[BROWSER_SERVER] = browserStatus();
@@ -196,30 +200,28 @@ const check = (service) => { if (!SERVICES.includes(service)) throw new Error('B
 export function save(service, body = {}) {
   check(service);
   if (service === 's3') return saveS3(body || {});
-  const { url, email, token, write } = body || {};
-  if (['outlook', 'teams', 'tomcat', 'tempo'].includes(service)) throw new Error('Bu bağlantı buradan kaydedilmez'); // kendi uçları var
+  if (!MULTI.includes(service)) throw new Error('Bu bağlantı buradan kaydedilmez'); // kendi uçları var
+  const { id, create, name, prod, url, email, token, clearToken, write } = body || {};
   const env = readEnv();
   const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
   if (['oracle', 'postgres'].includes(service)) {
     // Veritabanı: bağlantı adresi (kullanıcı adı ve parola ayrı alanlarda)
     if (!validDbUrl(service, cleanUrl)) throw Object.assign(new Error('bad-db-url'), { code: 'bad-db-url', service });
+  } else if (['mongodb', 'redis', 'kafka', 'couchbase'].includes(service)) {
+    if (!validSourceUrl(service, cleanUrl)) throw Object.assign(new Error('bad-source-url'), { code: 'bad-source-url', service });
   } else {
     let parsed;
     try { parsed = new URL(cleanUrl); } catch { /* aşağıda */ }
-    if (!parsed || !/^https?:$/.test(parsed.protocol)) throw Object.assign(new Error('bad-url'), { code: 'bad-url' });
+    if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) throw Object.assign(new Error('bad-url'), { code: 'bad-url' });
   }
-  const newToken = String(token || '').trim() || env[envKey(service, 'token')]; // boş bırakılırsa eski anahtar korunur
-  if (!newToken) throw Object.assign(new Error('no-token'), { code: 'no-token' });
-  env[envKey(service, 'url')] = cleanUrl;
-  env[envKey(service, 'token')] = newToken;
-  const mail = String(email || '').trim();
-  if (mail) env[envKey(service, 'email')] = mail;
-  else delete env[envKey(service, 'email')];
-  // Oracle: değişiklik yapan ifadelere izin (oracle_execute). Yalnızca açıkça true gelirse açılır; her kayıtta yeniden belirlenir.
-  if (service === 'oracle' && write === true) env[envKey(service, 'write')] = '1';
-  else delete env[envKey(service, 'write')];
+  const old = create === true ? null : records(service, env).find((r) => r.id === String(id || ''));
+  // Boş bırakılırsa eski anahtar korunur; clearToken: parolasız kurulumda kayıtlı parola silinir
+  const newToken = String(token || '').trim() || (clearToken === true ? '' : old?.token) || '';
+  if (!newToken && !TOKEN_OPTIONAL.includes(service)) throw Object.assign(new Error('no-token'), { code: 'no-token' });
+  // write (Oracle): değişiklik yapan ifadelere izin. Yalnızca açıkça true gelirse açılır; her kayıtta yeniden belirlenir.
+  const saved = put(env, service, { id, create: create === true, name, prod, url: cleanUrl, email, token: newToken, write });
   writeEnv(env);
-  return status();
+  return { ...status(), saved };
 }
 
 export const S3_KEYS = ['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_ROOT', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_WRITE'];
@@ -282,9 +284,15 @@ export function setTeams(enabled) {
   return status();
 }
 
-export function remove(service) {
+/** id verilirse türün yalnızca o bağlantısı, verilmezse hepsi kaldırılır */
+export function remove(service, id) {
   check(service);
   const env = readEnv();
+  if (MULTI.includes(service)) {
+    drop(env, service, id);
+    writeEnv(env);
+    return status();
+  }
   if (service === 's3') for (const k of S3_KEYS) delete env[k];
   for (const f of ['url', 'email', 'token', 'enabled', 'write', 'mode']) delete env[envKey(service, f)];
   writeEnv(env);
@@ -363,17 +371,17 @@ function oneShot(payload, timeoutMs = 90_000, extraEnv = {}) {
 }
 
 /** Kayıtlı bilgilerle giriş dener: { ok, user } ya da { ok: false, error } */
-export async function test(service) {
+export async function test(service, id = '') {
   check(service);
   if (OWN_PROCESS.includes(service)) {
     // Sınamayı kullanıcı yapar (sonuç yapay zekâya gitmez): yalnızca yerel oturumda sunulan bağlantılar da sınanır
-    const r = await oneShot({ op: 'whoami', service }, undefined, { ATOLYE_YEREL_OTURUM: '1' });
+    const r = await oneShot({ op: 'whoami', service, id }, undefined, { ATOLYE_YEREL_OTURUM: '1' });
     if (r.ok) return { ok: true, user: r.user };
     // Oracle istemcisi gerektiren hatalar: arayüz indirme seçeneğini yalnızca bu durumda gösterir
     return { ok: false, error: r.error || 'not-configured', ...(/NJS-116|NJS-138|NJS-112/.test(r.error || '') ? { needsClient: true } : {}) };
   }
   // Sınamayı kullanıcı arayüzden yapar (sonuç yapay zekâya gitmez): Outlook'ta oturum işareti burada verilir
-  const cfg = configFromEnv(service, asLocal(readEnv()));
+  const cfg = configsFromEnv(service, asLocal(readEnv())).find((c) => c.id === String(id || ''))?.cfg;
   if (!cfg) return { ok: false, error: 'not-configured' };
   try {
     return { ok: true, user: await clients[service].whoami(cfg) };
@@ -399,13 +407,14 @@ export function readTools(service, { local = false, writes = false } = {}) {
 }
 
 /** confirmed: kullanıcı bu işlemi arayüzdeki onay kartından az önce onayladı (yazma işlemleri onsuz çalışmaz) */
-export async function runReadTool(name, args, { local = false, confirmed = false } = {}) {
+export async function runReadTool(called, args, { local = false, confirmed = false } = {}) {
+  const name = currentToolName(called);
   const tool = TOOLS[name];
   if (!tool) return { ok: false, text: 'Bilinmeyen işlem' };
   if (tool.write && !tool.byRequest) return { ok: false, text: 'Bu işlem değişiklik yapar; buradan çalıştırılamaz' };
   if (tool.write && !confirmed) return { ok: false, text: 'Bu işlem değişiklik yapar; kullanıcı onayı olmadan çalıştırılamaz' };
   const input = args && typeof args === 'object' ? args : {};
   const extra = local ? { ATOLYE_YEREL_OTURUM: '1' } : {};
-  const res = OWN_PROCESS.includes(tool.service) ? await oneShot({ op: 'call', name, args: input }, undefined, extra) : await callTool(name, input, { ...readEnv(), ...extra });
+  const res = OWN_PROCESS.includes(tool.service) ? await oneShot({ op: 'call', name: called, args: input }, undefined, extra) : await callTool(called, input, { ...readEnv(), ...extra });
   return { ok: !res.isError, text: res.content?.[0]?.text || '' };
 }

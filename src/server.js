@@ -59,6 +59,7 @@ import * as chrome from './chrome.js';
 import * as tomcat from './tomcat.js';
 import { scanProject } from './intellij.js';
 import * as oracleClient from './oracle-client.js';
+import * as suruculer from './suruculer.js';
 import { bridge, bridgeHandlers } from './kopru.js';
 import { searchSessions } from './search.js';
 import { validWork } from './workmode.js';
@@ -67,6 +68,7 @@ import { checkBrowser, installedMcp, installPlaywrightMcp, playwrightLibrary } f
 import { msg, normalizeLang } from './messages.js';
 import * as motorlar from './motorlar.js';
 import * as mcpSunuculari from './mcp-sunuculari.js';
+import * as mcpOauth from './mcp-oauth.js';
 import * as motorKatalogu from './motor-katalogu.js';
 import { hata as yedekKodu, yedekYonetici } from './yedek/yedek.js';
 import { yeniSurec } from './yeniden-baslat.js';
@@ -533,6 +535,16 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'mcp-not-found': msg(lang, 'Bu MCP sunucusu bulunamadı; silinmiş olabilir'),
     'mcp-too-many': msg(lang, 'En fazla {n} MCP sunucusu eklenebilir', { n: mcpSunuculari.MAX_SERVERS }),
     'mcp-test-failed': msg(lang, 'Sunucuya bağlanılamadı: {detail}', { detail: err.detail || '' }),
+    'oauth-not-needed': msg(lang, 'Bu sunucu giriş istemiyor; doğrudan kullanılabilir'),
+    'oauth-client-needed': msg(lang, 'Bu hizmet istemci kimliği istiyor: hizmetin geliştirici sayfasında bir uygulama oluşturup dönüş adresi olarak {detail} yazın, sonra istemci kimliğini buraya girin', { detail: `http://localhost:${port}${mcpOauth.CALLBACK}` }),
+    'oauth-register': msg(lang, 'Hizmet Atölye\'yi istemci olarak kaydetmedi: {detail}', { detail: err.detail || '' }),
+    'oauth-metadata': msg(lang, 'Sunucunun giriş bilgileri okunamadı ya da tutarsız ({detail}); bu sunucu OAuth girişini desteklemiyor olabilir', { detail: err.detail || '-' }),
+    'oauth-no-pkce': msg(lang, 'Hizmet güvenli giriş yöntemini (PKCE) desteklemiyor; giriş yapılmadı'),
+    'oauth-insecure': msg(lang, 'Giriş için https adresi gerekir: {detail}', { detail: err.detail || '' }),
+    'oauth-unreachable': msg(lang, 'Sunucuya ulaşılamadı: {detail}', { detail: err.detail || '' }),
+    'oauth-denied': msg(lang, 'Giriş onaylanmadı: {detail}', { detail: err.detail || '' }),
+    'oauth-token': msg(lang, 'Erişim anahtarı alınamadı: {detail}', { detail: err.detail || '' }),
+    'oauth-state': msg(lang, 'Giriş isteğinin süresi doldu ya da tanınmadı; yeniden deneyin'),
     'bad-header': msg(lang, 'Başlık satırı geçersiz: {detail}. Her satır Ad: değer biçiminde olmalı.', { detail: err.detail || '' }),
   })[err.code] || err.message;
   const guard = (fn) => wrap(async (req, res) => {
@@ -618,6 +630,30 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const r = await mcpSunuculari.test(req.body || {}, { cwd: defaultCwd });
     console.log(`[ayarlar] MCP sunucusu denendi: ${req.body?.name || '?'} (${r.tools.length} araç)`);
     return r;
+  }));
+  // OAuth girişi: adres kullanıcının tarayıcısında açılır, hizmet /oauth/donus adresine geri gönderir (bkz. mcp-oauth.js)
+  app.post('/api/settings/mcp-sunuculari/giris', guard(async (req) => {
+    let r;
+    try { r = await mcpSunuculari.signIn(req.body || {}, { port }); } catch (err) {
+      // Kendiliğinden kayıt olmayan hizmet: arayüz istemci kimliği alanlarını açar
+      return { ok: false, error: settingsError(req.query.lang, err), needClient: ['oauth-client-needed', 'oauth-register'].includes(err.code) };
+    }
+    console.log(`[ayarlar] MCP girişi başlatıldı: ${req.body?.name}`);
+    return { ok: true, ...r };
+  }));
+  app.get('/api/settings/mcp-sunuculari/giris', guard(async (req) => {
+    const r = mcpOauth.progress(req.query.state);
+    return { ok: !r.error, done: r.done, ...(r.error ? { error: settingsError(req.query.lang, r.error) } : {}), ...(r.done ? { status: mcpSunuculari.list() } : {}) };
+  }));
+  app.post('/api/settings/mcp-sunuculari/cikis', guard(async (req) => { const st = mcpSunuculari.signOut(req.body || {}); console.log(`[ayarlar] MCP girişi silindi: ${req.body?.name}`); return { ok: true, status: st }; }));
+  // /api/ altında değildir: hizmetin sayfasından yönlendirmeyle gelinir. İsteği tek kullanımlık "state" değeri korur.
+  app.get(mcpOauth.CALLBACK, wrap(async (req, res) => {
+    const r = await mcpOauth.finish(req.query);
+    console.log(`[ayarlar] MCP girişi ${r.ok ? 'tamamlandı' : `tamamlanamadı (${r.error?.code || 'hata'})`}`);
+    const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const lang = String(req.headers['accept-language'] || '').toLowerCase().startsWith('tr') ? 'tr' : 'en';
+    res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).status(r.ok ? 200 : 400).type('html')
+      .send(`<!doctype html><html lang="${lang}"><meta charset="utf-8"><title>Atölye</title><body style="font:16px system-ui;margin:15vh auto;max-width:30rem;padding:0 1rem;text-align:center"><p>${esc(r.ok ? msg(lang, 'Giriş tamamlandı. Bu sekmeyi kapatıp Atölye\'ye dönebilirsiniz.') : settingsError(lang, r.error))}</p></body></html>`);
   }));
   app.post('/api/settings/copilot', guard(async (req) => ({ ok: true, status: settings.saveCopilot(req.body || {}) })));
   app.post('/api/settings/local', guard(async (req) => { const st = settings.saveLocal(req.body || {}); console.log(`[ayarlar] yerel LLM kaydedildi (${st.models.length} model)`); return { ok: true, status: st }; }));
@@ -906,6 +942,11 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (err.code === 'bad-db-url') return err.service === 'oracle'
       ? msg(lang, 'Oracle adresini sunucu:port/servis-adı biçiminde yazın (ör. db.sirket.com:1521/ORCLPDB1); kullanıcı adı ve parola ayrı alanlara yazılır')
       : msg(lang, 'PostgreSQL adresini postgresql://sunucu:5432/veritabani biçiminde yazın; kullanıcı adı ve parola adrese değil ayrı alanlara yazılır');
+    if (err.code === 'bad-source-url') return msg(lang, 'Geçerli bir adres girin (örnek adres kutusunda yazar); kullanıcı adı ve parola adrese değil ayrı alanlara yazılır');
+    if (err.code === 'conn-not-found') return msg(lang, 'Bu bağlantı bulunamadı; silinmiş olabilir');
+    if (err.code === 'conn-no-name') return msg(lang, 'Bağlantıya bir ad yazın (ör. Test, Prod, Raporlama)');
+    if (err.code === 'conn-name-exists') return msg(lang, '"{detail}" adlı bir bağlantı zaten var; başka bir ad yazın', { detail: err.detail });
+    if (err.code === 'conn-too-many') return msg(lang, 'Bu türden en fazla 20 bağlantı eklenebilir');
     if (err.code === 'no-token') return msg(lang, 'API anahtarı gerekli');
     if (err.code === 'bad-bucket') return msg(lang, 'Geçerli bir bucket adı girin (harf, rakam, nokta ve tire)');
     if (err.code === 'bad-root') return msg(lang, 'Kök klasör ".." ya da "." içeremez');
@@ -1087,6 +1128,22 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     done.then((st) => console.log(`[oracle] istemci indirme: ${st.phase === 'done' ? `tamam (${st.installed})` : st.error}`)).catch(() => {});
     res.json(oracleClient.status());
   }));
+  // MongoDB ve Kafka sürücüleri pakette gelmez, kullanıcı istediğinde iner (bkz. suruculer.js); arayüz durumu aralıklarla sorar
+  app.get('/api/suruculer/:id', wrap(async (req, res) => {
+    const st = suruculer.status(req.params.id);
+    res.status(st ? 200 : 404).json(st || { error: 'not-found' });
+  }));
+  app.post('/api/suruculer/:id', wrap(async (req, res) => {
+    const { id } = req.params;
+    const before = suruculer.status(id);
+    if (!before) return res.status(404).json({ error: 'not-found' });
+    const done = suruculer.start(id);
+    if (before.phase !== 'download' && !before.installed && before.supported) {
+      console.log(`[sürücü] ${id} indirme başlatıldı`);
+      done.then((st) => console.log(`[sürücü] ${id} indirme: ${st.phase === 'done' ? 'tamam' : st.error}`));
+    }
+    res.json(suruculer.status(id));
+  }));
   // Teams: Graph Explorer'dan alınan erişim anahtarı yalnızca bellekte tutulur (yukarıda); araçlar yalnızca yerel LLM
   // oturumlarına sunulur ve isteklerini aşağıdaki iç kapıdan geçirir (bkz. teams.js)
   app.post('/api/teams', wrap(async (req, res) => {
@@ -1151,7 +1208,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       res.status(400).json({ error: integrationError(req.query.lang, err) });
     }
   }));
-  app.delete('/api/integrations/:service', wrap(async (req, res) => res.json(integrations.remove(req.params.service))));
+  app.delete('/api/integrations/:service', wrap(async (req, res) => res.json(integrations.remove(req.params.service, req.query.id === undefined ? undefined : String(req.query.id)))));
   // Bağlantıdan veri getirme: Atölye kayıtlı bağlantıyla doğrudan REST çağrısı yapar. Okuma işlemleri; writes=1 ile
   // (Copilot oturumunda yapay zekânın istek yolu) kullanıcı onayıyla çalışan yazma işlemleri de (ör. Jira'da kayıt açma)
   app.get('/api/link-data/tools', wrap(async (req, res) => {
@@ -1166,7 +1223,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json(r);
   }));
   app.post('/api/integrations/:service/test', wrap(async (req, res) => {
-    const r = await integrations.test(req.params.service);
+    const r = await integrations.test(req.params.service, String(req.query.id || ''));
     console.log(`[bağlantı] ${req.params.service} sınaması: ${r.ok ? `başarılı (${r.user})` : r.error}`);
     if (r.error === 'not-configured') r.error = msg(req.query.lang, 'Bağlantı bilgileri eksik');
     res.json(r);

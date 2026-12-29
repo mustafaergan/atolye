@@ -19,6 +19,8 @@ import { BROWSER_SERVER, readJson, SERVER_NAME, writeJson } from './integrations
 import { connectionsFile } from './motor/sistem.js';
 import { McpClient } from './motor/mcp.js';
 import { parseEnv, splitCommand } from './motorlar.js';
+import { agFetch } from './ag.js';
+import * as oauth from './mcp-oauth.js';
 
 /** Atölye'nin kendi ekranlarından yönetilen sunucular: bu adlarla sunucu eklenemez, bu ekranda listelenmez */
 export const RESERVED_NAMES = [SERVER_NAME, BROWSER_SERVER];
@@ -30,6 +32,7 @@ const MANAGED = ['type', 'command', 'args', 'env', 'url', 'headers', 'disabled']
 
 const fail = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
 const sameDir = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const sameUrl = (a, b) => { try { return oauth.canonical(a) === oauth.canonical(b); } catch { return false; } };
 const isReserved = (name) => RESERVED_NAMES.includes(String(name).toLowerCase());
 
 function load(file) {
@@ -56,7 +59,7 @@ const kindOf = (cfg) => {
 };
 const quote = (a) => (a === '' || /[\s"]/.test(a) ? `"${a.replace(/"/g, '')}"` : a);
 
-function view(name, cfg, scope) {
+function view(name, cfg, scope, env = process.env) {
   const kind = kindOf(cfg);
   return {
     name,
@@ -67,6 +70,8 @@ function view(name, cfg, scope) {
     env: Object.keys(cfg.env && typeof cfg.env === 'object' ? cfg.env : {}),
     headers: Object.keys(cfg.headers && typeof cfg.headers === 'object' ? cfg.headers : {}),
     enabled: cfg.disabled !== true,
+    // OAuth girişi (yalnızca http ve kullanıcının kendi Authorization başlığı yokken); anahtar gitmez
+    ...(kind === 'http' && !oauth.hasOwnAuth(cfg.headers) ? { oauth: oauth.status(cfg.url, env) } : {}),
   };
 }
 
@@ -112,7 +117,7 @@ export function list(env = process.env) {
   const out = [];
   const add = (servers, scope) => {
     if (!servers || typeof servers !== 'object') return;
-    for (const [name, cfg] of Object.entries(servers)) if (cfg && typeof cfg === 'object' && !isReserved(name)) out.push(view(name, cfg, scope));
+    for (const [name, cfg] of Object.entries(servers)) if (cfg && typeof cfg === 'object' && !isReserved(name)) out.push(view(name, cfg, scope, env));
   };
   add(data.mcpServers, '');
   if (data.projects && typeof data.projects === 'object') for (const [dir, p] of Object.entries(data.projects)) add(p?.mcpServers, dir);
@@ -195,6 +200,9 @@ export function remove({ name, scope } = {}, env = process.env) {
   delete hit.b[name];
   prune(data);
   writeJson(file, data);
+  // Aynı adresi kullanan başka kayıt kalmadıysa giriş anahtarı da silinir
+  const url = hit.cfg.url;
+  if (url && !list(env).servers.some((s) => s.url && sameUrl(s.url, url))) oauth.signOut(url, env);
   return list(env);
 }
 
@@ -220,7 +228,7 @@ export async function test(body = {}, { cwd = process.cwd(), env = process.env, 
   const cfg = buildConfig({ ...body, enabled: true }, prev?.cfg || null);
   let dir = cwd;
   try { if (scope && fs.statSync(scope).isDirectory()) dir = scope; } catch { /* klasör yoksa varsayılan klasörde başlar */ }
-  const client = new McpClient(name, cfg, { cwd: dir });
+  const client = new McpClient(name, cfg, { cwd: dir, authEnv: env, fetchImpl: (u, o) => agFetch(u, o, env) });
   await client.connect(timeoutMs);
   try {
     if (client.status !== 'connected') throw fail('mcp-test-failed', { detail: String(client.error || '').slice(0, 300) });
@@ -228,6 +236,25 @@ export async function test(body = {}, { cwd = process.cwd(), env = process.env, 
   } finally {
     client.close();
   }
+}
+
+// ---------- OAuth girişi (bkz. mcp-oauth.js) ----------
+function httpServer({ name, scope } = {}, env) {
+  const hit = find(load(connectionsFile(env)), String(name || ''), String(scope || ''));
+  if (!hit) throw fail('mcp-not-found');
+  if (kindOf(hit.cfg) !== 'http') throw fail('mcp-bad-type');
+  return hit.cfg;
+}
+/** Girişi başlatır: { url, state }; url kullanıcının tarayıcısında açılır */
+export const signIn = (body = {}, { port, env = process.env, fetchImpl } = {}) => oauth.begin({ url: httpServer(body, env).url, port, clientId: body.clientId, clientSecret: body.clientSecret }, { env, fetchImpl });
+export function signOut(body = {}, env = process.env) { oauth.signOut(httpServer(body, env).url, env); return list(env); }
+/** ACP motorları anahtarı kendileri yenileyemez: oturum açılırken geçerli anahtar başlık olarak verilir */
+export async function withTokens(servers, env = process.env) {
+  return Promise.all(servers.map(async (s) => {
+    if (!s.url || s.headers.some((h) => h.name.toLowerCase() === 'authorization')) return s;
+    const token = await oauth.accessToken(s.url, { env }).catch(() => '');
+    return token ? { ...s, headers: [...s.headers, { name: 'Authorization', value: `Bearer ${token}` }] } : s;
+  }));
 }
 
 // ---------- Klasördeki .mcp.json sunucuları: eklenen motorlar için onay ----------
