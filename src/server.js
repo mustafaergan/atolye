@@ -312,6 +312,13 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (typeof id === 'string' && id) store.setFavorite(id, Boolean(on));
     res.json(store.get());
   }));
+  // Arşiv: { id, on } oturumu, { dir, on } proje klasörünü arşive alır ya da arşivden çıkarır
+  app.post('/api/state/archive', wrap(async (req, res) => {
+    const { id, dir, on } = req.body || {};
+    if (typeof id === 'string' && id) store.setArchived(id, Boolean(on));
+    else if (typeof dir === 'string' && dir) store.setProjectArchived(dir, Boolean(on));
+    res.json(store.get());
+  }));
   app.post('/api/state/remember', wrap(async (req, res) => {
     const { cwd, selected, open, engine, role } = req.body || {};
     res.json(store.remember({ cwd, selected, open, engine, role }));
@@ -626,7 +633,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const out = [];
     for (const dir of dirs) {
       const list = await listSessions({ dir, limit: 300 }).catch(() => []);
-      for (const s of list) out.push({ id: s.sessionId, engine: 'yerel', cwd: s.cwd || dir, lastModified: s.lastModified, size: s.fileSize || 0, title: s.customTitle || shortTitle(s.summary) || shortTitle(s.firstPrompt) || msg(lang, 'Adsız oturum') });
+      for (const s of list) out.push({ id: s.sessionId, engine: 'yerel', cwd: s.cwd || dir, dir, lastModified: s.lastModified, size: s.fileSize || 0, title: s.customTitle || shortTitle(s.summary) || shortTitle(s.firstPrompt) || msg(lang, 'Adsız oturum') });
     }
     for (const s of store.get().copilotSessions) out.push({ id: s.id, engine: s.motor ? 'acp' : 'copilot', local: s.motor || null, cwd: s.cwd, lastModified: s.lastModified, size: transcript.size(s.id), title: s.title || msg(lang, 'Adsız oturum') });
     const seen = new Set();
@@ -646,8 +653,10 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.post('/api/sessions/cleanup', guard(async (req) => {
     const cutoff = settings.cleanupCutoff(req.body || {});
     const openIds = new Set([...manager.entries.values()].map((e) => e.agent.sessionId).filter(Boolean));
-    // Favori oturumlar ne kadar eski olursa olsun toplu temizlikte silinmez
-    const old = settings.selectOld(await allSessions(req.query.lang), cutoff, new Set([...openIds, ...store.get().favorites]));
+    // Favori ve arşivdeki oturumlar (arşivlenmiş klasördekiler dahil) ne kadar eski olursa olsun toplu temizlikte silinmez
+    const everything = await allSessions(req.query.lang);
+    const inArchivedDir = everything.filter((s) => store.isProjectArchived(s.cwd) || store.isProjectArchived(s.dir)).map((s) => s.id);
+    const old = settings.selectOld(everything, cutoff, new Set([...openIds, ...store.get().favorites, ...store.get().archivedSessions, ...inArchivedDir]));
     if (!req.body?.apply) return { ok: true, count: old.length, bytes: old.reduce((n, s) => n + (Number(s.size) || 0), 0), cutoff, sample: old.slice(0, 6).map((s) => ({ title: s.title, cwd: s.cwd, lastModified: s.lastModified })) };
     let deleted = 0;
     for (const s of old) {
@@ -1297,7 +1306,10 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   app.get('/api/sessions', wrap(async (req, res) => {
     const dir = String(req.query.dir || defaultCwd);
-    const sessions = await listSessions({ dir, limit: 100 });
+    // En yeni 100 oturum; arşivdekiler sınıra sayılmaz ve ne kadar eski olursa olsun gelir (Arşiv bölümünde listelensinler)
+    const archived = new Set(store.get().archivedSessions);
+    let recent = 0;
+    const sessions = (await listSessions({ dir })).filter((s) => archived.has(s.sessionId) || recent++ < 100);
     const claude = sessions.map((s) => ({
       id: s.sessionId,
       engine: 'yerel',
@@ -1345,6 +1357,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (req.query.engine === 'copilot' || req.query.engine === 'acp') { store.deleteCopilotSession(req.params.id); transcript.remove(req.params.id); }
     else { await deleteSession(req.params.id, { dir }); store.deleteLocalSession(req.params.id); }
     store.setFavorite(req.params.id, false);
+    store.setArchived(req.params.id, false);
     res.json({ ok: true });
   }));
 

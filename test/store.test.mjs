@@ -83,6 +83,42 @@ test('favori oturumlar saklanır, öteki sekmelere duyurulur; yinelenen istek do
   assert.deepEqual(new StateStore(file).get().favorites, []);
 });
 
+test('arşiv: oturum ve klasör arşive alınır, saklanır, duyurulur; klasör listeden kalkınca arşivden de düşer', () => {
+  const file = tmpFile();
+  const a = new StateStore(file);
+  const p1 = path.join(os.tmpdir(), 'ars-1');
+  const p2 = path.join(os.tmpdir(), 'ars-2');
+  a.addProject(p1);
+  a.addProject(p2);
+  let n = 0;
+  a.onChange(() => { n++; });
+  a.setArchived('s1', true);
+  a.setArchived('s1', true); // zaten arşivde: duyuru yok
+  a.setArchived('', true);
+  a.setProjectArchived(p1 + path.sep, true); // sondaki ayraç önemsiz
+  a.setProjectArchived(path.join(os.tmpdir(), 'listede-yok'), true); // listede olmayan klasör arşivlenemez
+  assert.equal(n, 2);
+
+  const b = new StateStore(file); // Atölye yeniden başladı
+  assert.ok(b.isArchived('s1'));
+  assert.ok(b.isProjectArchived(p1));
+  assert.deepEqual(b.get().archivedProjects, [p1]);
+  assert.deepEqual(b.get().projects, [p1, p2]); // klasör listedeki yerini korur
+  b.setProjectArchived(p1, false);
+  assert.ok(b.isArchived('s1')); // tek tek arşivlenen oturum klasör geri gelince de arşivde
+  b.setProjectArchived(p2, true);
+  b.removeProject(p2);
+  assert.deepEqual(b.get().archivedProjects, []);
+  b.setArchived('s1', false);
+  assert.deepEqual(new StateStore(file).get().archivedSessions, []);
+
+  // Bozuk ya da listede karşılığı olmayan kayıtlar ayıklanır; eski sürümün kaydında alan yoktur
+  fs.writeFileSync(file, JSON.stringify({ projects: [p1], archivedSessions: ['x', 7, 'x'], archivedProjects: [p1, p2, null] }));
+  assert.deepEqual([new StateStore(file).get().archivedSessions, new StateStore(file).get().archivedProjects], [['x'], [p1]]);
+  fs.writeFileSync(file, JSON.stringify({ projects: [p1] }));
+  assert.deepEqual([new StateStore(file).get().archivedSessions, new StateStore(file).get().archivedProjects], [[], []]);
+});
+
 test('motor seçimi saklanmaz: her açılışta Copilot (eski kayıtlardaki seçim yok sayılır)', () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-eng-')), 'durum.json');
   // Eski sürümün kaydı: kullanıcı Claude Code'u seçmişti

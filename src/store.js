@@ -24,6 +24,7 @@ const FILE = process.env.ATOLYE_STATE_FILE || path.join(DIR, 'durum.json');
 // Kenar çubuğunda kapatılan akış çalıştırmasının "collapsed" listesindeki anahtarı: akis:<çalıştırma kimliği>
 const FLOW_KEY = 'akis:';
 const SPLIT_KEY = 'bolme:';
+const MAX_ARCHIVED = 5000;
 
 const key = (p) => {
   const r = path.resolve(p).replace(/[\\/]+$/, '');
@@ -61,6 +62,12 @@ function normalize(d = {}) {
   if (d.sessionOrder && typeof d.sessionOrder === 'object') for (const [k, v] of Object.entries(d.sessionOrder)) { const ids = strings(v).slice(0, 500); if (ids.length) sessionOrder[k] = ids; }
   // Favori oturumların kimlikleri: kenar çubuğunda yıldızlıdır, klasöründe üstte durur, toplu temizlikte silinmez
   const favorites = [...new Set(strings(d.favorites))].slice(-2000);
+  // Arşiv: arşivlenen oturumların kimlikleri ve arşivlenen proje klasörleri. Kenar çubuğunda listenin sonundaki "Arşiv"
+  // bölümünde dururlar, hiçbir kayıt silinmez, toplu temizlikte silinmezler. Klasör "projects" listesinde kalır (yeri ve
+  // sırası korunur; arama ve kullanım oturumlarını görmeye devam eder); listeden kaldırılan klasör arşivden de düşer.
+  const archivedSessions = [...new Set(strings(d.archivedSessions))].slice(-MAX_ARCHIVED);
+  const archivedKeys = new Set(strings(d.archivedProjects).map(key));
+  const archivedProjects = projects.filter((p) => archivedKeys.has(key(p)));
   // Zamanlanmış işler (bkz. jobs.js)
   const jobs = (Array.isArray(d.jobs) ? d.jobs : []).map(loadJob).filter(Boolean).slice(0, 50);
   // İşlerin oturumlarının varsayılan klasörü (kullanıcı bir kez seçer; yeni işler orada çalışır)
@@ -77,7 +84,7 @@ function normalize(d = {}) {
   const runIds = new Set(flowRuns.map((r) => r.id));
   const splitIds = new Set(splitRuns.map((r) => r.id));
   const collapsed = [...new Set(strings(d.collapsed))].filter((k) => (!k.startsWith(FLOW_KEY) || runIds.has(k.slice(FLOW_KEY.length))) && (!k.startsWith(SPLIT_KEY) || splitIds.has(k.slice(SPLIT_KEY.length))));
-  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, jobs, jobsDir, flows, flowRuns, splitRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar), orkestra: normalizeOrkestra(d.orkestra), orkestraOturumlar };
+  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, archivedSessions, archivedProjects, jobs, jobsDir, flows, flowRuns, splitRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar), orkestra: normalizeOrkestra(d.orkestra), orkestraOturumlar };
 }
 
 // ---------- Kişiselleştirme (Ayarlar > Kişisel) ----------
@@ -284,6 +291,7 @@ export class StateStore {
   removeProject(dir) {
     const before = this.data.projects.length;
     this.data.projects = this.data.projects.filter((p) => key(p) !== key(dir));
+    this.data.archivedProjects = this.data.archivedProjects.filter((p) => key(p) !== key(dir));
     if (this.data.projects.length !== before) this.#save(true);
     return this.data;
   }
@@ -397,6 +405,28 @@ export class StateStore {
   setFavorite(id, on) {
     if (!str(id) || Boolean(on) === this.isFavorite(id)) return this.data;
     this.data.favorites = on ? [...this.data.favorites, id].slice(-2000) : this.data.favorites.filter((x) => x !== id);
+    this.#save(true);
+    return this.data;
+  }
+
+  // ---------- Arşiv (oturum ve klasör) ----------
+  isArchived(id) { return this.data.archivedSessions.includes(id); }
+  isProjectArchived(dir) { return Boolean(str(dir)) && this.data.archivedProjects.some((p) => key(p) === key(dir)); }
+
+  /** Oturumu arşive alır ya da arşivden çıkarır; değişiklik açık sekmelere bildirilir */
+  setArchived(id, on) {
+    if (!str(id) || Boolean(on) === this.isArchived(id)) return this.data;
+    this.data.archivedSessions = on ? [...this.data.archivedSessions, id].slice(-MAX_ARCHIVED) : this.data.archivedSessions.filter((x) => x !== id);
+    this.#save(true);
+    return this.data;
+  }
+
+  /** Klasörü arşive alır ya da arşivden çıkarır. Tek tek arşivlenmiş oturumlar klasör geri gelince de arşivde kalır. */
+  setProjectArchived(dir, on) {
+    if (!str(dir) || Boolean(on) === this.isProjectArchived(dir)) return this.data;
+    const known = this.data.projects.find((p) => key(p) === key(dir));
+    if (!known) return this.data; // listede olmayan klasör arşivlenemez
+    this.data.archivedProjects = on ? [...this.data.archivedProjects, known] : this.data.archivedProjects.filter((p) => key(p) !== key(dir));
     this.#save(true);
     return this.data;
   }

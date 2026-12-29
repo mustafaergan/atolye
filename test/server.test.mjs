@@ -22,9 +22,10 @@ process.env.ATOLYE_AI_TITLE = '0'; // başlık isteği bu testlerin konusu deği
 
 const never = () => new Promise(() => {});
 let sessionCounter = 0;
+let diskSessions = []; // arşiv testinin diskteki oturumları
 mock.module(new URL('../src/motor/index.js', import.meta.url).href, {
   namedExports: {
-    listSessions: async () => [],
+    listSessions: async ({ dir, limit } = {}) => diskSessions.filter((s) => !dir || s.cwd === dir).slice(0, limit),
     getSessionMessages: async () => [],
     deleteSession: async () => {},
     renameSession: async () => {},
@@ -153,4 +154,37 @@ test('favori oturum: yıldız diske yazılır, açık sekmelere duyurulur; oturu
   await call('DELETE', `/api/sessions/fav-1?dir=${encodeURIComponent(process.cwd())}&engine=yerel`);
   assert.deepEqual((await call('GET', '/api/state')).favorites, []);
   ws.close();
+});
+
+test('arşiv: arşivdeki oturumlar 100 sınırına sayılmaz, toplu temizlikte (arşivlenmiş klasördekiler dahil) silinmez', async () => {
+  const call = (method, p, body) => new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : '';
+    const req = http.request({ host: '127.0.0.1', port, path: p, method, agent: false,
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data), origin: `http://127.0.0.1:${port}` } }, (res) => {
+      let text = '';
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => resolve(JSON.parse(text)));
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-ars-'));
+  const eski = Date.now() - 400 * 86_400_000;
+  diskSessions = Array.from({ length: 130 }, (_, i) => ({ sessionId: `o-${i}`, cwd: dir, lastModified: eski - i, summary: `Oturum ${i}` }));
+  try {
+    await call('POST', '/api/state/projects', { op: 'add', dir });
+    assert.deepEqual((await call('POST', '/api/state/archive', { id: 'o-5', on: true })).archivedSessions, ['o-5']);
+    await call('POST', '/api/state/archive', { id: 'o-129', on: true });
+    const ids = (await call('GET', `/api/sessions?dir=${encodeURIComponent(dir)}`)).map((s) => s.id);
+    assert.equal(ids.length, 102);
+    assert.ok(ids.includes('o-129') && ids.includes('o-100') && !ids.includes('o-101'));
+
+    assert.equal((await call('POST', '/api/sessions/cleanup', { days: 30 })).count, 128);
+    assert.deepEqual((await call('POST', '/api/state/archive', { dir, on: true })).archivedProjects, [dir]);
+    assert.equal((await call('POST', '/api/sessions/cleanup', { days: 30 })).count, 0);
+    assert.deepEqual((await call('POST', '/api/state/archive', { dir, on: false })).archivedProjects, []);
+
+    await call('DELETE', `/api/sessions/o-5?dir=${encodeURIComponent(dir)}&engine=yerel`);
+    assert.deepEqual((await call('GET', '/api/state')).archivedSessions, ['o-129']); // silinen oturum arşivden de düşer
+  } finally { diskSessions = []; }
 });

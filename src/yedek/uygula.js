@@ -105,7 +105,7 @@ const yedekSonda = (yedek, simdiki, anahtar) => {
 
 /**
  * Yedekteki durum ile bu bilgisayardaki durumu birleştirir. Yedek esas alınır; bu bilgisayarda olup yedekte olmayan
- * klasörler, Copilot oturum kayıtları, yerel oturum işaretleri, favoriler, işler ve akışlar sona eklenir.
+ * klasörler, Copilot oturum kayıtları, yerel oturum işaretleri, favoriler, arşiv, işler ve akışlar sona eklenir.
  */
 export function durumlariBirlestir(yedek, simdiki) {
   const y = nesne(yedek);
@@ -121,6 +121,8 @@ export function durumlariBirlestir(yedek, simdiki) {
     localModels: { ...nesne(s.localModels), ...nesne(y.localModels) },
     sessionOrder: { ...nesne(s.sessionOrder), ...nesne(y.sessionOrder) },
     favorites: yedekSonda(y.favorites, s.favorites, metin),
+    archivedSessions: yedekSonda(y.archivedSessions, s.archivedSessions, metin),
+    archivedProjects: birlesim(dizi(y.archivedProjects).filter((p) => typeof p === 'string' && p), dizi(s.archivedProjects).filter((p) => typeof p === 'string' && p), yolAnahtari),
     jobs: kimlikli(y.jobs, s.jobs),
     flows: kimlikli(y.flows, s.flows),
     flowRuns: yedekSonda(y.flowRuns, s.flowRuns, kimligi),

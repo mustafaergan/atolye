@@ -346,6 +346,13 @@ ve Ayarlar'daki eski oturum temizliğinde silinmez. Yıldıza yeniden tıklamak 
 altında sohbet olan klasör listeden kaldırılırken onay sorulur (sohbetler silinmez, klasör yeniden eklenince geri gelir);
 boş klasör sorulmadan kaldırılır.
 
+**Arşiv:** bir sohbetin üzerine gelince çıkan kutu simgesi sohbeti, klasör başlığındaki kutu simgesi bütün klasörü arşive
+alır. Arşivdekiler listeden kalkar, kenar çubuğunun en altındaki "Arşiv" bölümünde durur; hiçbir şey silinmez, aramada
+çıkmaya devam eder ve Ayarlar'daki eski oturum temizliğinde silinmez. Arşivdeki sohbet açılıp sürdürülebilir. Aynı yerdeki
+"Arşivden çıkar" düğmesi geri getirir: klasör eski sırasına döner, tek tek arşivlenmiş sohbetler arşivde kalır. Çalışan
+sohbeti olan klasör arşivlenmez; arşivdeki bir oturum çalışıyorsa ya da onay bekliyorsa bölüm kapalıyken de görünür.
+Klasörü "Proje klasörü ekle" ile yeniden seçmek de arşivden çıkarır.
+
 **Soru işaretleri:** konuşmanın sağ kenarında her sorunuz için küçük bir çizgi durur; üzerine gelince sorunun başı
 görünür, tıklayınca o soruya gidilir. Ekranda okunan bölümün sorusu vurgulanır (tek soruluk konuşmada gösterilmez).
 

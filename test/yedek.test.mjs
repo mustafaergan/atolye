@@ -616,12 +616,14 @@ test('yol çevirici, durum birleştirme ve .env birleştirme', () => {
   assert.equal(m('/Users/Eski/repos/a'), '/Users/Eski/repos/a'); // Mac'te büyük/küçük harf ayrıdır
 
   const d = durumlariBirlestir(
-    { projects: ['/a', '/b'], role: 'gelistirici', favorites: ['1'], jobs: [{ id: 'j1', name: 'yedek' }], localModels: { x: 'm1' }, yeniAlan: 1 },
-    { projects: ['/b', '/c'], role: 'analist', favorites: ['2', '1'], jobs: [{ id: 'j1', name: 'şimdiki' }, { id: 'j2' }], localModels: { x: 'm0', y: 'm2' }, cwd: '/c', baskaAlan: 2 },
+    { projects: ['/a', '/b'], role: 'gelistirici', favorites: ['1'], archivedSessions: ['a1'], archivedProjects: ['/a'], jobs: [{ id: 'j1', name: 'yedek' }], localModels: { x: 'm1' }, yeniAlan: 1 },
+    { projects: ['/b', '/c'], role: 'analist', favorites: ['2', '1'], archivedSessions: ['a2', 'a1'], archivedProjects: ['/c'], jobs: [{ id: 'j1', name: 'şimdiki' }, { id: 'j2' }], localModels: { x: 'm0', y: 'm2' }, cwd: '/c', baskaAlan: 2 },
   );
   assert.deepEqual(d.projects, ['/a', '/b', '/c']);
   assert.equal(d.role, 'gelistirici');
   assert.deepEqual(d.favorites, ['2', '1']);
+  assert.deepEqual(d.archivedSessions, ['a2', 'a1']);
+  assert.deepEqual(d.archivedProjects, ['/a', '/c']);
   assert.deepEqual(d.jobs, [{ id: 'j1', name: 'yedek' }, { id: 'j2' }]);
   assert.deepEqual(d.localModels, { x: 'm1', y: 'm2' });
   assert.equal(d.cwd, '/c');

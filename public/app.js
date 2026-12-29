@@ -56,6 +56,8 @@ const ICONS = {
   pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
+  unarchive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M12 17v-5M9.5 14.2L12 11.7l2.5 2.5"/>',
   star: '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.2-4.1 5.8-.8z"/>',
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   down: '<path d="M12 5v14M5 12l7 7 7-7"/>',
@@ -2212,6 +2214,8 @@ function applyServerState(st, { load = true, render = true } = {}) {
   if (state.cwd && !state.projects.some((p) => samePath(p, state.cwd))) state.projects.push(state.cwd);
   state.collapsed = new Set(Array.isArray(st.collapsed) ? st.collapsed : []);
   state.favorites = new Set(Array.isArray(st.favorites) ? st.favorites : []);
+  state.archived = new Set(Array.isArray(st.archivedSessions) ? st.archivedSessions : []);
+  state.archivedDirs = new Set((Array.isArray(st.archivedProjects) ? st.archivedProjects : []).map(pathKey));
   if (load) for (const p of state.projects) if (!before.has(pathKey(p))) loadSessions(p);
   if (render) renderSessions();
 }
@@ -2238,6 +2242,10 @@ state.collapsed = new Set();
 state.expanded = new Set(); // "daha fazla göster" açılan projeler
 state.sessionsByDir = new Map(); // pathKey -> oturumlar
 state.favorites = new Set(); // favori oturumların kimlikleri
+state.archived = new Set(); // arşivlenen oturumların kimlikleri
+state.archivedDirs = new Set(); // arşivlenen klasörler (pathKey)
+state.archiveOpen = false; // "Arşiv" bölümü açık mı (her açılışta kapalı başlar)
+state.archiveExpanded = new Set(); // Arşiv içinde açılan klasörler (pathKey)
 
 const sessionsOf = (dir) => state.sessionsByDir.get(pathKey(dir)) || [];
 
@@ -2250,6 +2258,34 @@ function toggleFavorite(s) {
   else state.favorites.delete(s.id);
   renderSessions();
   api('/api/state/favorite', { id: s.id, on }).catch(() => {});
+}
+
+// Arşiv: arşivlenen oturum ve klasörler listeden kalkar, listenin sonundaki "Arşiv" bölümünde durur; hiçbir şey silinmez.
+// Oturum açılıp sürdürülebilir, arşivden çıkarılana kadar orada kalır. Liste diskte tutulur (durum.json).
+const isArchived = (id) => Boolean(id) && state.archived.has(id);
+const isArchivedDir = (dir) => state.archivedDirs.has(pathKey(dir));
+const runActive = (r) => Boolean(r && (r.busy || r.waiting || r.tasks));
+function setSessionArchived(s, on) {
+  if (on) state.archived.add(s.id);
+  else state.archived.delete(s.id);
+  api('/api/state/archive', { id: s.id, on }).catch(() => {});
+  // Ekrandaki oturum arşivlendiyse aynı klasörde (o da arşivdeyse klasörsüz sohbette) yeni oturuma geçilir
+  if (on && s.id === state.sessionId) newSession(isArchivedDir(s.cwd) ? firstOpenDir() : s.cwd);
+  renderSessions();
+}
+const firstOpenDir = () => state.projects.find((p) => !isArchivedDir(p)) || state.cwd;
+function setDirArchived(dir, on) {
+  const k = pathKey(dir);
+  if (on) {
+    const running = state.running.filter((r) => samePath(r.cwd, dir) && runActive(r)).length;
+    if (running) { alert(T('{folder} klasöründe çalışan {n} oturum var. Bitince (ya da durdurduktan sonra) arşivleyin.', { folder: folderOf(dir), n: running })); return; }
+    state.archivedDirs.add(k);
+    state.archiveExpanded.delete(k);
+  } else if (!state.archivedDirs.delete(k)) return;
+  api('/api/state/archive', { dir, on }).catch(() => {});
+  if (on && samePath(dir, state.cwd)) newSession(firstOpenDir());
+  if (on && samePath(dir, state.selectedProject)) selectProject(state.cwd, { render: false });
+  renderSessions();
 }
 
 /** Projeyi listeye ekler; yeni eklendiyse true döner. */
@@ -2268,17 +2304,18 @@ function removeProject(dir) {
   } else {
     // Altında oturum olan klasör sorulmadan kaldırılmaz; boş klasör doğrudan kaldırılır. Henüz mesaj yazılmamış
     // "Yeni oturum" satırı oturum sayılmaz. Liste daha yüklenmediyse oturum olup olmadığı bilinmez: yine sorulur.
-    const count = sessionRows(dir).filter((r) => r.id).length;
+    const count = sessionRows(dir, { all: isArchivedDir(dir) }).filter((r) => r.id).length;
     const note = T('(Oturumlar silinmez; klasörü yeniden eklediğinizde geri gelir.)');
     const ask = count ? T('{folder} klasöründe {n} oturum var. Klasör listeden kaldırılsın mı?', { folder: folderOf(dir), n: count })
       : state.sessionsByDir.has(pathKey(dir)) ? '' : T('{folder} klasörü listeden kaldırılsın mı?', { folder: folderOf(dir) });
     if (ask && !confirm(`${ask}\n${note}`)) return;
   }
   state.projects = state.projects.filter((p) => !samePath(p, dir));
+  state.archivedDirs.delete(pathKey(dir));
   api('/api/state/projects', { op: 'remove', dir }).catch(() => {});
   if (samePath(dir, state.selectedProject) && !samePath(dir, state.cwd)) selectProject(state.cwd, { render: false });
   if (samePath(dir, state.cwd)) {
-    if (state.projects.length) newSession(state.projects[0]);
+    if (state.projects.length) newSession(firstOpenDir());
     else openFolderDialog();
   }
   renderSessions();
@@ -2339,7 +2376,8 @@ function onLiveList(sessions) {
   renderSessions();
 }
 
-function sessionRows(dir) {
+/** all: motor süzgecine bakılmaz (Arşiv bölümü bütün motorların oturumlarını gösterir) */
+function sessionRows(dir, { all = false } = {}) {
   const disk = sessionsOf(dir);
   const diskIds = new Set(disk.map((s) => s.id));
   const running = state.running.filter((r) => samePath(r.cwd, dir));
@@ -2353,7 +2391,7 @@ function sessionRows(dir) {
   // Liste, motor seçicisinde işaretli motorların oturumlarını gösterir (bkz. shownEngines); listelenmeyen bir motorda
   // hâlâ çalışan/onay bekleyen oturum, zamanlanmış işin oturumu ve akışın oturumu (bkz. flowKeepsRow) gizlenmez
   const shown = shownEngines();
-  for (let i = rows.length - 1; i >= 0; i--) {
+  for (let i = rows.length - 1; i >= 0 && !all; i--) {
     const r = rows[i];
     const other = !engineShown(r.engine || r.run?.engine || 'claude', r.local || r.run?.local, shown);
     if (other && !(r.run && (r.run.busy || r.run.waiting || r.run.tasks)) && !jobOf(r.id) && !flowKeepsRow(dir, r)) rows.splice(i, 1);
@@ -2370,7 +2408,8 @@ function sessionRows(dir) {
   return rows;
 }
 
-function sessionRow(s) {
+/** archive: satır Arşiv bölümündeki tek tek arşivlenmiş bir oturum (klasörünün adı yazılır, sürüklenmez, yıldızı yoktur) */
+function sessionRow(s, { archive = false } = {}) {
   const active = s.draft || (s.liveId && s.liveId === state.liveId) || (s.id && s.id === state.sessionId) || (s.run && s.run.liveId === state.liveId);
   const working = Boolean(s.run && (s.run.busy || s.run.tasks));
   const status = !s.run && yaridaKaldi(s.id)
@@ -2393,19 +2432,20 @@ function sessionRow(s) {
   // Biten ya da duran bir akışın kaldığı oturum (bkz. flowSidebar): sıradan satırdır, akıştan geldiği simgeyle belli olur
   const flow = s.flow ? { name: T('Akış: {name}', { name: s.flow.name }), ...flowRunStatus(s.flow) } : null;
   const item = el('button', { class: `session-item ${active ? 'active' : ''} ${job ? 'job' : ''}`, type: 'button',
-    title: job ? `${s.title}\n${T('Zamanlanmış iş: {name}', { name: job.name })}` : flow ? `${s.title}\n${flow.name}\n${flow.text}` : s.title },
+    title: archive ? `${s.title}\n${isGeneral(s.cwd) ? projectLabel(s.cwd) : s.cwd}` : job ? `${s.title}\n${T('Zamanlanmış iş: {name}', { name: job.name })}` : flow ? `${s.title}\n${flow.name}\n${flow.text}` : s.title },
     // Birden çok motor listeleniyorsa hangisinin oturumu olduğu baştaki simgeden anlaşılır; tek motorda simge çıkmaz
     multi ? engineIcon(engine, local) : null,
     status,
     job ? el('span', { class: 's-job', title: T('Zamanlanmış iş: {name} ({when})', { name: job.name, when: jobSchedule(job) }) }, icon(ICONS.clock)) : null,
     flow ? el('span', { class: `s-job ${flow.kind === 'err' ? 'err' : ''}`, title: `${flow.name}\n${flow.text}` }, icon(ICONS.route)) : null,
     el('span', { class: 's-title', text: s.title }),
+    archive ? el('span', { class: 's-engine s-folder', text: projectLabel(s.cwd) }) : null,
     // Tek motor listelenirken etiket yalnızca diğer motorda hâlâ çalışan oturumda çıkar
-    !multi && !s.draft && !engineShown(engine, local, shown)
+    !archive && !multi && !s.draft && !engineShown(engine, local, shown)
       ? el('span', { class: 's-engine', text: engineLabel(engine) })
       : null,
     // Yıldız: favoride hep görünür (dolu); diğer oturumlarda satırın üzerine gelince çıkar. Tıklayınca favori değişir.
-    s.id && !s.draft
+    s.id && !s.draft && !archive
       ? el('span', { class: `s-fav ${fav ? 'on' : ''}`, role: 'button', 'aria-pressed': String(fav), title: T(fav ? 'Favorilerden çıkar' : 'Favorilere ekle'),
         onclick: (e) => { e.stopPropagation(); toggleFavorite(s); } }, icon(ICONS.star))
       : null,
@@ -2418,8 +2458,9 @@ function sessionRow(s) {
       } }, icon(ICONS.stop))) : null,
     s.id && !working ? el('span', { class: 's-actions' },
       el('span', { title: T('Yeniden adlandır'), onclick: (e) => { e.stopPropagation(); renameSession(s); } }, icon(ICONS.pencil)),
+      el('span', { title: T(isArchived(s.id) ? 'Arşivden çıkar' : 'Arşivle'), role: 'button', onclick: (e) => { e.stopPropagation(); setSessionArchived(s, !isArchived(s.id)); } }, icon(isArchived(s.id) ? ICONS.unarchive : ICONS.archive)),
       el('span', { title: T('Sil'), onclick: (e) => { e.stopPropagation(); removeSession(s); } }, icon(ICONS.trash))) : null);
-  if (s.id && !s.draft) makeDraggable(item, { kind: 'session', dir: s.cwd, id: s.id }, (from, side) => dropSession(from, s, side));
+  if (s.id && !s.draft && !archive) makeDraggable(item, { kind: 'session', dir: s.cwd, id: s.id }, (from, side) => dropSession(from, s, side));
   item.onclick = () => (s.draft ? dom.input.focus() : openSession({ sessionId: s.id, liveId: s.run?.liveId || s.liveId, cwd: s.cwd, engine, local }));
   return item;
 }
@@ -2428,61 +2469,89 @@ function renderSessions() {
   for (const r of state.running) addProject(r.cwd);
   if (state.cwd) addProject(state.cwd);
 
-  dom.sessionList.replaceChildren(...state.projects.map((dir) => {
-    const k = pathKey(dir);
-    // Akış adımlarının oturumları akışın altında toplanır (bkz. flowSidebar); kalanlar sıradan satırdır
-    const flow = flowSidebar(dir, sessionRows(dir));
-    // Alt ajanların oturumları ana oturumun altında durur (bkz. splitSidebar)
-    const split = splitSidebar(dir, flow.rest);
-    flow.nodes.push(...split.nodes);
-    const rows = split.rest;
-    const collapsed = state.collapsed.has(k);
-    const runningCount = state.running.filter((r) => samePath(r.cwd, dir) && (r.busy || r.waiting || r.tasks)).length;
-    const isSelected = samePath(dir, state.selectedProject);
-    const toggle = (e) => {
-      e.stopPropagation();
-      setCollapsed(k, !state.collapsed.has(k));
-      renderSessions();
-    };
-
-    // Klasör adına tıklamak projeyi seçer (üstteki "Yeni oturum" burada açar); ok simgesi açar/kapatır
-    const head = el('div', { class: `project-head ${isSelected ? 'current' : ''}` },
-      el('button', { class: 'p-toggle', type: 'button', title: T('{dir}\nSeçmek için tıklayın', { dir }), 'aria-pressed': String(isSelected),
-        onclick: () => { selectProject(dir); if (collapsed) { setCollapsed(k, false); renderSessions(); } } },
-        el('span', { class: `p-chevron ${collapsed ? '' : 'open'}`, role: 'button', title: T(collapsed ? 'Aç' : 'Kapat'),
-          'aria-expanded': String(!collapsed), onclick: toggle }, icon(ICONS.chevron)),
-        icon(isGeneral(dir) ? ICONS.chat : ICONS.folder),
-        el('span', { class: 'p-name', text: projectLabel(dir) }),
-        collapsed && runningCount ? el('span', { class: 's-badge run', title: T('{n} oturum çalışıyor', { n: runningCount }) }, el('span', { class: 'spin' })) : null),
-      el('span', { class: 'p-actions' },
-        el('button', { class: 'p-btn', type: 'button', title: T('{project} içinde yeni oturum', { project: projectLabel(dir) }), onclick: () => newSession(dir) }, icon('<path d="M12 5v14M5 12h14"/>')),
-        isGeneral(dir) ? null : el('button', { class: 'p-btn', type: 'button', title: T('Projeyi listeden kaldır'), onclick: () => removeProject(dir) }, icon('<path d="M6 6l12 12M18 6L6 18"/>'))));
-
-    // Klasörler sürüklenerek sıralanır (klasörsüz sohbet hep en üstte kalır)
-    if (!isGeneral(dir)) makeDraggable(head, { kind: 'project', dir }, (from, side) => dropProject(from, dir, side));
-    const group = el('div', { class: 'project' }, head);
-    if (collapsed) return group;
-    group.append(...flow.nodes);
-    if (!rows.length) {
-      if (!flow.nodes.length) group.append(el('div', { class: 'list-empty', text: T(state.sessionsByDir.has(k) ? 'Henüz oturum yok' : 'Yükleniyor…') }));
-      return group;
-    }
-    const showAll = state.expanded.has(k);
-    // Aktif, çalışan ve favori oturumlar sınırın dışında kalsa da görünür
-    const visible = showAll ? rows : rows.filter((r, i) => i < SESSIONS_PER_PROJECT || r.run || r.draft || r.id === state.sessionId || isFavorite(r.id) || yaridaKaldi(r.id) || split.pinned.has(r.id));
-    group.append(...visible.flatMap((r) => [sessionRow(r), ...(r.id ? split.children.get(r.id) || [] : [])]));
-    if (rows.length > visible.length || showAll) {
-      group.append(el('button', { class: 'more-btn', type: 'button',
-        text: showAll ? T('Daha az göster') : T('{n} oturum daha', { n: rows.length - visible.length }),
-        onclick: () => { showAll ? state.expanded.delete(k) : state.expanded.add(k); renderSessions(); } }));
-    }
-    return group;
-  }));
+  dom.sessionList.replaceChildren(...state.projects.filter((dir) => !isArchivedDir(dir)).map(projectGroup), ...archiveSection());
 
   const cur = sessionsOf(state.cwd).find((s) => s.id === state.sessionId);
   if (cur) dom.sessionTitle.textContent = cur.title;
   renderFlowStrip(); // açık oturum değiştiyse adım şeridi de değişir
   renderSplitStrip();
+}
+
+/**
+ * Listenin sonundaki "Arşiv (n)" bölümü: önce arşivlenen klasörler, sonra tek tek arşivlenen oturumlar (en yenisi üstte).
+ * Bölüm kapalıyken de açık olan ve çalışan / onay bekleyen oturumlar görünür: arşivdeki iş gözden kaçmasın.
+ */
+function archiveSection() {
+  const dirs = state.projects.filter(isArchivedDir);
+  const rows = state.projects.flatMap((dir) => sessionRows(dir, { all: true }).filter((r) => isArchived(r.id)))
+    .sort((a, b) => (b.lastModified || 0) - (a.lastModified || 0));
+  if (!dirs.length && !rows.length) return [];
+  const open = state.archiveOpen;
+  const dirNeeded = (dir) => samePath(dir, state.cwd) && !isArchived(state.sessionId) || state.running.some((r) => samePath(r.cwd, dir) && runActive(r) && !isArchived(r.sessionId));
+  const rowNeeded = (r) => r.id === state.sessionId || runActive(r.run);
+  const head = el('button', { class: 'archive-head', type: 'button', 'aria-expanded': String(open), title: T('Arşivlenen klasörler ve oturumlar; hiçbiri silinmez'),
+    onclick: () => { state.archiveOpen = !open; renderSessions(); } },
+    el('span', { class: `p-chevron ${open ? 'open' : ''}` }, icon(ICONS.chevron)), icon(ICONS.archive),
+    el('span', { class: 'p-name', text: T('Arşiv') }), el('span', { class: 'archive-count', text: String(dirs.length + rows.length) }));
+  return [el('div', { class: 'project archive' }, head,
+    ...dirs.filter((dir) => open || dirNeeded(dir)).map(projectGroup),
+    ...rows.filter((r) => open || rowNeeded(r)).map((r) => sessionRow(r, { archive: true })))];
+}
+
+/** Bir klasörün kenar çubuğundaki grubu: başlığı ve oturumları */
+function projectGroup(dir) {
+  const k = pathKey(dir);
+  const archived = isArchivedDir(dir);
+  // Akış adımlarının oturumları akışın altında toplanır (bkz. flowSidebar); kalanlar sıradan satırdır
+  const flow = flowSidebar(dir, sessionRows(dir, { all: archived }));
+  // Alt ajanların oturumları ana oturumun altında durur (bkz. splitSidebar)
+  const split = splitSidebar(dir, flow.rest);
+  flow.nodes.push(...split.nodes);
+  // Arşivlenen oturumlar "Arşiv" bölümündedir (bkz. archiveSection); alt ajanları süren ana oturum yerinde kalır
+  const rows = split.rest.filter((r) => !isArchived(r.id) || split.pinned.has(r.id));
+  // Arşivdeki klasör kapalı gelir; açılıp kapanması kalıcı listeye yazılmaz
+  const collapsed = archived ? !state.archiveExpanded.has(k) : state.collapsed.has(k);
+  const runningCount = state.running.filter((r) => samePath(r.cwd, dir) && (r.busy || r.waiting || r.tasks)).length;
+  const isSelected = samePath(dir, state.selectedProject);
+  const toggle = (e) => {
+    e.stopPropagation();
+    if (archived) { if (collapsed) state.archiveExpanded.add(k); else state.archiveExpanded.delete(k); } else setCollapsed(k, !state.collapsed.has(k));
+    renderSessions();
+  };
+
+  // Klasör adına tıklamak projeyi seçer (üstteki "Yeni oturum" burada açar); ok simgesi açar/kapatır
+  const head = el('div', { class: `project-head ${isSelected ? 'current' : ''}` },
+    el('button', { class: 'p-toggle', type: 'button', title: archived ? dir : T('{dir}\nSeçmek için tıklayın', { dir }), 'aria-pressed': String(isSelected),
+      onclick: (e) => { if (archived) { toggle(e); return; } selectProject(dir); if (collapsed) { setCollapsed(k, false); renderSessions(); } } },
+      el('span', { class: `p-chevron ${collapsed ? '' : 'open'}`, role: 'button', title: T(collapsed ? 'Aç' : 'Kapat'),
+        'aria-expanded': String(!collapsed), onclick: toggle }, icon(ICONS.chevron)),
+      icon(isGeneral(dir) ? ICONS.chat : ICONS.folder),
+      el('span', { class: 'p-name', text: projectLabel(dir) }),
+      collapsed && runningCount ? el('span', { class: 's-badge run', title: T('{n} oturum çalışıyor', { n: runningCount }) }, el('span', { class: 'spin' })) : null),
+    el('span', { class: 'p-actions' },
+      archived ? null : el('button', { class: 'p-btn', type: 'button', title: T('{project} içinde yeni oturum', { project: projectLabel(dir) }), onclick: () => newSession(dir) }, icon('<path d="M12 5v14M5 12h14"/>')),
+      isGeneral(dir) ? null : el('button', { class: 'p-btn', type: 'button', title: T(archived ? 'Klasörü arşivden çıkar' : 'Klasörü arşivle'), onclick: () => setDirArchived(dir, !archived) }, icon(archived ? ICONS.unarchive : ICONS.archive)),
+      isGeneral(dir) ? null : el('button', { class: 'p-btn', type: 'button', title: T('Projeyi listeden kaldır'), onclick: () => removeProject(dir) }, icon('<path d="M6 6l12 12M18 6L6 18"/>'))));
+
+  // Klasörler sürüklenerek sıralanır (klasörsüz sohbet hep en üstte kalır)
+  if (!isGeneral(dir) && !archived) makeDraggable(head, { kind: 'project', dir }, (from, side) => dropProject(from, dir, side));
+  const group = el('div', { class: 'project' }, head);
+  if (collapsed) return group;
+  group.append(...flow.nodes);
+  if (!rows.length) {
+    if (!flow.nodes.length) group.append(el('div', { class: 'list-empty', text: T(state.sessionsByDir.has(k) ? 'Henüz oturum yok' : 'Yükleniyor…') }));
+    return group;
+  }
+  const showAll = state.expanded.has(k);
+  // Aktif, çalışan ve favori oturumlar sınırın dışında kalsa da görünür
+  const visible = showAll ? rows : rows.filter((r, i) => i < SESSIONS_PER_PROJECT || r.run || r.draft || r.id === state.sessionId || isFavorite(r.id) || yaridaKaldi(r.id) || split.pinned.has(r.id));
+  group.append(...visible.flatMap((r) => [sessionRow(r), ...(r.id ? split.children.get(r.id) || [] : [])]));
+  if (rows.length > visible.length || showAll) {
+    group.append(el('button', { class: 'more-btn', type: 'button',
+      text: showAll ? T('Daha az göster') : T('{n} oturum daha', { n: rows.length - visible.length }),
+      onclick: () => { showAll ? state.expanded.delete(k) : state.expanded.add(k); renderSessions(); } }));
+  }
+  return group;
 }
 
 async function renameSession(s) {
@@ -4190,7 +4259,7 @@ function settingsSessions() {
   };
   return [
     sessionUsageBox(),
-    el('p', { class: 'links-intro', text: T('Uzun süredir kullanılmayan oturumları toplu olarak silin. Atölye\'deki bütün proje klasörlerine bakılır; açık oturumlara ve favorilere dokunulmaz. Silinen oturum geri getirilemez.') }),
+    el('p', { class: 'links-intro', text: T('Uzun süredir kullanılmayan oturumları toplu olarak silin. Atölye\'deki bütün proje klasörlerine bakılır; açık oturumlara, favorilere ve arşive dokunulmaz. Silinen oturum geri getirilemez.') }),
     el('label', { class: 'settings-toggle' }, radio('days'), el('span', { class: 'settings-inline' }, days, T('gündür kullanılmayan oturumlar'))),
     el('label', { class: 'settings-toggle' }, radio('before'), el('span', { class: 'settings-inline' }, before, T('tarihinden önce son kez kullanılan oturumlar'))),
     el('div', { class: 'links-actions' },
@@ -4689,7 +4758,7 @@ function renderSearch(results, q) {
     ...results.map((r) => {
       const item = el('button', { type: 'button', class: 'search-item', title: r.cwd },
         el('span', { class: 's-title', text: r.title }),
-        el('span', { class: 'search-meta', text: `${folderOf(r.cwd)} · ${engineLabel(r.engine)} · ${timeAgo(r.lastModified)}${r.count > 1 ? ` · ${T('{n} yerde', { n: r.count })}` : ''}` }),
+        el('span', { class: 'search-meta', text: `${folderOf(r.cwd)} · ${engineLabel(r.engine)} · ${timeAgo(r.lastModified)}${r.count > 1 ? ` · ${T('{n} yerde', { n: r.count })}` : ''}${isArchived(r.id) || isArchivedDir(r.cwd) ? ` · ${T('arşivde')}` : ''}` }),
         r.snippet && el('span', { class: 'search-snip' }, r.snippet.before, el('mark', { text: r.snippet.match }), r.snippet.after));
       item.onclick = () => openSession({ sessionId: r.id, cwd: r.cwd, engine: r.engine });
       return item;
@@ -4969,7 +5038,7 @@ async function renderPlaces() {
   const chip = (text, target, title) => el('button', { type: 'button', class: 'place-chip', title: title || target, onclick: () => browse(target) }, icon(ICONS.folder), el('span', { text }));
   const items = (placesData?.places || []).filter((p) => NAME[p.id]).map((p) => chip(NAME[p.id](), p.path));
   if (placesData?.drives) items.push(chip(T('Bu bilgisayar'), '', T('Sürücüler')));
-  const projects = state.projects.filter((p) => p && !isGeneral(p)).slice(0, 6);
+  const projects = state.projects.filter((p) => p && !isGeneral(p) && !isArchivedDir(p)).slice(0, 6);
   if (projects.length) items.push(el('span', { class: 'place-sep', text: T('Projeler:') }), ...projects.map((p) => chip(folderOf(p), p)));
   row.replaceChildren(...items);
   row.hidden = !items.length;
@@ -5002,6 +5071,7 @@ dlg.addEventListener('close', () => {
   const dir = pathInput.value;
   setCollapsed(pathKey(dir), false);
   addProject(dir);
+  setDirArchived(dir, false); // arşivdeki klasör yeniden eklenince listeye döner
   newSession(dir);
 });
 
