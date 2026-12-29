@@ -79,6 +79,18 @@ function copilotPath() {
 
 // COPILOT_EXTRA_ARGS: Copilot'a eklenecek seçenekler (ör. --disable-builtin-mcps: şirket ağı GitHub'ın kendi
 // MCP sunucusuna izin vermiyorsa açılıştaki beklemeyi kaldırır). Yalnızca "--seçenek" ve basit değerler kabul edilir.
+/**
+ * Motorun verdiği oturum başlığı ilk mesajdan türediğinde, o mesaja modele gitsin diye eklenen gizli notlar
+ * (<system-reminder>…) da başlığa girer; başlık kesildiyse son not ya da etiketi yarım kalır. Notlar ayıklanır;
+ * geriye bir şey kalmadıysa '' döner (başlık yok sayılır).
+ */
+export const cleanEngineTitle = (title) => String(title || '')
+  .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
+  .replace(/<system-reminder>[\s\S]*$/, ' ')
+  .replace(/<[a-z-]*$/i, (m) => ('<system-reminder>'.startsWith(m.toLowerCase()) ? '' : m))
+  .replace(/\s+/g, ' ')
+  .trim();
+
 export const extraArgs = (env = process.env) => String(env.COPILOT_EXTRA_ARGS || '').split(/\s+/).filter((a) => /^[\w=.,:@/-]+$/.test(a));
 
 function spawnCopilot(baseArgs, opts, withExtra = true) {
@@ -678,9 +690,11 @@ export class CopilotSession {
           console.log(`${this.tag} kullanım alanları: ${Object.keys(u).filter((k) => k !== 'sessionUpdate').join(', ')}${u.cost ? ` (cost: ${Object.keys(u.cost).join(', ')})` : ''}`);
         }
         break;
-      case 'session_info_update':
-        if (u.title) this.emit({ type: 'session_title', title: u.title });
+      case 'session_info_update': {
+        const title = cleanEngineTitle(u.title);
+        if (title) this.emit({ type: 'session_title', title });
         break;
+      }
       case 'notice':
         this.#closeBlock();
         this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: u.message || u.text || '' } });

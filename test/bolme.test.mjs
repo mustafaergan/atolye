@@ -268,10 +268,14 @@ test('aşamalar: bekleyen alt ajana beklediklerinin çıktıları verilir; payla
   const m = buildTaskMessage(run, 2, oku, (from, to) => !(from.engine === 'yerel' && to.engine !== 'yerel'));
   assert.match(m.note, /run in stages/);
   assert.match(m.note, /Your role in this subtask: Yazar\./);
-  assert.match(m.note, /started after sub-agent 1 \("Araştır"\) finished\. Its report is below, also saved in the file C:\/veri\/01-g1\.md/);
+  assert.match(m.note, /started after sub-agent 1 \("Araştır"\) finished\. Its full report is below; you do not need to read any file to get it\./);
+  assert.doesNotMatch(m.note, /01-g1\.md/, 'tam verilen çıktının dosya yolu yazılmaz: motor proje dışındaki dosya için izin istemesin');
   assert.match(m.note, /<subagent-output n="1">\nBulgu: yoksay a\.js\n<\/subagent-output>/);
   assert.match(m.note, /Sub-agent 2 \("Yerel"\) finished before you started, but its report is not passed to you/);
   assert.doesNotMatch(m.note, /yerel sır/);
+  // Kısaltılan çıktıda tamamının durduğu dosya söylenir
+  const uzun = buildTaskMessage(run, 2, (n) => (n === 0 ? 'x'.repeat(200_000) : ''), () => true).note;
+  assert.match(uzun, /Its report is below, shortened; the full text is in the file C:\/veri\/01-g1\.md, read it only if you need a detail/);
   // Kimseyi beklemeyen alt ajanın mesajı değişmez
   assert.doesNotMatch(buildTaskMessage(run, 0, oku).note, /subagent-output|Your role/);
   assert.match(buildCompileMessage({ ...run, tasks: run.tasks.map((x) => ({ ...x, status: 'done' })) }, () => 'çıktı').note, /ran in stages as sub-agents/);
