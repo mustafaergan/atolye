@@ -1182,9 +1182,31 @@ export const EN = {
   '"Depoları indir" deyin: depolar aşağıdaki klasöre iner ve solda proje olarak eklenir. Bitince sonuç burada görünür; tek tıkla, depoyu tanıtan hazır bir soruyla yeni oturum açabilirsiniz.':
     'Click "Download repositories": they are downloaded into the folder below and added as projects on the left. When it finishes the result is shown here; with one click you can open a new session with a ready-made question introducing the repository.',
   'Depo adresleri (her satıra bir tane)': 'Repository addresses (one per line)',
-  'Her depo bu klasörün içinde kendi adıyla bir alt klasöre iner.': 'Each repository goes into a subfolder with its own name inside this folder.',
-  'İndirildi: {name} → {dir}': 'Downloaded: {name} → {dir}',
+  'Her depo bu klasörün içinde kendi adıyla bir alt klasöre iner. Daha önce indirilmiş depolara dokunulmaz; yarım kalmış indirme kaldığı yerden tamamlanır.':
+    'Each repository goes into a subfolder with its own name inside this folder. Repositories downloaded earlier are left untouched; an unfinished download is completed from where it stopped.',
   'Olmadı ({name}): {error}': 'Failed ({name}): {error}',
+  // İlk repom: sunucuda yürüyen indirme işi (bkz. src/repo-kuyruk.js)
+  'Yarım kalan indirme tamamlanıyor': 'Completing the unfinished download',
+  'Birazdan yeniden denenecek': 'Retrying shortly',
+  '{ok} depo hazır, {bad} depo indirilemedi. "Yeniden dene" yalnızca indirilemeyenleri dener.': '{ok} repositories ready, {bad} could not be downloaded. "Try again" retries only the ones that failed.',
+  '{n} depo hazır.': '{n} repositories ready.',
+  'İndirme yarıda kaldı: Atölye bu sırada kapanmış ya da yeniden başlamış. {n} depo bekliyor. "Devam et" kaldığı yerden sürdürür; inen depolar yeniden indirilmez.':
+    'The download was interrupted: Atölye was closed or restarted meanwhile. {n} repositories are waiting. "Continue" resumes from where it stopped; repositories already downloaded are not downloaded again.',
+  'İndirme durduruldu. {n} depo bekliyor; "Devam et" kaldığı yerden sürdürür.': 'The download was stopped. {n} repositories are waiting; "Continue" resumes from where it stopped.',
+  'İndirme durdu: sıradaki depolar da aynı nedenle inemeyecekti. Aşağıdaki nedeni giderip "Devam et" deyin; {n} depo bekliyor.':
+    'The download stopped: the remaining repositories would have failed for the same reason. Fix the cause shown below and click "Continue"; {n} repositories are waiting.',
+  '{n}. deneme': 'attempt {n}',
+  'İndirildi': 'Downloaded',
+  'Zaten vardı': 'Already there',
+  'Olmadı': 'Failed',
+  'Yarıda kaldı': 'Interrupted',
+  'İnen depolar kalır; kalanlar "Devam et" ile sürer': 'Downloaded repositories stay; the rest continue with "Continue"',
+  'Listeyi temizle': 'Clear the list',
+  'Yalnızca bu listeyi kaldırır; indirilen depolara dokunulmaz': 'Removes only this list; downloaded repositories are left untouched',
+  'Atölye sunucusuna ulaşılamadı; birkaç saniye sonra yeniden deneyin.': 'Could not reach the Atölye server; try again in a few seconds.',
+  'Depo indirme yarıda kaldı: {n} depo bekliyor. İnen depolar yerinde duruyor; yeniden indirilmez.': 'A repository download was interrupted: {n} repositories are waiting. The ones already downloaded are in place and will not be downloaded again.',
+  'İndirmeye bak': 'Show the download',
+  'Şimdi değil': 'Not now',
   'oturum: {n} {unit}': 'session: {n} {unit}',
   'Copilot: sınırsız': 'Copilot: unlimited',
   'Copilot: {used} / {total} kredi kullanıldı': 'Copilot: {used} / {total} credits used',

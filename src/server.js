@@ -41,6 +41,8 @@ import { applyUpdate, checkUpdate, clearRolledBack, previousVersion } from './up
 import { createMigration, gecisGerekmez } from './gecis/gecis.js';
 import { createAutoUpdater, createJourney, updateLogReason, updateLogStep } from './guncelleme-yolu.js';
 import * as repo from './repo.js';
+import { createRepoQueue } from './repo-kuyruk.js';
+import { isGorunumu, repoHataMetni, repoNotlari } from './repo-metin.js';
 import { recentLog } from './log.js';
 import { oneShot, shortTitle } from './title.js';
 import { attachDir, KEEP_DAYS, MAX_FILE_BYTES, saveAttachments } from './attachments.js';
@@ -220,8 +222,26 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Sürmekte olan güncellemenin adımı: ekranda gösterilir, her yeni adım ve uzun süren adım kayda yazılır
     step: (since) => updateLogStep(path.join(ROOT, 'atolye-guncelle.log'), since),
   });
+  // "İlk repom" indirme işi (bkz. repo-kuyruk.js): sırayı sunucu yürütür, her adım diske yazılır
+  const yolAnahtari = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const depoKuyrugu = createRepoQueue({
+    // Testler yalıtılmış klasör vermediyse gerçek ~/.atolye'ye yazılmaz
+    ...(process.env.NODE_TEST_CONTEXT && !process.env.ATOLYE_STATE_FILE ? { file: path.join(os.tmpdir(), `atolye-test-depo-${process.pid}.json`) } : {}),
+    config: () => integrations.config('bitbucket'),
+    onDone: (dir) => store.addProject(dir),
+    // Aynı klasörde birden fazla depo varsa o kök klasör de proje olarak eklenir: depoların tümü hakkında (birbirleriyle
+    // ilişkisi, ortak arama vb.) oradan soru sorulabilir
+    onFinish: (g) => {
+      const inen = g.ogeler.find((o) => o.durum === 'tamam' || o.durum === 'vardi');
+      if (!inen) return null;
+      const kok = path.dirname(inen.dir);
+      if (store.get().projects.filter((p) => yolAnahtari(path.dirname(p)) === yolAnahtari(kok)).length < 2) return null;
+      store.addProject(kok);
+      return kok;
+    },
+  });
   const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive() && !splitRunner.isActive() && !orchestrator.isActive()
-    && !repo.activeClones().length; // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
+    && !repo.activeClones().length && !depoKuyrugu.calisiyorMu(); // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
   // Store paketini Store günceller: Atölye kendi güncellemesini denetlemez ve kurmaz (bkz. dagitim.js)
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT || storeMu()
     ? null
@@ -371,25 +391,19 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const r = await repo.cloneRepo({ url: req.body?.url, parent: req.body?.parent, bitbucketCfg: integrations.config('bitbucket') });
     console.log(`[depo] indirme: ${r.ok ? `tamam → ${r.dir}` : `olmadı (${r.code}) ${r.error || (r.minutes ? `${r.minutes} dk` : '')}`}`);
     if (r.ok) store.addProject(r.dir);
-    else if (r.code === 'bad-url') r.error = msg(lang, 'Geçerli bir depo adresi girin (ör. https://…/depo-adi.git)');
-    else if (r.code === 'no-git') r.error = msg(lang, 'Git bu bilgisayarda bulunamadı. https://git-scm.com adresinden kurup yeniden deneyin.');
-    else if (r.code === 'exists') r.error = msg(lang, 'Bu klasör zaten var: {dir}. Depo daha önce indirilmiş olabilir; soldan "Klasör ekle" ile açabilirsiniz.', { dir: r.dir });
-    else if (r.code === 'busy') r.error = msg(lang, 'Bu depo şu anda indiriliyor; bitmesini bekleyin.');
-    else if (r.code === 'auth') {
-      // Git'in kendi satırı da eklenir ("Bu hatayı yapay zekâya sor" ve destek için)
-      const git = String(r.error || '').split('\n').pop();
-      r.error = `${msg(lang, r.keyUsed
-        ? 'Bitbucket, kayıtlı API anahtarını bu depo için kabul etmedi (süresi dolmuş ya da bu depoya yetkisi olmayabilir). Bağlantılar > Bitbucket sekmesinden bağlantıyı sınayın ya da anahtarı yenileyin.'
-        : 'Bu depo giriş istiyor ve Git giriş yapamadı. Depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun; giriş kendiliğinden yapılır.')}${git ? ` (Git: ${git})` : ''}`;
-    } else if (r.code === 'stalled') {
-      r.error = msg(lang, r.keyUsed
-        ? 'İndirme {n} dakikadır ilerlemediği için durduruldu. Ağ bağlantınızı (VPN) denetleyip yeniden deneyin.'
-        : 'İndirme {n} dakikadır ilerlemediği için durduruldu. Git bir giriş penceresi açıp beklemiş olabilir: depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun, giriş kendiliğinden yapılır. Ağ bağlantınızı (VPN) da denetleyin.', { n: r.minutes });
-    } else if (r.code === 'timeout') r.error = msg(lang, 'İndirme {n} dakikada bitmediği için durduruldu. Depo çok büyük ya da ağ çok yavaş olabilir; yeniden deneyin.', { n: r.minutes });
-    res.json(r);
+    // Hatanın açıklaması ve indirme olduysa söylenecekler (bkz. repo-metin.js)
+    res.json(r.ok ? { ...r, notlar: repoNotlari(lang, r) } : { ...r, error: repoHataMetni(lang, r) });
   }));
-  // Süren indirmelerin ilerlemesi (arayüz indirme sırasında sorar)
+  // Süren indirmelerin ilerlemesi
   app.get('/api/repo/indirmeler', wrap(async (_req, res) => res.json({ indirmeler: repo.activeClones() })));
+  // İndirme işi: "Depoları indir" sırayı buraya verir; pencere ya da tarayıcı kapansa da sürer, arayüz durumu buradan
+  // okur. Atölye yeniden başladıysa yarıda kalan iş "devam" ile kaldığı yerden sürdürülür.
+  const isYaniti = (req, res, sonuc = {}) => res.json({ ...sonuc, is: isGorunumu(req.query.lang, depoKuyrugu.gorunum()) });
+  app.get('/api/repo/is', wrap(async (req, res) => isYaniti(req, res)));
+  app.post('/api/repo/is', wrap(async (req, res) => isYaniti(req, res, depoKuyrugu.baslat({ urls: req.body?.urls, parent: req.body?.parent }))));
+  app.post('/api/repo/is/devam', wrap(async (req, res) => isYaniti(req, res, depoKuyrugu.devam({ parent: req.body?.parent }))));
+  app.post('/api/repo/is/durdur', wrap(async (req, res) => isYaniti(req, res, depoKuyrugu.durdur())));
+  app.post('/api/repo/is/temizle', wrap(async (req, res) => isYaniti(req, res, depoKuyrugu.temizle())));
 
   // Test otomasyonu bağlantısı (bkz. testauto.js): depo klasörü ve çalıştırma komutu
   app.get('/api/testauto/detect', wrap(async (req, res) => res.json(testauto.detect(String(req.query.dir || '')))));
