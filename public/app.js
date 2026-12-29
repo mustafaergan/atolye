@@ -177,20 +177,42 @@ const store = {
 };
 
 marked.setOptions({ gfm: true, breaks: false });
+// Yapay zekânın metni, okuduğu bir e-postadan ya da sayfadan gelen HTML'i de taşıyabilir. Biçim etiketleri kalır;
+// sayfanın parçası gibi davranabilecek (stil, form, düğme, id/class) ya da tıklanmadan dışarıya istek çıkaran
+// (uzak görsel, ses, video) içerik çıkarılır.
+const MD_CLEAN = {
+  FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'dialog', 'video', 'audio', 'source', 'track', 'picture'],
+  FORBID_ATTR: ['style', 'id', 'name', 'srcset', 'poster', 'background', 'action', 'formaction', 'command', 'commandfor', 'popovertarget', 'popovertargetaction'],
+  RETURN_DOM_FRAGMENT: true,
+};
+/** Markdown'ı temizlenmiş bir belge parçasına çevirir (parça sayfaya eklenene kadar hiçbir şey yüklenmez) */
+function cleanMarkdown(text) {
+  const frag = DOMPurify.sanitize(marked.parse(text || ''), MD_CLEAN);
+  const doc = frag.ownerDocument;
+  // class: yalnızca kod bloğunun dil adı kalır (Atölye'nin düğme ve kart sınıfları taklit edilemesin)
+  for (const n of frag.querySelectorAll('[class]')) {
+    const keep = [...n.classList].filter((c) => c.startsWith('language-'));
+    if (keep.length) n.className = keep.join(' '); else n.removeAttribute('class');
+  }
+  // input: yalnızca görev listesinin işaret kutusu
+  for (const i of frag.querySelectorAll('input')) {
+    if (i.getAttribute('type') === 'checkbox') i.setAttribute('disabled', ''); else i.remove();
+  }
+  // Uzak görsel kendiliğinden indirilmez (adresine eklenen veri dışarı gitmesin): yerine tıklanabilir bağlantı konur
+  for (const img of frag.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || '';
+    if (/^(data:image\/|blob:)/i.test(src)) continue;
+    const name = img.getAttribute('alt') || src;
+    const link = doc.createElement(/^https?:\/\//i.test(src) ? 'a' : 'span');
+    if (link.tagName === 'A') link.setAttribute('href', src);
+    link.textContent = T('Görsel: {name}', { name });
+    img.replaceWith(link);
+  }
+  for (const a of frag.querySelectorAll('a')) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); }
+  return frag;
+}
 function renderMarkdown(target, text) {
-  const html = DOMPurify.sanitize(marked.parse(text || ''));
-  if (isStore()) {
-    // Store sürümü dış adreslerden resim yüklemez (gizlilik; sunucu da CSP ile engeller): resmin yerine adresine giden
-    // bağlantı konur. Şablonun içi tarayıcıda etkisizdir, dönüştürme bitmeden hiçbir resim istenmez.
-    const t = document.createElement('template');
-    t.innerHTML = html;
-    for (const img of t.content.querySelectorAll('img')) {
-      const src = img.getAttribute('src') || '';
-      if (/^(https?:)?\/\//i.test(src)) img.replaceWith(el('a', { href: src, text: img.getAttribute('alt') || src }));
-    }
-    target.replaceChildren(t.content);
-  } else target.innerHTML = html;
-  for (const a of target.querySelectorAll('a')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+  target.replaceChildren(cleanMarkdown(text));
   // Orkestrasyon oturumunda master'ın yazdığı plan (JSON) kartta gösterilir: mesajdaki ham hâli kapalı gelir
   if (state.sessionOrkestra) for (const pre of target.querySelectorAll('pre')) {
     let plan = null;
@@ -209,6 +231,14 @@ function renderMarkdown(target, text) {
     };
     pre.append(btn);
   }
+}
+
+/** Kullanıcı bu bölümde bir alana yazıyor ya da metin seçmiş mi? (kendiliğinden yeniden çizimler bunu bozmasın) */
+function userBusyIn(root) {
+  const a = document.activeElement;
+  if (a && root.contains(a) && a.matches('input:not([type="checkbox"]):not([type="radio"]), textarea')) return true;
+  const s = window.getSelection();
+  return Boolean(s && !s.isCollapsed && root.contains(s.anchorNode));
 }
 
 function relPath(p) {
@@ -248,8 +278,14 @@ function append(node) {
   return node;
 }
 
+// "Atölye'yi yeniden başlatın" diyen iletilerin altında düğme çıkar (ör. .env'ye proxy eklendikten ya da yeni bir program
+// kurulduktan sonra); kullanıcı bunun nasıl yapıldığını bilmek zorunda kalmaz (bkz. restartAtolye)
+const RESTART_HINT = /Atölye'yi yeniden başlatın|restart Atölye\b/i;
+const restartButton = () => el('button', { type: 'button', class: 'btn', text: T('Atölye\'yi yeniden başlat'), onclick: () => restartAtolye() });
 function notice(text, kind = 'error') {
-  append(el('div', { class: `notice ${kind === 'info' ? 'info' : ''}`, text }));
+  const box = el('div', { class: `notice ${kind === 'info' ? 'info' : ''}`, text });
+  if (RESTART_HINT.test(String(text ?? ''))) box.append(el('div', { class: 'notice-actions' }, restartButton()));
+  append(box);
 }
 
 // Hatayla ya da bir sınırda biten tur: sebep ve "Devam et" düğmesi. Atölye'nin kendi motorunda /devam turu yeni bir istek
@@ -419,7 +455,7 @@ function toolResultText(content) {
 }
 
 function clip(text, max = 20000) {
-  return text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} karakter daha)` : text;
+  return text.length > max ? `${text.slice(0, max)}\n${T('… ({n} karakter daha)', { n: text.length - max })}` : text;
 }
 
 // ---------- WebSocket ----------
@@ -810,7 +846,7 @@ function applyEngineUi() {
 dom.engineBtn.addEventListener('click', () => toggleEngineMenu());
 // composedPath: menü yeniden çizilince tıklanan öğe belgeden kopmuş olabilir
 document.addEventListener('click', (e) => { if (!dom.engineMenu.hidden && !e.composedPath().includes(dom.engineWrap)) toggleEngineMenu(false); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dom.engineMenu.hidden) { toggleEngineMenu(false); dom.engineBtn.focus(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dom.engineMenu.hidden) { e.preventDefault(); toggleEngineMenu(false); dom.engineBtn.focus(); } }); // preventDefault: aynı Esc süren işi durdurmasın
 
 function rememberOpen() {
   remember({ open: { liveId: state.liveId, sessionId: state.sessionId, cwd: state.cwd, engine: state.sessionEngine, local: state.sessionLocal || null } });
@@ -943,7 +979,7 @@ function handleSdk(msg) {
       requestContext();
     } else if (msg.subtype === 'api_retry') {
       if (msg.partial_discarded) dropLiveStream();
-      setWorking(T('Gateway yanıt vermedi, yeniden deneniyor ({n}. deneme)…', { n: msg.attempt }));
+      setWorking(T('Model sunucusu yanıt vermedi, yeniden deneniyor ({n}. deneme)…', { n: msg.attempt }));
     } else if (msg.subtype === 'status' && msg.status === 'compacting') {
       setWorking(T('Konuşma özetleniyor…'));
     }
@@ -1248,7 +1284,7 @@ function renderResult(msg) {
   const contextFull = msg.is_error && CONTEXT_FULL.test(String(msg.result || ''));
   const secs = (msg.duration_ms / 1000).toFixed(1);
   const parts = [T('{n} sn', { n: secs })];
-  if (msg.num_turns) parts.push(T('{n} tur', { n: msg.num_turns }));
+  if (msg.num_turns) parts.push(msg.num_turns === 1 ? T('1 tur') : T('{n} tur', { n: msg.num_turns }));
   if (msg.total_cost_usd && showCost()) parts.push(`≈ $${msg.total_cost_usd.toFixed(3)}`);
   if (msg.subtype === 'success' && msg.is_error) {
     // API hatası zaten asistan metni olarak gösterildi
@@ -1399,10 +1435,10 @@ function renderContext() {
   ctx.btn.hidden = false;
   ctx.btn.className = `ctx-btn ${level}`;
   ctx.fill.setAttribute('stroke-dasharray', `${pct} 100`);
-  ctx.text.textContent = `%${pct}`;
+  ctx.text.textContent = T('%{p}', { p: pct });
   ctx.btn.title = T('Bağlam: {used} / {max} token (ayrıntı için tıklayın)', { used: fmtTokens(d.totalTokens), max: fmtTokens(max) });
 
-  ctx.big.textContent = `%${pct}`;
+  ctx.big.textContent = T('%{p}', { p: pct });
   ctx.sub.textContent = `${d.model || ''}${d.model ? ' · ' : ''}${T('{used} / {max} token', { used: fmtTokens(d.totalTokens), max: fmtTokens(max) })}`;
 
   const cats = (d.categories || []).filter((c) => c.kind !== 'deferred' && c.tokens > 0);
@@ -1416,7 +1452,7 @@ function renderContext() {
       el('span', { class: 'dot', style: `background:${c.kind === 'free' ? 'var(--surface-2)' : colorOf.get(c.name) || 'var(--border-strong)'}` }),
       el('span', { class: 'n', text: ctxName(c.name), title: c.name }),
       el('span', { class: 't', text: fmtTokens(c.tokens) }),
-      el('span', { class: 'p', text: `%${share(c.tokens).toFixed(1)}` }))));
+      el('span', { class: 'p', text: T('%{p}', { p: share(c.tokens).toFixed(1) }) }))));
 
   ctx.note.className = `ctx-note ${level}`;
   const notes = [];
@@ -1508,6 +1544,22 @@ const TOOL_LABEL = {
   Grep: T('Arama'), Glob: T('Dosya arama'), WebFetch: T('Web'), WebSearch: T('Web araması'), TodoWrite: T('Yapılacaklar'),
   Task: T('Alt ajan'), Agent: T('Alt ajan'), ExitPlanMode: T('Plan'), NotebookEdit: T('Not defteri'),
 };
+// Dosya araçlarında kartın etiketi duruma göre değişir: sürerken, bitince, yapılamadığında (reddedildi ya da hata).
+// Böylece izin beklenen ya da reddedilen bir yazma "Yazıldı" diye görünmez.
+const TOOL_STATE_LABEL = {
+  Read: ['Okunuyor', 'Okundu', 'Okunamadı'],
+  Write: ['Yazılıyor', 'Yazıldı', 'Yazılamadı'],
+  Edit: ['Düzenleniyor', 'Düzenlendi', 'Düzenlenemedi'],
+  MultiEdit: ['Düzenleniyor', 'Düzenlendi', 'Düzenlenemedi'],
+};
+/** state: 'running' | 'ok' | 'failed' */
+function toolLabel(name, state = 'ok') {
+  const s = TOOL_STATE_LABEL[name];
+  const at = state === 'running' ? 0 : state === 'failed' ? 2 : 1;
+  return s ? T(s[at]) : TOOL_LABEL[name] || name;
+}
+// İzin kartının başlığı: "… için izin gerekiyor" cümlesine uyan ad (dosya araçlarında yapılacak işin adı)
+const TOOL_ASK_LABEL = { Read: 'Dosya okuma', Write: 'Dosya yazma', Edit: 'Dosya düzenleme', MultiEdit: 'Dosya düzenleme', NotebookEdit: 'Not defteri düzenleme' };
 
 function toolSummary(name, input = {}) {
   switch (name) {
@@ -1533,7 +1585,8 @@ function toolSummary(name, input = {}) {
 function editPairs(name, input) {
   if (name === 'Edit') return [{ a: input.old_string ?? '', b: input.new_string ?? '' }];
   if (name === 'MultiEdit') return (input.edits || []).map((e) => ({ a: e.old_string ?? '', b: e.new_string ?? '' }));
-  if (name === 'Write') return [{ a: '', b: input.content ?? '' }];
+  // Dosyanın sonundaki satır sonu son satırı bitirir; ayrı (boş) bir satır olarak sayılmaz
+  if (name === 'Write') return [{ a: '', b: String(input.content ?? '').replace(/\r?\n$/, '') }];
   return null;
 }
 
@@ -1588,7 +1641,7 @@ function renderToolCard(block, fromHistory) {
     el('summary', {},
       el('span', { class: 't-state' }),
       el('span', { class: 't-icon' }, icon(toolIcon(name))),
-      el('span', { class: 't-name', text: TOOL_LABEL[name] || name }),
+      el('span', { class: 't-name', text: toolLabel(name, fromHistory ? 'ok' : 'running') }),
       el('span', { class: 't-summary', text: toolSummary(name, input) || '', title: toolSummary(name, input) || '' }),
       stat),
     body);
@@ -1604,6 +1657,8 @@ function applyToolResult(block, structured) {
   const denied = block.is_error && /permission|izin|reddet|denied|rejected|İptal|doesn't want/i.test(text);
   t.el.classList.remove('running');
   t.el.classList.add(denied ? 'denied' : block.is_error ? 'error' : 'ok');
+  const label = $('.t-name', t.el);
+  if (label) label.textContent = toolLabel(t.name, block.is_error ? 'failed' : 'ok');
   t.resultBox.replaceChildren();
   if (!block.is_error && /^(Edit|MultiEdit|Write|NotebookEdit)$/.test(t.name)) scheduleReview();
   if (t.name === 'TodoWrite' || (t.name === 'ExitPlanMode' && !block.is_error)) return;
@@ -1618,7 +1673,7 @@ function applyToolResult(block, structured) {
 // ---------- İzin kartları ----------
 function renderPermission(ev) {
   if (state.prompts.has(ev.id)) return; // kart zaten ekranda (yeniden gönderilen istek)
-  const { id, toolName, input = {}, title, decisionReason, blockedPath, canAlways, alwaysGroup, rememberHint } = ev;
+  const { id, toolName, input = {}, title, decisionReason, blockedPath, canAlways, alwaysGroup, alwaysDir, rememberHint } = ev;
   const card = el('div', { class: 'prompt-card', 'data-id': id });
 
   if (toolName === 'ExitPlanMode') {
@@ -1634,18 +1689,37 @@ function renderPermission(ev) {
           onclick: () => answer(id, { behavior: 'allow', nextMode: 'default' }) }),
         el('button', { class: 'btn ghost', type: 'button', text: T('Planlamaya devam et'),
           onclick: () => answer(id, { behavior: 'deny', message: T('Kullanıcı planı henüz onaylamadı; planlamaya devam et.') }) })));
+  } else if (toolName === 'ProjectMcpServers') {
+    // Projedeki .mcp.json (yerel motor): klonlanan bir depo bilgisayarda kendiliğinden komut çalıştırmasın diye sunucuları
+    // kullanıcı onaylamadan başlatılmaz; dosya değişince yeniden sorulur
+    const servers = Array.isArray(input.sunucular) ? input.sunucular : [];
+    put(card,
+      el('h3', {}, icon(ICONS.shield), T('Projedeki bağlantı sunucuları başlatılsın mı?')),
+      el('p', { class: 'why', text: T('Bu klasördeki .mcp.json aşağıdaki sunucuları bilgisayarınızda çalıştırmak istiyor. Depoya güveniyorsanız izin verin; dosya değişirse yeniden sorulur.') }),
+      input.dosya ? el('div', { class: 'diff-file', text: String(input.dosya) }) : null,
+      servers.map((s) => el('div', { class: 'mcp-approve' },
+        el('div', { class: 't-label', text: String(s?.ad ?? '') }),
+        el('pre', { class: 'out', text: String(s?.komut || s?.adres || '') }),
+        Array.isArray(s?.ortam) && s.ortam.length ? el('p', { class: 'why', text: T('Ortam değişkenleri: {names}', { names: s.ortam.join(', ') }) }) : null)),
+      el('div', { class: 'actions' },
+        el('button', { class: 'btn primary', type: 'button', text: T('İzin ver ve başlat'), onclick: () => answer(id, { behavior: 'allow' }) }),
+        el('button', { class: 'btn ghost', type: 'button', text: T('Başlatma'),
+          onclick: () => answer(id, { behavior: 'deny', message: T('Kullanıcı projedeki sunucuları başlatmadı') }) }),
+        el('span', { class: 'kbd', text: T('Enter izin ver') })));
   } else {
-    const heading = title || T('{tool} için izin gerekiyor', { tool: TOOL_LABEL[toolName] || toolName });
+    const heading = title ? T(title) : T('{tool} için izin gerekiyor', { tool: TOOL_ASK_LABEL[toolName] ? T(TOOL_ASK_LABEL[toolName]) : TOOL_LABEL[toolName] || toolName });
     const note = el('input', { type: 'text', placeholder: T("Reddederken yapay zekâya ne yapmasını istediğinizi yazın (isteğe bağlı)") });
-    put(card, 
+    put(card,
       el('h3', {}, icon(ICONS.shield), heading),
-      decisionReason ? el('p', { class: 'why', text: decisionReason }) : null,
+      decisionReason ? el('p', { class: 'why', text: T(decisionReason) }) : null,
       blockedPath ? el('p', { class: 'why', text: T('Erişilmek istenen yol: {path}', { path: blockedPath }) }) : null,
       permissionSubtitle(toolName, input),
       toolInputBody(toolName, input),
       el('div', { class: 'actions' },
         el('button', { class: 'btn primary', type: 'button', text: T('İzin ver'), onclick: () => answer(id, { behavior: 'allow' }) }),
         canAlways ? el('button', { class: 'btn', type: 'button', text: T(ALWAYS_LABEL[alwaysGroup] || 'Bu oturumda hep izin ver'),
+          // Çalışma klasörünün dışındaki yolda onay yalnızca o klasörü kapsar: hangi klasör olduğu düğmenin üzerinde okunur
+          ...(alwaysDir ? { title: alwaysDir } : {}),
           onclick: () => answer(id, { behavior: 'allow', always: true }) }) : null,
         el('button', { class: 'btn ghost', type: 'button', text: T('Reddet'),
           onclick: () => answer(id, { behavior: 'deny', message: note.value.trim() || undefined }) }),
@@ -1672,6 +1746,7 @@ function rememberRow(id, hint) {
 const ALWAYS_LABEL = {
   shell: 'Bu oturumda tüm komutlara izin ver',
   edits: 'Bu oturumda tüm düzenlemelere izin ver',
+  outside: 'Bu oturumda bu klasöre hep izin ver',
 };
 
 // Komutlarda komutun kendisi zaten kutuda gösterildiği için sadece açıklamayı yaz
@@ -1926,7 +2001,6 @@ function setModelValue(model) {
 
 dom.modeSelect.addEventListener('change', () => {
   const mode = dom.modeSelect.value;
-  if (state.work === 'agent') state.agentMode = mode;
   if (mode === 'bypassPermissions' && !confirm(T('İzinleri atla modunda {name} dosya düzenleme ve komut çalıştırma işlemlerini SORMADAN yapar. Emin misiniz?', { name: aiName() }))) {
     dom.modeSelect.value = state.mode;
     return;
@@ -1935,6 +2009,8 @@ dom.modeSelect.addEventListener('change', () => {
     dom.modeSelect.value = state.mode;
     return;
   }
+  // Uyarıda vazgeçilen seçim hatırlanmaz: yoksa yeni oturum ve akışlar "izinleri atla" ile açılırdı
+  if (state.work === 'agent') state.agentMode = mode;
   setMode(mode);
 });
 dom.modelSelect.addEventListener('change', () => {
@@ -1961,6 +2037,8 @@ function send() {
   }
   // Bağlam taşmışken /compact da aynı sınıra takılır ve takılıp kalır: gönderilmez, taşıma seçenekleri gösterilir
   if (/^\/compact\b/.test(text) && state.contextFull) { dom.input.value = ''; autoGrow(); offerContextRescue(); return; }
+  // Bağlantı kopukken gönderilmez: yazılan mesaj, ekler ve aktarılacak özet silinmesin (bağlanınca yeniden denenir)
+  if (!(state.busy && state.liveId) && state.ws?.readyState !== WebSocket.OPEN) { notice(T('Sunucuya bağlı değil. Yeniden bağlanılıyor…')); return; }
   const attachments = state.attachments;
   dom.input.value = '';
   state.attachments = [];
@@ -2131,11 +2209,15 @@ function escStop() {
 }
 
 document.addEventListener('keydown', (e) => {
+  // Açık bir pencerede (Ayarlar, Bağlantılar, klasör seçimi…) basılan tuş o pencereye aittir; başka bir Esc işleyicisi
+  // tuşu kullandıysa da (motor menüsü, arama kutusu) arkadaki izin kartı yanıtlanmaz, süren iş durdurulmaz
+  if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
   const inField = e.target.matches?.('input, textarea, select');
   const p = activePrompt();
   if (e.key === 'Escape') {
     if (!dom.popup.hidden) return hidePopup();
     if (!ctx.pop.hidden) { ctx.pop.hidden = true; return; }
+    if (!$('#linkMultiPop').hidden) return; // bağlantı seçme kutusu kendi işleyicisiyle kapanır
     // Esc onay kartını reddetmez (yanlışlıkla basılıyordu); süren turu da ancak art arda iki basışta durdurur
     if (state.busy) escStop();
   } else if (e.key === 'Enter' && p && !inField && !$('.q-block', p.card) && !e.target.closest?.('button')) {
@@ -2168,17 +2250,29 @@ const fileData = (file) => new Promise((resolve, reject) => {
   reader.onerror = () => reject(reader.error);
   reader.readAsDataURL(file);
 });
+// Bir mesajın ekleri toplamda bu kadar olabilir: sunucu daha büyük mesajı hiç okumadan bağlantıyı kapatır (bkz.
+// server.js WS_MAX_PAYLOAD); kullanıcı nedenini göremez, yazdığı mesaj da gitmez
+const MAX_ATTACH_TOTAL = 100 * 1024 * 1024;
+let attachPending = 0; // okunmakta olan dosyaların baytı (birlikte seçilen dosyalar da sayılsın)
+const attachedBytes = () => state.attachments.reduce((n, a) => n + Math.floor((a.data?.length || 0) * 0.75), 0) + attachPending;
 function addImageFile(file) {
   const image = file.type.startsWith('image/');
   if (image && file.size > 5 * 1024 * 1024) return notice(T("{name} 5 MB'tan büyük, eklenmedi.", { name: file.name }));
   if (!image && file.size > 10 * 1024 * 1024) return notice(T("{name} 10 MB'tan büyük, eklenmedi.", { name: file.name }));
   if (!image && !file.size) return;
+  if (attachedBytes() + file.size > MAX_ATTACH_TOTAL) return notice(T("Ekler toplamda 100 MB'ı geçemez; {name} eklenmedi.", { name: file.name }));
+  attachPending += file.size;
   const reader = new FileReader();
   reader.onload = () => {
+    attachPending -= file.size;
     const url = reader.result;
     const data = String(url).split(',')[1] || '';
     state.attachments.push(image ? { mediaType: file.type, data, url } : { file: true, name: file.name, size: file.size, data });
     renderAttachments();
+  };
+  reader.onerror = () => {
+    attachPending -= file.size;
+    notice(T('{name} okunamadı, eklenmedi.', { name: file.name }));
   };
   reader.readAsDataURL(file);
 }
@@ -2192,11 +2286,22 @@ $('#attachBtn').onclick = () => dom.fileInput.click();
 dom.fileInput.onchange = () => { [...dom.fileInput.files].forEach(addImageFile); dom.fileInput.value = ''; };
 dom.input.addEventListener('paste', (e) => {
   const files = [...(e.clipboardData?.files || [])];
-  if (files.length) { e.preventDefault(); files.forEach(addImageFile); }
+  // Excel hücresi gibi kopyalarda panoda metnin yanında bir de görseli olur: metin varsa metin yapıştırılır
+  if (files.length && !e.clipboardData.getData('text/plain')) { e.preventDefault(); files.forEach(addImageFile); }
 });
 for (const ev of ['dragenter', 'dragover']) dom.composer.addEventListener(ev, (e) => { e.preventDefault(); dom.composer.classList.add('drag'); });
 for (const ev of ['dragleave', 'drop']) dom.composer.addEventListener(ev, () => dom.composer.classList.remove('drag'));
 dom.composer.addEventListener('drop', (e) => { e.preventDefault(); [...e.dataTransfer.files].forEach(addImageFile); });
+// Dosya mesaj kutusunun dışına bırakılırsa tarayıcı sayfayı o dosyaya götürür (yazılanlar ve ekran kaybolur): engellenir,
+// dosya eke alınır. Dosya seçme alanına bırakma ve açık pencereler bundan etkilenmez.
+for (const ev of ['dragover', 'drop']) {
+  window.addEventListener(ev, (e) => {
+    if (![...(e.dataTransfer?.types || [])].includes('Files') || e.target.closest?.('input[type="file"]')) return;
+    const handled = e.defaultPrevented; // mesaj kutusu kendi bırakmasını zaten aldı
+    e.preventDefault();
+    if (ev === 'drop' && !handled && !document.querySelector('dialog[open]')) [...e.dataTransfer.files].forEach(addImageFile);
+  });
+}
 
 // ---------- / komutları ve @ dosyaları ----------
 const popup = { items: [], sel: 0, kind: null, range: null };
@@ -2206,6 +2311,7 @@ async function updatePopup() {
   const v = dom.input.value;
   const caret = dom.input.selectionStart;
   const before = v.slice(0, caret);
+  const req = ++fileReq; // geç gelen dosya listesi, bu arada değişen metnin üzerine açılmasın
 
   const slash = before.match(/^\/(\S*)$/);
   if (slash) {
@@ -2221,7 +2327,6 @@ async function updatePopup() {
   const at = before.match(/(^|\s)@([^\s@]*)$/);
   if (at) {
     const start = caret - at[2].length - 1;
-    const req = ++fileReq;
     const files = await fetch(`/api/fs/files?dir=${encodeURIComponent(state.cwd)}&q=${encodeURIComponent(at[2])}`).then((r) => r.json()).catch(() => []);
     if (req !== fileReq) return;
     return showPopup('file', files.map((f) => ({ label: f, insert: `@${f} ` })), [start, caret]);
@@ -2237,7 +2342,7 @@ function showPopup(kind, items, range) {
       el('span', { class: 'n', text: it.label }), it.desc ? el('span', { class: 'd', text: it.desc }) : null)));
   dom.popup.hidden = false;
 }
-function hidePopup() { dom.popup.hidden = true; popup.items = []; }
+function hidePopup() { fileReq++; dom.popup.hidden = true; popup.items = []; }
 function pick(i) {
   const it = popup.items[i];
   if (!it) return;
@@ -2258,7 +2363,7 @@ function popupKey(e) {
     dom.popup.children[popup.sel]?.scrollIntoView({ block: 'nearest' });
     return true;
   }
-  if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(popup.sel); return true; }
+  if ((e.key === 'Enter' && !e.isComposing) || e.key === 'Tab') { e.preventDefault(); pick(popup.sel); return true; }
   return false;
 }
 
@@ -2378,8 +2483,13 @@ function setDirArchived(dir, on) {
 }
 
 /** Projeyi listeye ekler; yeni eklendiyse true döner. */
-function addProject(dir, { load = true } = {}) {
+// Bu pencerede listeden kaldırılan klasörler: içinde çalışan oturum var diye kendiliğinden (auto) geri eklenmez;
+// kullanıcı klasörü yeniden eklerse ya da içinde oturum açarsa geri gelir
+const removedProjects = new Set();
+function addProject(dir, { load = true, auto = false } = {}) {
   if (!dir || state.projects.some((p) => samePath(p, dir))) return false;
+  if (auto && removedProjects.has(pathKey(dir))) return false;
+  removedProjects.delete(pathKey(dir));
   state.projects = withGeneralFirst([...state.projects, dir]);
   if (!isGeneral(dir)) api('/api/state/projects', { op: 'add', dir }).catch(() => {});
   if (load) loadSessions(dir);
@@ -2401,6 +2511,7 @@ function removeProject(dir) {
   }
   state.projects = state.projects.filter((p) => !samePath(p, dir));
   state.archivedDirs.delete(pathKey(dir));
+  removedProjects.add(pathKey(dir));
   api('/api/state/projects', { op: 'remove', dir }).catch(() => {});
   if (samePath(dir, state.selectedProject) && !samePath(dir, state.cwd)) selectProject(state.cwd, { render: false });
   if (samePath(dir, state.cwd)) {
@@ -2416,6 +2527,9 @@ async function loadSessions(dir = state.cwd) {
     list = await fetch(`/api/sessions?dir=${encodeURIComponent(dir)}&lang=${getLang()}`).then((r) => r.json());
     if (!Array.isArray(list)) throw new Error(list?.error || T('Liste alınamadı'));
   } catch (err) {
+    // Sunucu yeniden başlarken gelen anlık hata listeyi boşaltmasın: eldeki liste kalır (boş liste "oturumu yok" demektir
+    // ve klasör sorulmadan kaldırılabilir hâle gelir)
+    if (state.sessionsByDir.has(pathKey(dir))) return;
     list = [];
     notice(T('{folder} oturumları yüklenemedi: {error}', { folder: folderOf(dir), error: err.message }));
   }
@@ -2459,7 +2573,7 @@ function onLiveList(sessions) {
   const now = new Set(sessions.map((r) => `${r.liveId}:${r.sessionId}:${r.busy}`));
   for (const r of prev) if (!now.has(`${r.liveId}:${r.sessionId}:${r.busy}`)) refreshDirSoon(r.cwd);
   for (const r of sessions) {
-    if (addProject(r.cwd)) continue;
+    if (addProject(r.cwd, { auto: true })) continue;
     if (r.sessionId && !sessionsOf(r.cwd).some((s) => s.id === r.sessionId)) refreshDirSoon(r.cwd);
   }
   renderSessions();
@@ -2555,7 +2669,7 @@ function sessionRow(s, { archive = false } = {}) {
 }
 
 function renderSessions() {
-  for (const r of state.running) addProject(r.cwd);
+  for (const r of state.running) addProject(r.cwd, { auto: true });
   if (state.cwd) addProject(state.cwd);
 
   dom.sessionList.replaceChildren(...state.projects.filter((dir) => !isArchivedDir(dir)).map(projectGroup), ...archiveSection());
@@ -3103,6 +3217,8 @@ function renderTeach(text = '', keepFiles = false) {
     const { engine, local, cwd, model } = sessionRef();
     const r = await api(`/api/commands/compile?lang=${getLang()}`, { description: desc.value, engine, local, cwd, model, files: teachFiles.map(({ name, data }) => ({ name, data })) }).catch((e) => ({ ok: false, error: e.message }));
     go.disabled = false;
+    // Derleme dakikalar sürebilir: kullanıcı pencereyi kapattıysa ya da başka bir ekrana geçtiyse sonuç araya girmez
+    if (!commandsDlg.open || !go.isConnected) return;
     if (!r.ok) { result.className = 'links-result err'; result.textContent = r.error || T('Derlenemedi'); return; }
     openCommands('edit', { ...r.command, description: desc.value, hadFiles: teachFiles.length > 0 });
   };
@@ -3273,7 +3389,8 @@ function renderSettings() {
     return;
   }
   const parts = { izinler: settingsIzinler, app: settingsApp, kisisel: settingsKisisel, claude: settingsClaude, copilot: settingsCopilot, local: settingsLocal, motorlar: settingsMotorlar, orkestra: settingsOrkestra, mcp: settingsMcp, skills: settingsSkills, proxy: settingsProxy, sessions: settingsSessions, backup: settingsBackup, benefit: settingsBenefit }[settingsUi.tab]();
-  body.replaceChildren(...[...parts.flat(), settingsUi.note && sNote(settingsUi.note.text, settingsUi.note.kind)].filter(Boolean));
+  body.replaceChildren(...[...parts.flat(), settingsUi.note && sNote(settingsUi.note.text, settingsUi.note.kind),
+    settingsUi.note && RESTART_HINT.test(String(settingsUi.note.text)) && el('div', { class: 'links-actions' }, restartButton())].filter(Boolean));
   // Başlık içerikten sonra çizilir: bölüm çizilirken okunan durum (Proxy kurulu mu) başlıkta da görünsün
   drawRailHead($('#settingsHead'), { group: settingGroups().find(([, ids]) => ids.includes(settingsUi.tab))?.[0], title: settingName(settingsUi.tab), state: settingState(settingsUi.tab) });
   $('#settingsNote').textContent = SETTINGS_FOOT[settingsUi.tab]?.() || '';
@@ -3307,6 +3424,7 @@ function settingsApp() {
     el('div', { class: 'links-actions' },
       el('span', { class: 'settings-version', text: T('Atölye sürümü: {v}', { v: d.version || '?' }) }),
       el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Yeniden başlat'), onclick: () => { settingsDlg.close(); restartAtolye(); } }),
       rollbackButton()),
     ...settingsGecis(),
   ];
@@ -3327,6 +3445,7 @@ function settingsApp() {
       el('span', { class: 'settings-version', text: T('Atölye sürümü: {v}', { v: d.version || '?' }) }),
       // Store paketini Store günceller: elle denetim düğmesi burada da gösterilmez
       !isStore() && el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
+      el('button', { type: 'button', class: 'btn ghost', text: T('Yeniden başlat'), onclick: () => { settingsDlg.close(); restartAtolye(); } }),
       rollbackButton()),
     ...settingsGecis(),
   ];
@@ -4339,9 +4458,15 @@ function settingsSessions() {
   const keep = () => { u.days = days.value; u.before = before.value; };
   const body = () => (u.mode === 'days' ? { days: Number(days.value) } : { before: before.value });
   const del = el('button', { type: 'button', class: 'btn danger', text: T('{n} oturumu sil', { n: u.preview?.count || 0 }) });
+  // Silme, önizlemesi gösterilen ölçütle yapılır; ölçüt değiştirilirse önizleme (ve silme düğmesi) geçersiz olur:
+  // yoksa "3 oturumu sil" düğmesi, sonradan yazılan daha kısa süreye göre çok daha fazlasını silerdi
+  const stale = () => { if (u.preview) { u.preview = null; del.remove(); } };
+  days.oninput = stale;
+  before.oninput = stale;
   del.onclick = async () => {
+    if (!u.preview?.body) return;
     if (!del.dataset.sure) { del.dataset.sure = '1'; del.textContent = T('Emin misiniz? Geri alınamaz'); return; }
-    const r = await sCall('/api/sessions/cleanup', { ...body(), apply: true });
+    const r = await sCall('/api/sessions/cleanup', { ...u.preview.body, apply: true });
     u.preview = null;
     if (r.ok) { loadAllSessions(); settingsUi.usage = null; }
     setNote(r.ok ? T('{n} oturum silindi.', { n: r.deleted }) : r.error, r.ok ? 'ok' : 'err');
@@ -4354,8 +4479,9 @@ function settingsSessions() {
     el('div', { class: 'links-actions' },
       el('button', { type: 'button', class: 'btn', text: T('Kaç oturum silinecek?'), onclick: async () => {
         keep();
-        const r = await sCall('/api/sessions/cleanup', body());
-        u.preview = r.ok ? r : null;
+        const asked = body();
+        const r = await sCall('/api/sessions/cleanup', asked);
+        u.preview = r.ok ? { ...r, body: asked } : null;
         setNote(r.ok ? (r.count ? T('{n} oturum silinecek, {size} yer açılacak. Örnekler: {list}', { n: r.count, size: diskSize(r.bytes || 0), list: r.sample.map((s) => `${s.title} (${folderOf(s.cwd)}, ${timeAgo(s.lastModified)})`).join(' · ') }) : T('Bu ölçüte uyan oturum yok.')) : r.error, r.ok ? '' : 'err');
       } }),
       u.preview?.count ? del : null),
@@ -4543,7 +4669,13 @@ function settingsBackup() {
   }
   if (!yedekUi.boyut) {
     yedekUi.boyut = { okunuyor: true };
-    fetch('/api/yedek/boyut').then((r) => r.json()).catch(() => null).then((b) => { yedekUi.boyut = b?.ok ? b : { okunamadi: true }; if (yedekAcik() && !yedekUi.durum?.is?.suruyor) renderSettings(); });
+    // Boyut gelince sekme yeniden çizilir; kullanıcı o sırada anahtarı yazıyorsa çizim, yazması bitene kadar bekler
+    const ciz = () => {
+      if (!yedekAcik() || yedekUi.durum?.is?.suruyor) return;
+      if (userBusyIn($('#settingsDialog'))) return void setTimeout(ciz, 1500);
+      renderSettings();
+    };
+    fetch('/api/yedek/boyut').then((r) => r.json()).catch(() => null).then((b) => { yedekUi.boyut = b?.ok ? b : { okunamadi: true }; ciz(); });
   }
   const is = d.is?.suruyor ? d.is : null;
   const klasorDegeri = yedekUi.klasor ?? d.klasor;
@@ -4740,7 +4872,9 @@ function benefitHtml(md) {
     + 'h1{font-size:26px;margin-bottom:4px}h2{font-size:19px;margin-top:28px;border-bottom:1px solid #ddd;padding-bottom:4px}'
     + 'table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #ddd;padding:6px 10px;text-align:left;vertical-align:top}'
     + 'th{background:#f5f5f5}em{color:#666}@media print{body{margin:0}}';
-  return `<!doctype html><html lang="${getLang()}"><head><meta charset="utf-8"><title>${T('Atölye Fayda Analizi')}</title><style>${css}</style></head><body>${DOMPurify.sanitize(marked.parse(md))}</body></html>`;
+  const body = document.createElement('template');
+  body.content.append(cleanMarkdown(md));
+  return `<!doctype html><html lang="${getLang()}"><head><meta charset="utf-8"><title>${T('Atölye Fayda Analizi')}</title><style>${css}</style></head><body>${body.innerHTML}</body></html>`;
 }
 function settingsBenefit() {
   const st = benefitUi.status;
@@ -4849,7 +4983,7 @@ function renderSearch(results, q) {
         el('span', { class: 's-title', text: r.title }),
         el('span', { class: 'search-meta', text: `${folderOf(r.cwd)} · ${engineLabel(r.engine)} · ${timeAgo(r.lastModified)}${r.count > 1 ? ` · ${T('{n} yerde', { n: r.count })}` : ''}${isArchived(r.id) || isArchivedDir(r.cwd) ? ` · ${T('arşivde')}` : ''}` }),
         r.snippet && el('span', { class: 'search-snip' }, r.snippet.before, el('mark', { text: r.snippet.match }), r.snippet.after));
-      item.onclick = () => openSession({ sessionId: r.id, cwd: r.cwd, engine: r.engine });
+      item.onclick = () => openSession({ sessionId: r.id, cwd: r.cwd, engine: r.engine, local: r.local });
       return item;
     }));
 }
@@ -4863,7 +4997,7 @@ $('#searchInput').addEventListener('input', () => {
     if (seq === searchUi.seq) renderSearch(r.results || [], q);
   }, 350);
 });
-$('#searchInput').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('#searchInput').value = ''; searchUi.seq++; renderSearch(null); } });
+$('#searchInput').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); $('#searchInput').value = ''; searchUi.seq++; renderSearch(null); } }); // stopPropagation: aramayı temizleyen Esc süren işi durdurmasın
 
 // ---------- Sürükle-bırak ile sıralama (klasörler ve sohbetler) ----------
 // Bir klasör başka bir klasörün, bir sohbet aynı klasördeki başka bir sohbetin üstüne ya da altına bırakılır.
@@ -5004,7 +5138,8 @@ function reviewFile(f) {
   }
   const note = f.skip === 'ikili' ? T('İkili dosya: fark gösterilemiyor.')
     : f.skip ? T('Dosya çok büyük: fark gösterilemiyor.')
-    : add + del === 0 ? T('Yalnızca dosya sonundaki satır sonu değişti.') : '';
+    : add + del > 0 ? ''
+    : f.status === 'degisti' ? T('Yalnızca dosya sonundaki satır sonu değişti.') : T('Dosya boş.');
   const card = el('details', { class: 'rv-file' },
     el('summary', { title: f.file },
       icon(ICONS.chevron),
@@ -5138,7 +5273,10 @@ function folderDialogText(title, ok) {
   dlg.querySelector('h2').textContent = title;
   $('#folderChoose').textContent = ok;
 }
-function openFolderDialog() { folderPick = null; folderDialogText(T('Proje klasörü ekle'), T('Ekle ve yeni oturum aç')); browse(state.cwd); renderPlaces(); dlg.showModal(); }
+// returnValue önceki kapanıştan kalır ve Esc onu değiştirmez: sıfırlanmazsa bir kez "Ekle" denildikten sonra Esc de ekler
+function showFolderDialog() { dlg.returnValue = ''; dlg.showModal(); }
+// Klasörsüz sohbetteyken Atölye'nin kendi veri klasöründen (~/.atolye/genel) değil, kullanıcının ev klasöründen açılır
+function openFolderDialog() { folderPick = null; folderDialogText(T('Proje klasörü ekle'), T('Ekle ve yeni oturum aç')); browse(isGeneral(state.cwd) ? '~' : state.cwd); renderPlaces(); showFolderDialog(); }
 /** Klasör seçtirir; seçilen yolu, vazgeçilirse null döndürür */
 function pickFolder({ start = '', title, ok }) {
   return new Promise((resolve) => {
@@ -5146,7 +5284,7 @@ function pickFolder({ start = '', title, ok }) {
     folderDialogText(title, ok);
     browse(start);
     renderPlaces();
-    dlg.showModal();
+    showFolderDialog();
   });
 }
 $('#folderBtn').onclick = openFolderDialog;
@@ -5581,7 +5719,11 @@ function withLinkHint(text) {
   // Birden fazla bağlantı: her birinin notu eklenir ve yapay zekâdan sonuçları birleştirmesi istenir
   return `${text}\n\n${T('(Bu soruda {n} bağlantı birlikte seçili: {names}. Gerekiyorsa hepsinden veri topla, sonuçları bağlantılar arasında ilişkilendir ve tek bir özet hâlinde sun.)', { n: activeLinks.length, names: linkNames(activeLinks) })}\n${activeLinks.map((id) => withOneLinkHint('', id).trim()).join('\n')}`;
 }
-function withOneLinkHint(text, activeLink) {
+/**
+ * engine ve all: notun yazıldığı oturumun motoru ve birlikte seçili bağlantılar. Verilmezse açık oturumunki geçerlidir;
+ * iş ve akış adımı kaydedilirken o işin/adımın kendi motoru ve bağlantıları verilir (bkz. jobLinkHint).
+ */
+function withOneLinkHint(text, activeLink, { engine = currentEngine(), all = activeLinks } = {}) {
   if (!activeLink || isSlash(text)) return text; // komutlara not eklenmez
   // Veri mesaja zaten eklendiyse yapay zekânın araç aramasına gerek yok
   if (text.includes(T('[veri sonu]'))) return text;
@@ -5594,8 +5736,8 @@ function withOneLinkHint(text, activeLink) {
   if (activeLink === 'chrome') return `${text}\n\n${chromeHint()}`;
   const br = links.status?.services?.tarayici;
   // Fikirhane bağlantısı açıkken tarayıcı işlerinde önce ona sorulur (Fikirhane ayrıca seçiliyse not onun satırında gelir)
-  const fk = activeLink === 'fikirhane' || (activeLink === 'tarayici' && links.status?.services?.fikirhane?.connected && !activeLinks.includes('fikirhane')) ? `\n${fikirhaneHint()}` : '';
-  if (activeLink === 'tarayici' && currentEngine() === 'copilot' && br?.library) {
+  const fk = activeLink === 'fikirhane' || (activeLink === 'tarayici' && links.status?.services?.fikirhane?.connected && !all.includes('fikirhane')) ? `\n${fikirhaneHint()}` : '';
+  if (activeLink === 'tarayici' && engine === 'copilot' && br?.library) {
     return `${text}\n\n${T('(Tarayıcı araçları (browser_navigate vb.) bu oturumda varsa onları kullan. Yoksa yeni bir kütüphane KURMA: Playwright bu bilgisayarda kurulu. Bir Node.js betiği yazıp çalıştır; kütüphane: require("{library}"), tarayıcı: chromium.launch({ channel: "{channel}", headless: {headless} }). Ekran görüntülerini çalışma klasörüne kaydet ve ne gördüğünü anlat.)', { library: br.library.replace(/\\/g, '/'), channel: br.browser, headless: String(Boolean(br.headless)) })}${fk}`;
   }
   const tc = activeLink === 'tomcat' ? ` ${tomcatHint()}` : activeLink === 'tempo' ? ` ${tempoHint()}` : '';
@@ -5772,6 +5914,7 @@ function renderLinks() {
       if (!res.ok) return show({ ok: false, error: data.error });
       await loadLinks();
       await runTest();
+    } catch (e) { show({ ok: false, error: e.message }); // sunucuya ulaşılamadı: sessizce geçilmesin
     } finally { saveBtn.disabled = false; }
   } });
   const removeBtn = el('button', { class: 'btn ghost', type: 'button', text: T('Bağlantıyı kaldır'), onclick: async () => {
@@ -6416,7 +6559,7 @@ async function jobFromSession(note = '') {
   if (!sessionReady()) return blank();
   const run = ++fromSessionRun;
   // İşi yapacak yapay zekâ: konuşmayı yürüten motor (eklenen motorlar işlerde kullanılamaz: ilk uygun motor seçilir)
-  const opts = engineOptions().filter((o) => o.engine !== 'acp');
+  const opts = jobEngineOptions();
   const own = opts.find((o) => o.key === activeEngineKey()) || opts.find((o) => o.engine !== 'copilot' || state.engines.copilot?.available) || opts[0];
   const choices = own ? jobLinkChoices(own.engine) : [];
   const stage = (...kids) => {
@@ -6460,15 +6603,19 @@ function jobLinkChoices(engine) {
   const tabs = engine === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs;
   return Object.entries(links.status?.services || {}).filter(([id, s]) => s.connected && LINKS[id] && tabs.includes(id)).map(([id]) => id);
 }
-/** Mesajın sonuna eklenecek bağlantı notları (normal gönderimdekiyle aynı) */
-function jobLinkHint(ids) {
+/** Mesajın sonuna eklenecek bağlantı notları (normal gönderimdekiyle aynı); engine: işi ya da adımı yapacak motor */
+function jobLinkHint(ids, engine) {
   if (!ids.length) return '';
-  const hints = ids.map((id) => withOneLinkHint('', id).trim()).filter(Boolean).join('\n');
+  // Not, açık oturumun değil işin kendi motoruna ve kendi bağlantılarına göre yazılır
+  const hints = ids.map((id) => withOneLinkHint('', id, { engine, all: ids }).trim()).filter(Boolean).join('\n');
   return ids.length < 2 ? hints : `${T('(Bu soruda {n} bağlantı birlikte seçili: {names}. Gerekiyorsa hepsinden veri topla, sonuçları bağlantılar arasında ilişkilendir ve tek bir özet hâlinde sun.)', { n: ids.length, names: linkNames(ids) })}\n${hints}`;
 }
 
+/** İşlerde seçilebilen motorlar: eklenen (ACP) motorlar zamanlanmış işlerde kullanılamaz, sunucu reddeder */
+const jobEngineOptions = () => engineOptions().filter((o) => o.engine !== 'acp');
+
 function editJob(job) {
-  const opts = engineOptions();
+  const opts = jobEngineOptions();
   const first = opts.find((o) => o.key === activeEngineKey()) || opts[0];
   jobsUi.form = job
     ? { ...job, codeDir: job.codeDir || '', key: job.engine === 'yerel' ? `yerel:${job.local}` : job.engine, links: [...job.links], days: [...job.days], times: [...job.times] }
@@ -6492,7 +6639,7 @@ function jobModelChoices(o) {
 function renderJobForm() {
   const f = jobsUi.form;
   $('#jobsTitle').textContent = f.id ? T('İşi düzenle') : T('Yeni zamanlanmış iş');
-  const opts = engineOptions();
+  const opts = jobEngineOptions();
   const engineOf = () => opts.find((o) => o.key === f.key) || { engine: 'copilot' };
   const step = (n, title, ...kids) => el('div', { class: 'job-step' }, el('div', { class: 'job-step-title' }, el('span', { class: 'job-step-n', text: String(n) }), el('span', { text: title })), ...kids);
 
@@ -6605,7 +6752,7 @@ async function saveJob() {
   if (f.work === 'agent' && previous?.work !== 'agent'
     && !confirm(T('Agent kipinde bu iş, siz başında değilken hiçbir işlemde izin sormadan dosya düzenleyebilir, silebilir ve komut çalıştırabilir. Bu riskleri kabul ediyor musunuz?'))) return;
   const body = {
-    id: f.id || undefined, name: f.name, engine: o?.engine, local: o?.local || null, links: f.links, linkHint: jobLinkHint(f.links),
+    id: f.id || undefined, name: f.name, engine: o?.engine, local: o?.local || null, links: f.links, linkHint: jobLinkHint(f.links, o?.engine),
     model: f.model || '', effort: f.effort || '',
     prompt: f.prompt, cwd: f.cwd, codeDir: f.codeDir || '', work: f.work, days: f.days, times: f.times.filter(Boolean), enabled: f.enabled !== false,
   };
@@ -6947,8 +7094,11 @@ function flowError(r) {
 
 // ----- Çalıştırma işlemleri -----
 /** decision: dallı adımda kullanıcının seçtiği dalın sırası (-1: hiçbiri); verilmezse yapay zekânın kararı geçerlidir */
+const flowBusy = new Set(); // yanıtı beklenen başlatma ve onaylar: çift tıklama aynı işi iki kez yaptırmasın
 async function approveFlow(id, output, decision) {
-  const r = await sCall(`/api/flow-runs/${id}/approve`, { ...(typeof output === 'string' ? { output } : {}), ...(Number.isInteger(decision) ? { decision } : {}) });
+  if (flowBusy.has(id)) return false;
+  flowBusy.add(id);
+  const r = await sCall(`/api/flow-runs/${id}/approve`, { ...(typeof output === 'string' ? { output } : {}), ...(Number.isInteger(decision) ? { decision } : {}) }).finally(() => flowBusy.delete(id));
   applyFlowRun(r.run);
   if (!r.ok) { notice(flowError(r)); return false; }
   openFlowStep(r.run, flowAt(r.run));
@@ -6971,8 +7121,11 @@ async function removeFlowRun(run) {
   if (!r.ok) notice(flowError(r));
 }
 async function startFlow(flow, inputs) {
+  // İlk adımın oturumu açılana kadar yanıt gelmez; bu sırada ikinci tıklama ya da Enter akışı bir kez daha başlatmasın
+  if (flowBusy.has(flow.id)) return;
+  flowBusy.add(flow.id);
   // Agent adımları, kullanıcının bu pencerede en son seçtiği izin moduyla çalışır (her adım kendi oturumunda yeniden sormasın)
-  const r = await sCall(`/api/flows/${flow.id}/run`, { inputs, mode: state.agentMode });
+  const r = await sCall(`/api/flows/${flow.id}/run`, { inputs, mode: state.agentMode }).finally(() => flowBusy.delete(flow.id));
   applyFlowRun(r.run);
   if (!r.ok) {
     flowsUi.error = flowError(r);
@@ -7246,7 +7399,7 @@ function renderFlowStart() {
     ...fields,
     flowsUi.error ? sNote(flowsUi.error, 'err') : null,
     el('div', { class: 'links-actions' },
-      el('button', { class: 'btn primary', type: 'button', text: T('Akışı başlat'), onclick: () => startFlow(flow, values) }),
+      el('button', { class: 'btn primary', type: 'button', text: T('Akışı başlat'), onclick: (e) => { e.currentTarget.disabled = true; startFlow(flow, values); } }),
       el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { flowsUi.view = 'list'; flowsUi.error = ''; renderFlows(); } })),
   ].filter(Boolean));
 }
@@ -7443,7 +7596,8 @@ function ensureFlowKeys(f) {
  * bekleme adımları atlanır).
  */
 function fixFlowSteps(f) {
-  const ahead = (i, to) => !to || to === FLOW_END || f.steps.some((s, n) => n > i && s.key && s.key === to);
+  // Hemen sonraki adımı gösteren hedef de "sıradaki adım"a döner: listede ayrı bir seçenek olarak sunulmaz (kutu boş görünürdü)
+  const ahead = (i, to) => !to || to === FLOW_END || f.steps.some((s, n) => n > i + 1 && s.key && s.key === to);
   f.steps.forEach((s, i) => {
     if (!ahead(i, s.next)) s.next = '';
     for (const r of s.routes) if (!ahead(i, r.to)) r.to = '';
@@ -8051,7 +8205,7 @@ async function saveFlow(run) {
       if (flowIsWait(s)) return { key: s.key || undefined, name: s.name, wait: s.wait, next: s.next || undefined };
       const o = opts.find((x) => x.key === s.ekey);
       return {
-        key: s.key || undefined, name: s.name, engine: o?.engine, local: o?.local || null, work: s.work, links: s.links, linkHint: jobLinkHint(s.links), prompt: s.prompt, session: s.session, gate: s.gate,
+        key: s.key || undefined, name: s.name, engine: o?.engine, local: o?.local || null, work: s.work, links: s.links, linkHint: jobLinkHint(s.links, o?.engine), prompt: s.prompt, session: s.session, gate: s.gate,
         // Boş bırakılmış dal satırı gönderilmez; hedefi seçilmiş ama durumu yazılmamış dal sunucuda hata verir
         next: s.next || undefined, routes: s.routes.filter((r) => r.when.trim() || r.to).map((r) => ({ when: r.when, to: r.to })),
       };
@@ -8609,6 +8763,7 @@ function renderTempoTab() {
       await fetch('/api/tempo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ notes: tempoUi.notes }) });
       await loadLinks();
       await testNow();
+    } catch (e) { show({ ok: false, text: e.message });
     } finally { saveBtn.disabled = false; }
     if (links.tab === 'tempo') { const keep = tempoUi.result; renderLinks(); show(keep); }
   };
@@ -8963,7 +9118,7 @@ function renderTestTab() {
 
 // ---------- Tarayıcı bağlantısı ----------
 // Yapay zekânın bir tarayıcıyı sürmesi için Playwright MCP sunucusu kurulur ve CLI ayarlarına yazılır.
-LINKS.tarayici = { name: 'Tarayıcı', custom: true };
+LINKS.tarayici = { name: T('Tarayıcı'), custom: true };
 LINK_TOOLS.tarayici = 'browser_navigate, browser_snapshot, browser_click, browser_type, browser_take_screenshot';
 const browserUi = { result: null, busy: false, installed: undefined };
 const BROWSER_CHOICES = [
@@ -9030,6 +9185,7 @@ async function renderBrowserTab() {
       renderLinkSelect();
       browserUi.result = { ok: true, text: T('Tarayıcı bağlantısı hazır (Playwright MCP {version}). Yeni açtığınız oturumlarda kullanılabilir.', { version }) };
       renderLinks();
+    } catch (e) { show({ ok: false, text: e.message });
     } finally { browserUi.busy = false; saveBtn.disabled = false; }
   } });
   const removeBtn = el('button', { class: 'btn ghost', type: 'button', text: T('Bağlantıyı kaldır'), onclick: async () => {
@@ -9142,7 +9298,12 @@ async function loadChrome() {
   chromeUi.loading = false;
 }
 function renderChromeTab() {
-  const again = () => { if (links.tab === 'chrome' && linksDlg.open) renderLinks(); };
+  const again = () => {
+    if (links.tab !== 'chrome' || !linksDlg.open) return;
+    // Kullanıcı eşleştirme kodunu seçip kopyalarken ya da bir alana yazarken sekme yeniden çizilmez (seçim ve odak kaybolurdu)
+    if (userBusyIn(linksDlg)) { clearTimeout(chromeUi.timer); chromeUi.timer = setTimeout(again, 3500); return; }
+    renderLinks();
+  };
   if (!chromeUi.loading && Date.now() - chromeUi.at > 3000) loadChrome().then(again);
   // Pencere açıkken eklentinin bağlanıp bağlanmadığı birkaç saniyede bir yeniden sorulur
   clearTimeout(chromeUi.timer);
@@ -9311,8 +9472,14 @@ function renderTomcatTab() {
 
   // Profiller
   const listBox = el('div', { class: 'tc-list' });
+  let drawn = null;
   tomcatUi.drawProfiles = () => {
     const list = tomcatUi.data?.profiles || [];
+    // Yoklama bunu iki saniyede bir çağırır: durum değişmediyse düğmeler yeniden kurulmaz (tam basılırken yenilenen
+    // düğmede tıklama kaybolur, klavyeyle gezenin odağı düşer)
+    const sig = JSON.stringify(list);
+    if (sig === drawn) return;
+    drawn = sig;
     listBox.replaceChildren(...(list.length ? list.map((p) => {
       const ph = p.run?.phase || 'idle';
       const active = ['build', 'start', 'running', 'stopping'].includes(ph);
@@ -9502,13 +9669,26 @@ function sendToAi(text) {
   scrollDown(true);
 }
 
+/** Bağlantı işlemini sunucuda çalıştırır: her durumda { ok, text } döner (sunucu hatasında metin hata iletisidir) */
+function linkCall(body) {
+  return fetch('/api/link-data/call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    .then((x) => x.json()).then((d) => ({ ok: d?.ok === true, text: String(d?.text ?? d?.error ?? '') }))
+    .catch((e) => ({ ok: false, text: e.message }));
+}
+
 /** write: değişiklik yapan işlem; buraya yalnızca kullanıcı onay kartındaki düğmeye bastığında gelinir */
 async function runAutoFetch(req, card, write = false) {
   const name = LINKS[fetchServiceOf(req.name)]?.name || req.name;
   const what = Object.entries(req.args).map(([k, v]) => `${k}=${argText(v)}`).join(', ') || req.name;
   if (card) { card.classList.add('resolved'); $('.actions', card)?.remove(); card.append(el('div', { class: 'resolved-note', text: write ? T('İşlem yapılıyor…') : T('Veri getiriliyor…') })); }
-  const r = await fetch('/api/link-data/call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: req.name, args: req.args, local: currentEngine() === 'yerel', ...(write ? { confirmed: true } : {}) }) })
-    .then((x) => x.json()).catch((e) => ({ ok: false, text: e.message }));
+  const live = state.liveId;
+  const r = await linkCall({ name: req.name, args: req.args, local: currentEngine() === 'yerel', ...(write ? { confirmed: true } : {}) });
+  // Yanıt beklenirken başka oturuma geçildiyse sonuç oradaki konuşmaya gönderilmez (mesaj açık olan oturuma gider)
+  if (state.liveId !== live) {
+    return notice(write && r.ok
+      ? T('{name} bağlantısındaki işlem yapıldı, ama bu sırada başka oturuma geçtiğiniz için sonucu yapay zekâya iletilmedi: {text}', { name, text: r.text.slice(0, 300) })
+      : T('{name} bağlantısından istenen veri, bu sırada başka oturuma geçtiğiniz için yapay zekâya iletilmedi.', { name }), 'info');
+  }
   if (write) {
     // Sonuç (ör. açılan kaydın anahtarı ve adresi) kartta da görünür: yapay zekânın yanıtı beklenmeden
     if (card) $('.resolved-note', card).textContent = r.ok ? r.text : T('Yapılamadı: {error}', { error: r.text });
@@ -9603,8 +9783,7 @@ function renderFetchDialog() {
     }
     runBtn.disabled = true;
     runBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('Getiriliyor…') }));
-    const r = await fetch('/api/link-data/call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: tool.name, args, local: currentEngine() === 'yerel' }) })
-      .then((x) => x.json()).catch((e) => ({ ok: false, text: e.message }));
+    const r = await linkCall({ name: tool.name, args, local: currentEngine() === 'yerel' });
     runBtn.disabled = false;
     runBtn.textContent = T('Getir');
     fetchUi.result = r.ok ? { tool: tool.name, args, text: r.text } : null;
@@ -9645,8 +9824,10 @@ fetchDlg.addEventListener('click', (e) => { if (e.target === fetchDlg) fetchDlg.
 
 // ---------- Güncelleme bildirimi ----------
 // Depoda daha yeni bir Atölye sürümü varsa sağ üstte "Güncelleme var" görünür (bkz. src/update.js).
+let updating = false; // güncelleme sürerken pencere yeniden çizilmez (ilerleme yazısı ve kapalı düğme yerinde kalır)
 async function checkUpdate(manual = false) {
   const u = await fetch(`/api/update${manual ? '?refresh=1' : ''}`).then((r) => r.json()).catch(() => null);
+  if (updating) return u;
   $('#updateWrap').hidden = !u?.available;
   if (!u?.available) return u;
   $('#updatePop').replaceChildren(...[
@@ -9693,6 +9874,8 @@ $('#checkUpdateBtn').onclick = async () => {
 // Çalışan oturumlar yeniden başlatmada kapanır (konuşmalar kaybolmaz, listeden yeniden açılır).
 async function applyUpdate(u) {
   if (state.running?.some((r) => r.busy || r.tasks) && !confirm(T('Çalışan oturumlar var; güncelleme Atölye\'yi yeniden başlatır ve bu işleri yarıda keser. Devam edilsin mi?'))) return;
+  if (updating) return;
+  updating = true;
   const status = $('#updateStatus');
   const btn = $('#updatePop .btn');
   btn.disabled = true;
@@ -9705,9 +9888,41 @@ async function applyUpdate(u) {
     const now = await fetch('/api/update').then((x) => x.json()).catch(() => null); // yeniden başlarken kısa süre cevap gelmez
     if (now && now.current !== u.current) return location.reload();
   }
+  updating = false;
   btn.disabled = false;
   status.textContent = T('Güncelleme tamamlanamadı ya da Atölye yeniden başlamadı. Atölye çalışıyorsa nedeni kenar çubuğundaki "Kayıtlar" penceresinde yazar; çalışmıyorsa masaüstündeki Atölye kısayoluyla başlatın.');
 }
+
+// Kullanıcının istediği yeniden başlatma (alttaki satır, Ayarlar > Uygulama, "yeniden başlatın" diyen iletiler): Atölye
+// kapanıp aynı ayarlarla yeniden açılır, .env yeniden okunur. Konuşmalar kayıtlı kalır; süren tur yarıda kesileceği için
+// çalışan iş varken ayrıca uyarılır. Yeni süreç cevap verince (açılış kimliği değişince) sayfa kendiliğinden yenilenir.
+async function restartAtolye() {
+  if (journeyUi.restart && !journeyUi.restart.failed) return;
+  const d = await fetch('/api/yeniden-baslat').then((r) => r.json()).catch(() => null);
+  if (!d?.ok) { notice(T('Atölye sunucusuna ulaşılamıyor. Masaüstündeki Atölye kısayoluyla başlatın.')); return; }
+  if (!d.olabilir) { notice(T('Bu kurulumda Atölye kendini yeniden başlatamıyor; kapatıp kısayolundan yeniden açın.')); return; }
+  const busy = !d.bosta;
+  if (!confirm(busy
+    ? T('Çalışan bir sohbet, onay bekleyen bir soru ya da çalışan bir iş var; yeniden başlatma bunları yarıda keser. Konuşmalar kayıtlı kalır. Yine de yeniden başlatılsın mı?')
+    : T('Atölye kapatılıp aynı ayarlarla yeniden açılacak; sayfa kendiliğinden yenilenir. Konuşmalar kayıtlı kalır. Devam edilsin mi?'))) return;
+  const r = await fetch('/api/yeniden-baslat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ zorla: busy }) })
+    .then((x) => x.json()).catch(() => null);
+  if (!r?.ok) {
+    notice(r?.kod === 'calisan-var' ? T('Bu arada bir iş başladı; Atölye yeniden başlatılmadı. İş bitince yeniden deneyin.') : T('Atölye yeniden başlatılamadı.'));
+    return;
+  }
+  journeyUi.restart = { failed: false };
+  renderJourney(null);
+  const end = Date.now() + 3 * 60_000;
+  while (Date.now() < end) {
+    await new Promise((res) => setTimeout(res, 1000));
+    const now = await fetch('/api/yeniden-baslat').then((x) => x.json()).catch(() => null); // kapanırken kısa süre cevap gelmez
+    if (now?.ok && now.acilis !== r.acilis) { location.reload(); return; }
+  }
+  journeyUi.restart = { failed: true };
+  renderJourney(null);
+}
+$('#restartBtn').onclick = () => restartAtolye();
 // ---------- Güncelleme yolculuğu şeridi ----------
 // Güncelleme sürerken, çalışan işlerin bitmesi beklenirken, bir deneme olmadığında ya da güncelleme bittiğinde üstte
 // tek bir şerit görünür (bkz. src/guncelleme-yolu.js). Kullanıcıdan yalnızca kendisinin yapabileceği şey istenir;
@@ -9767,7 +9982,13 @@ function renderJourney(j) {
   const b = j?.bekleyen;
   const parts = [];
   let kind = 'info';
-  if (!j && journeyUi.lostSince) {
+  if (journeyUi.restart) {
+    // Kullanıcının istediği yeniden başlatma (bkz. restartAtolye): yeni süreç cevap verince sayfa yenilenir
+    if (journeyUi.restart.failed) {
+      kind = 'warn';
+      parts.push(el('span', { text: T('Atölye sunucusu kapandı ve yeniden başlamadı. Masaüstündeki Atölye kısayoluyla açın; nedeni kurulum klasöründeki atolye.log dosyasında (Atölye açılınca Kayıtlar\'da) yazar.') }));
+    } else parts.push(el('span', { class: 'spinner' }), el('span', { text: T('Atölye yeniden başlatılıyor… Bu sayfa kendiliğinden yenilenecek.') }));
+  } else if (!j && journeyUi.lostSince) {
     // Sunucu yeniden başlarken kısa süre cevap gelmez; 3 dakikayı geçerse kullanıcının yapması gereken tek şey söylenir
     if (Date.now() - journeyUi.lostSince > 3 * 60_000) {
       kind = 'warn';
@@ -9908,9 +10129,9 @@ $('#updateBtn').onclick = (e) => { e.stopPropagation(); $('#updatePop').hidden =
 document.addEventListener('click', (e) => { if (!$('#updateWrap').contains(e.target)) $('#updatePop').hidden = true; });
 checkUpdate();
 // Sunucu her sabah 9'da (o saatte kapalıysa açılınca) depoya bakar; açık sayfa sonucu buradan öğrenir
+// Sunucu depoya günde bir kez bakar (denetlenemediyse 10 dakika sonra yeniden); bunlar yalnızca sonucu okur
 setInterval(() => checkUpdate(), 30 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
-setInterval(checkUpdate, 60 * 60 * 1000); // sunucu depoya günde bir kez bakar; bu yalnızca sonucu okur
 
 // Geliştirme için: ?debug ile açıldığında olaylar konsoldan elle verilebilir
 if (new URLSearchParams(location.search).has('debug')) window.atolyeDebug = { handleEvent, state, autoFetch, fetchTools, withFetchProtocol, usesFetchProtocol };
@@ -9970,7 +10191,7 @@ if (new URLSearchParams(location.search).has('debug')) window.atolyeDebug = { ha
     applyEngineUi();
   }
   dom.gatewayInfo.textContent = state.config.gateway
-    ? T('Gateway: {host}', { host: new URL(state.config.gateway).host })
+    ? T('Gateway: {host}', { host: (() => { try { return new URL(state.config.gateway).host; } catch { return state.config.gateway; } })() }) // şemasız adres sayfayı açılmaz bırakmasın
     : T('Yerel model ve GitHub Copilot');
   dom.gatewayInfo.title = state.config.gateway || '';
   renderSessions();

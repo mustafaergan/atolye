@@ -25,8 +25,10 @@ test('yalnızca tek bir SELECT / WITH sorgusu kabul edilir', () => {
     '(select 1 from dual) union all (select 2 from dual)',
     "select replace(ad, 'a', 'b'), \"Update\" from t -- yorum: delete from t\n where 1=1",
     'select /* insert into x */ 1 from dual',
-    "select $$drop table x$$ as metin",
   ]) assert.equal(typeof checkReadOnly(ok), 'string', ok);
+  // Dolar tırnağı PostgreSQL'e özgüdür: tür verilince kabul edilir (tür verilmezse iki veritabanının okuyuşu da denetlenir)
+  assert.equal(typeof checkReadOnly("select $$drop table x$$ as metin", 'postgres'), 'string');
+  assert.throws(() => checkReadOnly("select $$drop table x$$ as metin"), /"DROP"/);
   const bad = [
     ['delete from siparis', /Yalnızca SELECT/],
     ['update t set a = 1', /Yalnızca SELECT/],
@@ -41,6 +43,92 @@ test('yalnızca tek bir SELECT / WITH sorgusu kabul edilir', () => {
   ];
   for (const [sql, re] of bad) assert.throws(() => checkReadOnly(sql), re, sql);
   assert.equal(skeleton("select 'a;b', \"c;d\" -- ;\n"), "select '', \"x\"  \n");
+});
+
+test('okuma denetimi sorguyu veritabanının okuyacağı gibi okur: tırnak ve yorum kurallarıyla ifade saklanamaz', () => {
+  // PostgreSQL: adın içindeki "$" dolar tırnağı başlatmaz, E'..' içinde \' metni bitirmez, blok yorumlar iç içe olabilir,
+  // satır yorumu \r ile de biter, dolar tırnağının etiketi rakam içerebilir
+  assert.equal(skeleton('select c$$ from t', 'postgres'), 'select c$$ from t');
+  assert.equal(skeleton("select $$a'b$$, $x1$ c $$ d $x1$, E'e\\'f', 'g'", 'postgres'), "select '', '', '', ''");
+  assert.equal(skeleton('select 1 /* a /* b */ c */ + 2', 'postgres'), 'select 1   + 2');
+  for (const [sql, re] of [
+    ['select 1 as c$$) as atolye_sorgu; commit; delete from t; select * from (select 2 as d$$', /yalnızca bir sorgu/],
+    ["select E'a\\'b') as atolye_sorgu; commit; delete from t; select * from (select 'x' as c", /yalnızca bir sorgu/],
+    ["select E'a'\n 'b\\'c', pg_terminate_backend(1), '\\''", /pg_terminate_backend/], // sonraki satırda süren E'..' parçası
+    ["select 1 /* /* */ ' */ , pg_terminate_backend(1) --'", /pg_terminate_backend/],
+    ['select 1 -- x\r, pg_terminate_backend(1)', /pg_terminate_backend/],
+    ["select $a1$ ' $a1$, pg_terminate_backend(1), ' x'", /pg_terminate_backend/],
+  ]) assert.throws(() => checkReadOnly(sql, 'postgres'), re, sql);
+  for (const ok of [
+    "select E'a\\'b; delete' as m, 'x' as c",
+    "select replace(yol, '\\', '/') from dosya where ad ~ '^\\d+$'",
+    'select a$b, "Update" from t$1',
+    'select 1 /* a /* b */ ; delete */ as c',
+    'select 1 -- yorum\r\n, 2',
+  ]) assert.equal(typeof checkReadOnly(ok, 'postgres'), 'string', ok);
+
+  // Oracle: "$" yalnızca ad karakteridir, q'[..]' içindeki tek tırnak metni bitirmez, blok yorumlar iç içe olmaz;
+  // sorgu içinde PL/SQL tanımı (otonom işlemle değişiklik yapabilir) hiç kabul edilmez
+  assert.equal(skeleton('select a$$b$$ from t', 'oracle'), 'select a$$b$$ from t');
+  assert.equal(skeleton("select q'[a'b]', nq'{c'd}', Q'!e'f!' from dual", 'oracle'), "select '', '', '' from dual");
+  assert.equal(skeleton('select 1 /* a /* b */ c */ + 2', 'oracle'), 'select 1   c */ + 2');
+  for (const [sql, re] of [
+    ['with function f$$ return number is pragma autonomous_transaction; begin delete from t; commit; return 1; end; select f$$ from dual', /WITH FUNCTION/],
+    ["with function f return number is x varchar2(9) := q'[a'b]'; pragma autonomous_transaction; begin delete from t; commit; return 1; end; select f from dual --'", /WITH FUNCTION/],
+    ['with\n procedure p is begin null; end; select 1 from dual', /WITH FUNCTION/],
+    ['select (with function f return number is begin return 1 end select f from dual) from dual', /WITH FUNCTION/],
+    ["select q'[a'b]' from dual; delete from t --'", /yalnızca bir sorgu/],
+    ['select a$$ from dual; delete from t where b$$ = 1', /yalnızca bir sorgu/],
+    ['select 1 from dual -- a\r, 2 from dual', /satır başı/], // yorumun nerede bittiği belirsiz
+    ["select 1q'[a'b]' from dual", /q'\.\.'/],
+  ]) assert.throws(() => checkReadOnly(sql, 'oracle'), re, sql);
+  for (const ok of [
+    "select q'[a'b; delete]' as m, nq'{x'y}' from dual",
+    "select id from siparis$arsiv where durum = 'X' -- yorum\r\n and x = date'2026-01-01'",
+    'select /*+ parallel(4) */ count(*) from t',
+  ]) assert.equal(typeof checkReadOnly(ok, 'oracle'), 'string', ok);
+  // Değişiklik denetimi de Oracle kurallarıyla okur
+  assert.equal(checkWrite("insert into t (a) values (q'[x; y]')"), "insert into t (a) values (q'[x; y]')");
+  assert.throws(() => checkWrite('update t set a$$ = 1; delete from u; update t set b$$ = 2'), /yalnızca bir ifade/);
+});
+
+test('yan etkisi olan işlevler SELECT içinde de reddedilir; benzer adlı kolonlar ve metinler etkilenmez', () => {
+  for (const [sql, name] of [
+    ['select pg_terminate_backend(pid) from pg_stat_activity where pid <> pg_backend_pid()', 'pg_terminate_backend'],
+    ['select PG_CATALOG.pg_cancel_backend (pid) from pg_stat_activity', 'pg_cancel_backend'],
+    ['select "pg_terminate_backend"(pid) from pg_stat_activity', 'pg_terminate_backend'], // tırnak içindeki ad da görülür
+    ['select pg_reload_conf()', 'pg_reload_conf'],
+    ["select pg_stat_reset_shared('bgwriter')", 'pg_stat_reset_shared'],
+    ["select pg_notify('kanal', 'x')", 'pg_notify'],
+    ["select * from dblink_exec('dbname=x', 'delete from t')", 'dblink_exec'],
+    ["select pg_read_binary_file('/etc/passwd')", 'pg_read_binary_file'],
+    ["select pg_ls_dir('.')", 'pg_ls_dir'],
+    ["select lo_import('/etc/passwd')", 'lo_import'],
+    ["select set_config('a', 'b', false)", 'set_config'],
+    ["select setval('s', 1)", 'setval'],
+    ["select nextval /* x */ ('s')", 'nextval'],
+    ["select query_to_xml('select pg_terminate_backend(1)', true, false, '')", 'query_to_xml'], // metin olarak verilen sorguyu çalıştırır
+  ]) assert.throws(() => checkReadOnly(sql, 'postgres'), new RegExp(`yan etkisi olabilecek bir işlev var \\("${name}"\\)`), sql);
+  assert.throws(() => checkReadOnly('select U&"pg\\005Fterminate_backend"(1)', 'postgres'), /Unicode kaçışlı adlar/);
+  for (const ok of [
+    "select id, nextval_id, lo_limit, set_config_ad, dblink from t where ad = 'pg_terminate_backend(1)' -- setval('s', 1)",
+    "select current_setting('server_version'), now(), count(*) from pg_stat_activity",
+    'select last_value as nextval from siparis_id_seq',
+  ]) assert.equal(typeof checkReadOnly(ok, 'postgres'), 'string', ok);
+
+  for (const [sql, name] of [
+    ["select sys.dbms_xmlquery.newcontext('declare pragma autonomous_transaction; begin delete from t; commit; end;') from dual", 'dbms_xmlquery'],
+    ['select "SYS"."DBMS_XMLQUERY"."NEWCONTEXT"(\'x\') from dual', 'dbms_xmlquery'],
+    ["select dbms_xmlgen.getxml('select 1 from dual') from dual", 'dbms_xmlgen'],
+    ["select utl_http.request('http://ornek.invalid') from dual", 'utl_http'],
+    ["select HTTPURITYPE('http://ornek.invalid').getclob() from dual", 'httpuritype'],
+    ["select dbms_java.runjava('x') from dual", 'dbms_java'],
+    ["select utl_fıle.fopen('D', 'x', 'r') from dual", 'utl_file'], // Türkçe karakter kümesinde ı, I'ya büyütülür
+  ]) assert.throws(() => checkReadOnly(sql, 'oracle'), new RegExp(`yan etkisi olabilecek bir işlev var \\("${name}"\\)`), sql);
+  for (const ok of [
+    "select dbms_lob.substr(metin, 100, 1), dbms_random.value, utl_raw.cast_to_varchar2(x), dbms_metadata.get_ddl('TABLE', 'T') from t",
+    "select utl_file_adi, dbms_sql_id from t where ad = 'utl_http.request' -- dbms_sql",
+  ]) assert.equal(typeof checkReadOnly(ok, 'oracle'), 'string', ok);
 });
 
 test('bağlantı adresi: PostgreSQL adresi parolasız, Oracle sunucu:port/servis ya da TNS', () => {
@@ -83,6 +171,34 @@ test('PostgreSQL: sorgu salt okunur işlemde, satır sınırıyla çalışır; i
   assert.deepEqual(log.map((x) => x[0] === 'sorgu' ? x[1] : x[0]), ['bağlan', 'BEGIN READ ONLY', 'select * from (select id, ad from t order by id) as atolye_sorgu limit 3', 'ROLLBACK', 'kapat']);
   assert.equal(log[0][4], 30000, 'sorgu süresi sınırlı');
   await assert.rejects(postgres.query(cfg, { sql: 'delete from t' }), /Yalnızca SELECT/);
+});
+
+test('PostgreSQL: sorgu tek ifadelik (extended) protokolle gider; kullanıcı adı ve parola adrese bozulmadan yerleşir', async () => {
+  const pg = (await import('pg')).default; // yalnızca sürücünün kendi sınıfları kullanılır; bağlantı kurulmaz
+  const seen = [];
+  setDriver('postgres', async () => ({
+    Client: class {
+      constructor(opt) { seen.push(['bağlan', opt.connectionString]); }
+      async connect() {}
+      async query(q) { seen.push(['sorgu', q]); return { fields: [{ name: 'a' }], rows: [[1]] }; }
+      async end() {}
+    },
+  }));
+  const cfg = { url: 'postgresql://db.example.com:5432/veri', email: 'okuyucu', token: 'gizli' };
+  await postgres.query(cfg, { sql: 'select 1 as a' });
+  const sent = seen.map((x) => x[1]).find((q) => /atolye_sorgu/.test(q?.text || ''));
+  // Basit protokol noktalı virgülle ayrılmış ifadelerin hepsini çalıştırır; extended protokolde sunucu tek ifade kabul eder
+  assert.equal(sent.queryMode, 'extended');
+  assert.equal(new pg.Query(sent).requiresPreparation(), true, 'kurulu pg sürümü bu seçeneği tanır');
+  assert.equal(new pg.Query({ ...sent, queryMode: undefined }).requiresPreparation(), false);
+
+  // pg adresi çözerken %XX'leri açar: "%" içeren parola (ör. Yaz%2026#) sunucuya olduğu gibi gitmeli
+  for (const [user, password] of [['okuyucu', 'Yaz%2026#'], ['okuyucu', 'abc%41def'], ['oku%yucu@x', 'ş%ifre'], ['okuyucu', 'p@ss:w/rd'], ['okuyucu', 'düz parola?&=']]) {
+    seen.length = 0;
+    await postgres.query({ ...cfg, email: user, token: password }, { sql: 'select 1 as a' });
+    const p = new pg.Client({ connectionString: seen[0][1] }).connectionParameters;
+    assert.deepEqual([p.user, p.password, p.host, p.port, p.database], [user, password, 'db.example.com', 5432, 'veri'], password);
+  }
 });
 
 test('Oracle: SET TRANSACTION READ ONLY, maxRows ile sınır; işlem geri alınır ve bağlantı kapanır', async () => {

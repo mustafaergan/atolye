@@ -10,8 +10,7 @@
 // Komut oturum boyunca çalışır; çıktısı birikir, model BashOutput ile yeni kısmı okur. Biten komutlar bir sonraki
 // model isteğinde kısa bir notla bildirilir. Liste değişince Atölye'ye "background_tasks_changed" gider (arayüzdeki
 // "arka planda" göstergesi ve tek tek durdurma bunu kullanır).
-import { spawn } from 'node:child_process';
-import { killTree } from './araclar.js';
+import { onText, spawnShell, watchShell } from './araclar.js';
 
 const MAX_BUFFER = 2_000_000;
 const MAX_READ = 30_000;
@@ -26,16 +25,19 @@ export class BackgroundShells {
   /** Komutu arka planda başlatır, kimliğini döndürür */
   start({ command, description, cwd, env, shell }) {
     const id = `bash_${this.next++}`;
-    const child = spawn(shell.file, shell.args(String(command)), { cwd, env: env || process.env, windowsHide: true });
+    const child = spawnShell(shell, command, { cwd, env });
     const s = { id, command: String(command), description: String(description || command).slice(0, 200), child, out: '', read: 0, done: false, code: null, killed: false, reported: false };
     const add = (d) => {
-      s.out += d.toString();
+      s.out += d;
       if (s.out.length > MAX_BUFFER) { const cut = s.out.length - MAX_BUFFER; s.out = s.out.slice(cut); s.read = Math.max(0, s.read - cut); }
     };
-    child.stdout.on('data', add);
-    child.stderr.on('data', add);
+    // Çıktı UTF-8 çözücüyle okunur (parça sınırındaki çok baytlı karakter bozulmasın)
+    onText(child.stdout, add);
+    onText(child.stderr, add);
     child.on('error', (err) => { s.out += `\n${err.message}`; });
-    child.on('close', (code) => { s.done = true; s.code = code; this.onChange(); });
+    // Durdurulunca `close` sonsuza dek beklenmez: boruyu tutan bir torun sağ kalsa da komut kısa sürede bitmiş sayılır
+    // (yoksa KillShell "Durduruldu" der ama iş listede sürüyor görünür)
+    s.stop = watchShell(child, (code) => { s.done = true; s.code = code; this.onChange(); });
     this.shells.set(id, s);
     this.onChange();
     return id;
@@ -59,7 +61,7 @@ export class BackgroundShells {
   kill(id) {
     const s = this.shells.get(id);
     if (!s) return { content: `Arka plan komutu bulunamadı: ${id}`, is_error: true };
-    if (!s.done) { s.killed = true; killTree(s.child); }
+    if (!s.done) { s.killed = true; s.stop(); }
     return { content: `Durduruldu: ${id}`, is_error: false };
   }
 
@@ -77,6 +79,6 @@ export class BackgroundShells {
   }
 
   closeAll() {
-    for (const s of this.shells.values()) if (!s.done) { s.killed = true; killTree(s.child); }
+    for (const s of this.shells.values()) if (!s.done) { s.killed = true; s.stop(); }
   }
 }

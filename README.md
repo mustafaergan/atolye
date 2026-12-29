@@ -80,7 +80,7 @@ Sonrasında masaüstündeki kısayol yeterlidir; Atölye zaten çalışıyorsa s
 | `atolye.ps1 guncelle` | Son sürümü indir, paketleri güncelle, çalışıyorsa yeniden başlat |
 | `atolye.ps1 durum` | Kurulum, çalışma ve otomatik başlatma durumu |
 | `atolye.ps1 otomatik-ac` / `otomatik-kapat` | Windows açılışında başlatmayı aç / kapat |
-| `atolye.ps1 kaldir` | Kaldır: durdurur, kısayolları ve otomatik başlatmayı siler; paketle kurulduysa klasörü de siler (onay ister). Git deposuna ve `~/.claude` sohbet geçmişine dokunmaz. Kişisel veriler (`~/.atolye`: öğretilen komutlar, yerel modeller, klasörsüz sohbet dosyaları) yalnızca sorulduğunda "evet" denirse ya da `-Veriler` verilirse silinir; `-Evet` tek başına silmez |
+| `atolye.ps1 kaldir` | Kaldır: durdurur, kısayolları ve otomatik başlatmayı siler; paketle kurulduysa klasörü de siler (onay ister). Git deposuna ve `~/.claude` sohbet geçmişine dokunmaz. Kişisel veriler (`~/.atolye`: öğretilen komutlar, yerel modeller, klasörsüz sohbet dosyaları; ayrıca masaüstü penceresinin tarayıcı profili, `%LOCALAPPDATA%\Atolye-masaustu`) yalnızca sorulduğunda "evet" denirse ya da `-Veriler` verilirse silinir; `-Evet` tek başına silmez |
 
 Atölye arka planda gizli çalışır; çıktısı kurulum klasöründeki `atolye.log` dosyasına yazılır.
 Şirket politikası PowerShell script'lerini engelliyorsa komutları `powershell -ExecutionPolicy Bypass -File …`
@@ -220,7 +220,7 @@ kurar ve kurulumu her durumda tamamlar:
   kabul edilmezse kurulum yapılmaz. Koşullar ayrıca getirilen verilerin yapay zekâ hizmetine gönderildiğini ve tüm
   sorumluluğun kurulumu yapana ait olduğunu belirtir. Kabul `~/.atolye/kullanim-kosullari-kabul.txt` dosyasına kaydedilir;
   koşullar değişmedikçe yeniden sorulmaz. Etkileşimsiz kurulumda `-Kabul` parametresi ya da `ATOLYE_KABUL=1` kullanılır.
-- **Claude Code**: Atölye'nin kendi motoru yerinde mi, `claude` komutu kurulu mu (değilse `npm install -g @anthropic-ai/claude-code`
+- **Claude Code**: `claude` komutu kurulu mu (değilse `npm install -g @anthropic-ai/claude-code`
   önerilir), bağlantı ayarı (gateway adresi ve token ya da claude.ai girişi) var mı.
 - **GitHub Copilot CLI** (isteğe bağlı): kurulu mu (değilse `npm install -g @github/copilot` ile kurmayı önerir), giriş
   yapılmış mı (değilse `copilot login` adımlarını anlatır ve istenirse o pencerede başlatır).

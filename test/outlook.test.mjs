@@ -93,3 +93,20 @@ test('Outlook hata metinleri anlaşılır', () => {
   // hata CLIXML içinde gelirse de okunur
   assert.match(friendly('#< CLIXML\n<Objs Version="1.1.0.1"><Obj S="progress">x</Obj><S S="Error">NO_OUTLOOK: 80040154 Sınıf kaydedilmemiş_x000D__x000A_</S></Objs>'), /klasik Outlook bulunamadı/);
 });
+
+test('klasik Outlook betiği: klasör takma adları Windows\'un dilinden bağımsız eşlenir ("Inbox", "Gelen Kutusu")', async () => {
+  // Betik çalıştırılmaz (Outlook gerekir); Find-Folder'daki takma ad desenleri kaynaktan okunup sınanır
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../src/outlook.ps1', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('function Find-Folder'), src.indexOf('function Folder-Path'));
+  // -match Windows'un diline göre eşler: Türkçe Windows'ta 'Inbox' -match 'inbox' yanlıştır (büyük I, ı'nın büyüğü sayılır)
+  assert.doesNotMatch(body, /\$n\s+-[ic]?match/);
+  assert.match(body, /\$any = 'IgnoreCase, CultureInvariant'/);
+  const patterns = [...body.matchAll(/\[regex\]::IsMatch\(\$n, '([^']+)', \$any\)/g)].map((m) => m[1]);
+  assert.equal(patterns.length, 2);
+  const [sent, inbox] = patterns.map((p) => new RegExp(p, 'i')); // JS'te "i" de dilden bağımsız eşler
+  for (const ad of ['Inbox', 'INBOX', 'inbox', 'ınbox', 'İnbox', 'gelen', 'GELEN', 'Gelen Kutusu', 'GELEN KUTUSU']) assert.ok(inbox.test(ad), ad);
+  for (const ad of ['Gelen Kutusu/jira', 'gelenler', 'inbox2', 'jira']) assert.ok(!inbox.test(ad), ad);
+  for (const ad of ['Gönderilmiş Öğeler', 'GÖNDERİLMİŞ ÖĞELER', 'GONDERILMIS', 'gönderılmış', 'Sent Items', 'SENT']) assert.ok(sent.test(ad), ad);
+  assert.ok(!sent.test('Gelen Kutusu'));
+});

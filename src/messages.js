@@ -87,6 +87,7 @@ export const EN = {
   'İstek başarısız': 'Request failed',
   'Kaldığın yerden devam et.': 'Continue from where you left off.',
   'Bağlam boyutu yanıt sürerken değiştirilemez; tur bitince yeniden seçin.': 'The context size cannot be changed while a reply is in progress; choose again when the turn ends.',
+  'Gönderilen veri çok büyük (en fazla {limit} MB). Daha az ya da daha küçük dosya ekleyip yeniden deneyin.': 'The data sent is too large (at most {limit} MB). Add fewer or smaller files and try again.',
   "Model değiştirilemedi: '{model}' modelini doğrulamak için model sunucusuna ulaşılamadı. Bağlantı anlık kesilmiş ya da bu model gateway'de tanımlı olmayabilir. Önceki modelle devam ediliyor. ({error})": "Could not change the model: the model server could not be reached to validate '{model}'. The connection may have dropped for a moment, or this model may not be available on the gateway. Continuing with the previous model. ({error})",
   "Model değiştirilemedi: '{model}' bu bağlantıda kullanılamıyor. Önceki modelle devam ediliyor. ({error})":
     "Could not change the model: '{model}' cannot be used on this connection. Continuing with the previous model. ({error})",

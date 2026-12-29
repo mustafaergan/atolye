@@ -62,6 +62,80 @@ test('yanıt çevirisi: düşünme bölümü atılır, araç çağrısı ve kull
   assert.equal(fromOpenAI({ choices: [{ finish_reason: 'stop', message: { content: 'bitti' } }] }, 'm').stop_reason, 'end_turn');
 });
 
+test('çıktı sınırı: finish_reason "length" araç çağrısı olsa da max_tokens olarak aktarılır (akışsız ve akış)', () => {
+  // Sınırda kesilen yanıtın son araç çağrısı yarımdır; "tool_use" denirse motor yarım girdiyi onarıp çalıştırır
+  const half = '{"file_path":"rapor.txt","content":"ilk satır\\nikinci sat';
+  const cut = fromOpenAI({ choices: [{ finish_reason: 'length', message: { content: 'Yazıyorum', tool_calls: [{ id: 'c1', function: { name: 'Write', arguments: half } }] } }] }, 'm');
+  assert.equal(cut.stop_reason, 'max_tokens');
+  assert.deepEqual(cut.content.map((b) => b.type), ['text', 'tool_use']);
+
+  const events = [];
+  const tr = streamTranslator({ model: 'm', send: (event, data) => events.push([event, data]) });
+  tr.feed({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'Write', arguments: half.slice(0, 20) } }] } }] });
+  tr.feed({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: half.slice(20) } }] } }] });
+  tr.feed({ choices: [{ delta: {}, finish_reason: 'length' }] });
+  tr.end();
+  assert.equal(events.find(([e]) => e === 'message_delta')[1].delta.stop_reason, 'max_tokens');
+  // Kesik girdi olduğu gibi iletilir; motor onu "max_tokens" ile çalıştırmaz
+  assert.equal(events.find(([e, d]) => e === 'content_block_delta' && d.delta.type === 'input_json_delta')[1].delta.partial_json, half);
+
+  // Akış istendiği hâlde tek parça yanıt veren sunucu da aynı yoldan geçer
+  const whole = [];
+  const tr2 = streamTranslator({ model: 'm', send: (event, data) => whole.push([event, data]) });
+  tr2.feed({ choices: [{ finish_reason: 'length', message: { tool_calls: [{ id: 'c1', function: { name: 'Write', arguments: half } }] } }] });
+  tr2.end();
+  assert.equal(whole.find(([e]) => e === 'message_delta')[1].delta.stop_reason, 'max_tokens');
+
+  // Sınıra takılmayan yanıtlar değişmez
+  const done = { tool_calls: [{ id: 'c2', function: { name: 'Read', arguments: '{"file_path":"a.txt"}' } }] };
+  assert.equal(fromOpenAI({ choices: [{ finish_reason: 'stop', message: done }] }, 'm').stop_reason, 'tool_use');
+  assert.equal(fromOpenAI({ choices: [{ finish_reason: 'tool_calls', message: done }] }, 'm').stop_reason, 'tool_use');
+});
+
+test('girdi tahmini: görsel base64 uzunluğuyla değil sabit bedelle sayılır (kullanım bilgisi göndermeyen sunucu)', async () => {
+  const sent = [];
+  // Kullanım bilgisi (usage) göndermeyen sunucu: köprü girdi boyunu kendi tahmin eder, motor bağlam doluluğunu buna göre hesaplar
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    sent.push(body);
+    if (!body.stream) return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'Gördüm' } }] }), { headers: { 'content-type': 'application/json' } });
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Gördüm' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const app = express();
+  app.use(express.json({ limit: '5mb' }));
+  const h = bridgeHandlers({ configOf: () => ({ id: 'ekran', kind: 'openai', url: 'http://sunucu.invalid/chat/completions', model: 'gorsel-modeli', key: '' }), fetchImpl });
+  app.post('/kopru/:id/v1/messages/count_tokens', (req, res) => h.countTokens(req, res));
+  app.post('/kopru/:id/v1/messages', (req, res) => h.messages(req, res));
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const call = (body, sub = '') => fetch(`http://127.0.0.1:${server.address().port}/kopru/ekran/v1/messages${sub}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': bridge.secret }, body: JSON.stringify(body) });
+  // ≈450 KB'lık bir ekran görüntüsü: base64 hâli 600 bin karakter (metin gibi sayılsa 150 bin token eder)
+  const shot = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(600_000) } };
+  const ask = { model: 'x', max_tokens: 50, messages: [
+    { role: 'user', content: [shot, { type: 'text', text: 'Bu ekranda ne var?' }] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'ekran.png' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [shot, { type: 'text', text: 'Resim: ekran.png' }] }] },
+  ] };
+  try {
+    const one = await (await call(ask)).json();
+    assert.equal(one.content[0].text, 'Gördüm');
+    assert.ok(one.usage.input_tokens >= 3200 && one.usage.input_tokens < 4000, `iki görsel ≈3200 token sayılır (${one.usage.input_tokens})`);
+    // Görsellerin kendisi sunucuya eksiksiz gider; yalnızca tahmin değişir
+    assert.equal(JSON.stringify(sent[0]).length > 1_200_000, true);
+
+    const raw = await (await call({ ...ask, stream: true })).text();
+    const events = raw.split('\n').filter((l) => l.startsWith('data:')).map((l) => JSON.parse(l.slice(5)));
+    const usages = [events.find((e) => e.type === 'message_start').message.usage.input_tokens, events.find((e) => e.type === 'message_delta').usage.input_tokens];
+    assert.ok(usages.every((n) => n >= 3200 && n < 4000), `akışta da aynı tahmin (${usages})`);
+
+    const counted = (await (await call(ask, '/count_tokens')).json()).input_tokens;
+    assert.ok(counted >= 3200 && counted < 4000, `count_tokens da görseli sabit sayar (${counted})`);
+    // Metin eskisi gibi uzunluğuyla sayılır
+    const text = (await (await call({ model: 'x', max_tokens: 50, messages: [{ role: 'user', content: 'a'.repeat(40_000) }] }, '/count_tokens')).json()).input_tokens;
+    assert.ok(text > 10_000 && text < 10_100, `metin ≈4 karakter/token (${text})`);
+  } finally { server.close(); }
+});
+
 test('düşünme süzgeci: etiket parçalara bölünse de ayıklanır', () => {
   const f = thinkFilter();
   const out = ['<thi', 'nk>gizli ', 'şeyler</th', 'ink>Mer', 'haba <', 'b>'].map((p) => f.push(p)).join('') + f.flush();

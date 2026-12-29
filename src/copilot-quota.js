@@ -47,7 +47,11 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 /** Önbellekteki kayıtlardan kota özeti: { available: false } ya da plan, kalan, toplam, yüzde, sıfırlanma tarihi */
 export function summarize(cache, login = null) {
   const entries = Object.values(cache?.copilotUserCache || {}).filter((e) => e?.response);
-  const mine = login ? entries.filter((e) => e.response.login === login) : [];
+  // GitHub kullanıcı adında büyük/küçük harf ayrımı yoktur
+  const mine = login ? entries.filter((e) => String(e.response.login || '').toLowerCase() === String(login).toLowerCase()) : [];
+  // Giriş yapılan hesabın kaydı yoksa (ör. başka hesapla yeni giriş yapılmış, önbellek henüz yenilenmemiş) kota
+  // gösterilmez: başka hesabın kotası bu hesabınki gibi görünürdü. Hesap bilinmiyorsa en yeni kayıt kullanılır.
+  if (login && !mine.length) return { available: false };
   // Hesabın EN YENİ kaydı esas alınır: o kayıtta kota yoksa (ör. lisans kaldırılmış) eski bir kaydın kotası gösterilmez
   const pool = (mine.length ? mine : entries).slice().sort((a, b) => String(b.retrievedAt || '').localeCompare(String(a.retrievedAt || '')));
   const q = pool[0]?.response.quota_snapshots?.premium_interactions;

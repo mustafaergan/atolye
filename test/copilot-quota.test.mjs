@@ -51,3 +51,16 @@ test('dosyadan okuma: başındaki açıklama satırı atlanır; dosya yoksa hata
   fs.writeFileSync(file, 'bozuk');
   assert.deepEqual(copilotQuota({ COPILOT_USER_CACHE: file, COPILOT_HOME: dir }), { available: false });
 });
+
+test('giriş yapılan hesabın önbellekte kaydı yoksa başka hesabın kotası gösterilmez', () => {
+  const baska = entry('baskasi', '2026-11-13T10:00:00Z', { entitlement: 50, remaining: 50, percent_remaining: 100, unlimited: false });
+  assert.deepEqual(summarize({ copilotUserCache: { b: baska } }, 'biri'), { available: false });
+  assert.equal(summarize({ copilotUserCache: { b: baska } }).total, 50, 'hesap bilinmiyorsa eskisi gibi en yeni kayıt');
+  assert.equal(summarize({ copilotUserCache: { b: baska } }, 'BasKasi').total, 50, 'GitHub kullanıcı adında büyük/küçük harf ayrımı yoktur');
+  // Dosyadan: Copilot'a başka bir hesapla yeniden giriş yapılmış, önbellekte yalnızca eski hesap var
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-kota-'));
+  const file = path.join(dir, 'copilot-user-cache.json');
+  fs.writeFileSync(file, JSON.stringify({ copilotUserCache: { b: baska } }));
+  fs.writeFileSync(path.join(dir, 'config.json'), '{ "lastLoggedInUser": { "host": "https://github.com", "login": "biri" } }');
+  assert.deepEqual(copilotQuota({ COPILOT_USER_CACHE: file, COPILOT_HOME: dir }), { available: false });
+});

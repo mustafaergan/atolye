@@ -240,8 +240,8 @@ export function jsonOf(raw, field = 'steps') {
  * Anahtarlar düzeltilir, yer tutucular tanımlı anahtarlara bağlanır (tanımlanmamış girdi listeye eklenir, olmayan
  * adıma başvuru bir önceki adıma döner), yalnızca bekleme isteği olan adım bekleme adımına çevrilir, dalların hedefleri
  * daha sonraki adımlara bağlanır (dallar akışın kurallarından geçmiyorsa atılır: unbranched). raw, okunmuş bir nesne de
- * olabilir (bkz. parseFlowRevision). strict: dallar kurallardan geçmiyorsa atılmaz, tanım kullanılmaz (kurulu akışın
- * dalları sessizce silinmesin).
+ * olabilir (bkz. parseFlowRevision). strict: hedefi tanınmayan ya da kurallardan geçmeyen dallar atılmaz, tanım
+ * kullanılmaz (kurulu akışın dalları sessizce silinmesin).
  */
 export function parseFlowDraft(raw, { linkIds = [], lang = 'tr', info = null, strict = false } = {}) {
   // info verilmişse taslağın neden kullanılamadığı oraya yazılır: { reason: 'no-json' | 'no-steps' | 'invalid', code }
@@ -304,17 +304,23 @@ export function parseFlowDraft(raw, { linkIds = [], lang = 'tr', info = null, st
     const key = rename.get(low) || low;
     return steps.some((x, n) => n > i && x.key === key) ? key : null;
   };
+  let lost = false; // tanınmayan bir hedef yazılmış
   steps.forEach((s, i) => {
     const next = target(i, jumps[i].next);
+    if (next === null) lost = true;
     if (next) s.next = next;
     const routes = [];
     for (const r of jumps[i].routes) {
       const when = str(r.when, 200).replace(/\s+/g, ' ');
       const to = target(i, r.to);
+      if (to === null) lost = true;
       if (when && to !== null && routes.length < MAX_ROUTES) routes.push({ when, to });
     }
     if (routes.length) s.routes = routes;
   });
+  // strict: yukarıdaki sessiz düzeltme kurulu akışın dalını silmek ya da yolunu değiştirmek olurdu (aşağıdaki kural
+  // denetimi atılan dalı göremez); tanım kullanılmaz, sorun akışın kendi "hedef geçersiz" koduyla bildirilir
+  if (strict && lost) return miss('invalid', 'step-target');
 
   // Yer tutucular: tanımlı girdiye ya da daha önceki bir yapay zekâ adımına bağlanır
   steps.forEach((s, i) => {

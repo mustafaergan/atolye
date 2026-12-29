@@ -179,13 +179,14 @@ test('store: 0.5x geçişi ve hazırlık raporu çalışmaz, harcama göstergesi
   assert.deepEqual(await (await fetch(`http://127.0.0.1:${p}/api/gecis/on-rapor`, { method: 'POST', headers: { origin: `http://127.0.0.1:${p}` } })).json(), { rapor: null });
 });
 
-test('store: sayfa dış adreslerden resim yüklemez (CSP); olağan kurulumda başlık yok', async () => {
+test('sayfa dış adreslerden resim yüklemez (CSP): Store paketinde de olağan kurulumda da', async () => {
   const csp = async () => (await fetch(`http://127.0.0.1:${port}/`)).headers.get('content-security-policy');
-  assert.equal(await csp(), null);
-  assert.equal(await storeIle(csp), "img-src 'self' data: blob:");
-  // Arayüz Store'da markdown'daki dış resmi bağlantıya çevirir
+  const olagan = await csp();
+  assert.match(olagan, /^img-src 'self' data: blob:;/);
+  assert.equal(await storeIle(csp), olagan);
+  // Arayüz markdown'daki dış resmi bağlantıya çevirir
   const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.match(app, /if \(isStore\(\)\) \{[\s\S]{0,400}querySelectorAll\('img'\)[\s\S]{0,200}replaceWith\(el\('a'/);
+  assert.match(app, /function cleanMarkdown[\s\S]{0,1200}querySelectorAll\('img'\)[\s\S]{0,500}img\.replaceWith\(link\)/);
 });
 
 test('store: yapay zekâ cevabı bildirilebilir (Store politikası 11.16); başlatıcı mailto bağlantısını açar', () => {

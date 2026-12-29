@@ -17,13 +17,17 @@
 // }
 // Komut, olayın JSON'unu stdin'den alır: { hook_event_name, session_id, cwd, tool_name, tool_input, tool_response, prompt }.
 // stdout'a {"decision":"block","reason":"…"} yazmak da engeller. matcher: araç adı için düzenli ifade (boş = hepsi).
-import fs from 'node:fs';
+// "onFailure": "block" (PreToolUse ve UserPromptSubmit'te): kanca başlatılamaz, süresi dolar ya da 0 ve 2 dışında bir
+// kodla çıkarsa işlem engellenir. Yoksa çalışmayan kanca işlemi durdurmaz (güvenlik denetimi yapan kanca için "block").
+// Dosya okunamıyorsa (bozuk JSON) kancalar boş sayılmaz: loadHooks `problem` döner, motor her araç için sorar.
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { killTree } from './araclar.js';
-import { atolyeDir } from './sistem.js';
+import { onText, spawnShell, watchShell } from './araclar.js';
+import { atolyeDir, readConfig } from './sistem.js';
 
 export const EVENTS = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop'];
+// "onFailure": "block" yalnızca bir şeyi engelleyebilen olaylarda geçerli (PostToolUse'ta engelleme geri bildirim, Stop'ta
+// turu sürdürmek demektir; çalışmayan kanca orada döngü kurardı)
+const FAIL_CLOSED_EVENTS = new Set(['PreToolUse', 'UserPromptSubmit']);
 
 /**
  * Kanca dosyasını okur. Üç biçim kabul edilir (başka ajanlardan taşınabilsin diye):
@@ -33,21 +37,25 @@ export const EVENTS = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop'];
  * "bash" / "powershell" alanları kullanılan kabuğa göre seçilir; yoksa "command".
  */
 export function loadHooks(env = process.env) {
-  let cfg;
-  try { cfg = JSON.parse(fs.readFileSync(path.join(atolyeDir(env), 'kancalar.json'), 'utf8')); } catch { return {}; }
+  const file = path.join(atolyeDir(env), 'kancalar.json');
+  const { value: cfg, error } = readConfig(file);
+  if (error || (cfg !== null && (typeof cfg !== 'object' || Array.isArray(cfg)))) return { problem: `${file}: ${error || 'beklenen biçim bir JSON nesnesi'}` };
   const root = cfg?.hooks && typeof cfg.hooks === 'object' ? cfg.hooks : cfg;
   const byEvent = {};
   for (const [k, v] of Object.entries(root || {})) byEvent[k.charAt(0).toUpperCase() + k.slice(1)] = v;
-  const one = (h, matcher) => {
+  // group: Claude Code biçiminde matcher'ı ve onFailure'ı taşıyan dış kayıt; kısa ve Copilot biçiminde kaydın kendisi
+  const one = (h, group) => {
     const cmd = { command: typeof h?.command === 'string' ? h.command : '', bash: typeof h?.bash === 'string' ? h.bash : '', powershell: typeof h?.powershell === 'string' ? h.powershell : '' };
     if (!cmd.command.trim() && !cmd.bash.trim() && !cmd.powershell.trim()) return null;
     const secs = Number(h.timeoutSec ?? h.timeout) || 60;
-    return { matcher: typeof matcher === 'string' ? matcher : '', ...cmd, timeout: Math.min(600, Math.max(1, secs)) * 1000 };
+    const matcher = group?.matcher;
+    const failClosed = (h.onFailure ?? group?.onFailure) === 'block';
+    return { matcher: typeof matcher === 'string' ? matcher : '', ...cmd, timeout: Math.min(600, Math.max(1, secs)) * 1000, ...(failClosed ? { failClosed } : {}) };
   };
   const out = {};
   for (const ev of EVENTS) {
     const list = Array.isArray(byEvent[ev]) ? byEvent[ev] : [];
-    out[ev] = list.flatMap((h) => (Array.isArray(h?.hooks) ? h.hooks.map((x) => one(x, h.matcher)) : [one(h, h?.matcher)])).filter(Boolean);
+    out[ev] = list.flatMap((h) => (Array.isArray(h?.hooks) ? h.hooks.map((x) => one(x, h)) : [one(h, h)])).filter(Boolean);
   }
   return out;
 }
@@ -55,27 +63,36 @@ export function loadHooks(env = process.env) {
 /** Kabuğa uygun komut: PowerShell'de "powershell", bash'te "bash" alanı; yoksa "command" */
 const commandFor = (hook, shell) => (shell.kind === 'powershell' ? hook.powershell || hook.command : hook.bash || hook.command);
 
+/**
+ * Tek kanca. Döner: { code, stdout, stderr, failed } — failed: kanca işini yapamadı (başlatılamadı, süresi doldu, 0 ve 2
+ * dışında bir kodla çıktı); "onFailure": "block" olan kancada bu durum işlemi engeller.
+ */
 function runOne(hook, payload, { cwd, env, shell, signal }) {
   return new Promise((resolve) => {
     const command = commandFor(hook, shell);
-    if (!command) { resolve({ code: 0, stdout: '', stderr: '' }); return; }
+    if (!command) { resolve({ code: 0, stdout: '', stderr: '', failed: '' }); return; }
     let child;
     try {
-      child = spawn(shell.file, shell.args(command), { cwd, env: { ...(env || process.env), ATOLYE_KANCA: payload.hook_event_name }, windowsHide: true });
-    } catch (err) { resolve({ code: 1, stdout: '', stderr: String(err.message) }); return; }
+      child = spawnShell(shell, command, { cwd, env: { ...(env || process.env), ATOLYE_KANCA: payload.hook_event_name } });
+    } catch (err) { resolve({ code: 1, stdout: '', stderr: String(err.message), failed: `başlatılamadı: ${err.message}` }); return; }
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (d) => { if (stdout.length < 100_000) stdout += d; });
-    child.stderr.on('data', (d) => { if (stderr.length < 100_000) stderr += d; });
-    const timer = setTimeout(() => { stderr += `\n(kanca ${hook.timeout / 1000} sn içinde bitmedi)`; killTree(child); }, hook.timeout);
-    const onAbort = () => killTree(child);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    child.on('error', (err) => { stderr += err.message; });
-    child.on('close', (code) => {
+    let failure = '';
+    // Çıktı UTF-8 çözücüyle okunur (parça sınırındaki çok baytlı karakter bozulmasın)
+    onText(child.stdout, (d) => { if (stdout.length < 100_000) stdout += d; });
+    onText(child.stderr, (d) => { if (stderr.length < 100_000) stderr += d; });
+    let timer = null;
+    const onAbort = () => stop();
+    // Süresi dolan / durdurulan kancada `close` sonsuza dek beklenmez (boruyu tutan torun kalırsa tur kilitlenmesin)
+    const stop = watchShell(child, (code) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      resolve({ code: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() });
+      const c = code ?? 1;
+      resolve({ code: c, stdout: stdout.trim(), stderr: stderr.trim(), failed: failure || (c !== 0 && c !== 2 ? `çıkış kodu ${c}` : '') });
     });
+    timer = setTimeout(() => { failure = `${hook.timeout / 1000} sn içinde bitmedi`; stderr += `\n(kanca ${hook.timeout / 1000} sn içinde bitmedi)`; stop(); }, hook.timeout);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.on('error', (err) => { failure ||= `başlatılamadı: ${err.message}`; stderr += err.message; });
     child.stdin.on('error', () => {});
     child.stdin.end(JSON.stringify(payload));
   });
@@ -101,6 +118,10 @@ export async function runHooks(hooks, event, payload, opts) {
     if (r.code === 2 || json?.decision === 'block' || specific.permissionDecision === 'deny') {
       block = true;
       reasons.push(json?.reason || specific.permissionDecisionReason || r.stderr || r.stdout || `Kanca engelledi: ${h.command || h.bash || h.powershell}`);
+    } else if (h.failClosed && r.failed && FAIL_CLOSED_EVENTS.has(event)) {
+      // Güvenlik denetimi yapan kanca çalışmadıysa işlem denetlenmemiş sayılır: geçirilmez
+      block = true;
+      reasons.push(`Kanca çalışmadı (${r.failed}); ayarında "onFailure": "block" olduğu için işlem engellendi: ${commandFor(h, opts.shell)}${r.stderr ? `\n${r.stderr.slice(0, 1000)}` : ''}`);
     } else if (r.stdout && !json) context.push(r.stdout);
     if (typeof specific.additionalContext === 'string' && specific.additionalContext) context.push(specific.additionalContext);
   }

@@ -12,7 +12,7 @@
 //   { "saglayici": "brave", "anahtar": "<Brave Search API anahtarı>" }    kullanıcının kendi anahtarı
 import fs from 'node:fs';
 import path from 'node:path';
-import { atolyeDir } from './sistem.js';
+import { atolyeDir, stripBom } from './sistem.js';
 
 const MAX_PAGE = 40_000;
 const MAX_BYTES = 5_000_000;
@@ -74,7 +74,7 @@ export async function webFetch({ url, prompt }, { signal, fetchImpl = fetch } = 
 
 export function searchConfig(env = process.env) {
   try {
-    const c = JSON.parse(fs.readFileSync(path.join(atolyeDir(env), 'arama.json'), 'utf8'));
+    const c = JSON.parse(stripBom(fs.readFileSync(path.join(atolyeDir(env), 'arama.json'), 'utf8')));
     if (c?.saglayici === 'searxng' && c.adres) return { kind: 'searxng', url: String(c.adres).replace(/\/+$/, '') };
     if (c?.saglayici === 'brave' && c.anahtar) return { kind: 'brave', key: String(c.anahtar) };
   } catch { /* ayar yok */ }

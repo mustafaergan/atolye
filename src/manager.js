@@ -122,8 +122,9 @@ export class SessionManager {
    * Bir tarayıcı bağlantısını oturuma bağlar. Önce ekranın tamamını kuracak
    * anlık görüntü gönderilir, sonra yeni olaylar akar. İkisi arasında `await`
    * olmadığı için olay kaçırılmaz.
+   * ui: abone bir tarayıcı bağlantısı (oturum bilerek kapatılınca ona "oturum bitti" gönderilmez; bkz. close).
    */
-  subscribe(entry, fn, history) {
+  subscribe(entry, fn, history, { ui = false } = {}) {
     clearTimeout(entry.idleTimer);
     fn({
       type: 'opened',
@@ -145,8 +146,10 @@ export class SessionManager {
       events: [...entry.buffer, ...this.missingPrompts(entry)],
     });
     entry.subs.add(fn);
+    if (ui) (entry.uiSubs ||= new Set()).add(fn);
     return () => {
       entry.subs.delete(fn);
+      entry.uiSubs?.delete(fn);
       this.#maybeClose(entry);
     };
   }
@@ -203,10 +206,21 @@ export class SessionManager {
     if (tasks.length && entry.agent.stopTask) await Promise.all(tasks.map((t) => entry.agent.stopTask(t.id).catch(() => {})));
   }
 
-  close(entry) {
+  /** ended: oturum kendiliğinden bitti ve aboneler bunu zaten öğrendi (bkz. #onEvent) */
+  close(entry, { ended = false } = {}) {
     clearTimeout(entry.idleTimer);
     if (!this.entries.delete(entry.liveId)) return;
     entry.agent.close();
+    // Kapatılan oturumun motoru "oturum bitti" demez (önce kendini kapalı işaretler). Oturumu izleyen zamanlanmış iş ya
+    // da akış adımı bunu öğrenmezse sonsuza kadar "çalışıyor" kalır (iş bir daha başlamaz, Atölye boşta sayılmaz):
+    // tarayıcı dışındaki abonelere burada bildirilir. Tarayıcıya gönderilmez (konuşmayı silmek, modeli değiştirmek gibi
+    // bilerek yapılan kapatmalarda ekrana "oturum bitti" düşmesin).
+    if (!ended) {
+      for (const fn of [...entry.subs]) {
+        if (entry.uiSubs?.has(fn)) continue;
+        try { fn({ type: 'session_ended' }); } catch (err) { console.error(`[oturum] kapanış bildirilemedi: ${err?.message || err}`); }
+      }
+    }
     this.#broadcast();
   }
 
@@ -319,7 +333,7 @@ export class SessionManager {
     for (const fn of entry.subs) fn(ev);
     this.#autopilot(entry, ev);
 
-    if (ev.type === 'session_ended') return this.close(entry);
+    if (ev.type === 'session_ended') return this.close(entry, { ended: true });
     if (['busy', 'tasks', 'permission', 'question', 'permission_resolved', 'user_prompt'].includes(ev.type)) {
       this.#broadcast();
       this.#maybeClose(entry);

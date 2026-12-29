@@ -26,20 +26,6 @@ const FLOW_KEY = 'akis:';
 const SPLIT_KEY = 'bolme:';
 const MAX_ARCHIVED = 5000;
 
-/**
- * Geçici dosyayı yerine taşır. Windows'ta hedefi o an başka bir program (virüs taraması, yedekleme) açık tutuyorsa taşıma
- * EPERM / EBUSY / EACCES verir; kilit çoğunlukla hemen kalkar, bu yüzden en çok ~0,3 sn yeniden denenir. Denenmezse kaydı
- * yapan iş yarıda kalırdı (ör. orkestrasyonda sıradaki alt görev hiç başlamazdı).
- */
-function yerineTasi(tmp, file) {
-  for (let i = 1; ; i++) {
-    try { fs.renameSync(tmp, file); return; } catch (err) {
-      if (i > 7 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, i * 10);
-    }
-  }
-}
-
 const key = (p) => {
   const r = path.resolve(p).replace(/[\\/]+$/, '');
   return process.platform === 'win32' ? r.toLowerCase() : r;
@@ -47,6 +33,19 @@ const key = (p) => {
 const strings = (v) => (Array.isArray(v) ? v.filter((s) => typeof s === 'string' && s) : []);
 const str = (v) => (typeof v === 'string' && v ? v : null);
 const now = () => Date.now();
+
+// Windows'ta başka bir süreç (virüs tarayıcı, yedekleme, eşitleme) dosyayı kısa süre tutabilir: işlem birkaç kez,
+// araya çok kısa eşzamanlı beklemeler konarak yeniden denenir (en fazla ~70 ms)
+const BUSY = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const pause = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* beklenemedi: hemen yeniden denenir */ } };
+function retryBusy(fn, tries = 4) {
+  for (let i = 1; ; i++) {
+    try { return fn(); } catch (err) {
+      if (i >= tries || !BUSY.has(err?.code)) throw err;
+      pause(10 * 2 ** (i - 1));
+    }
+  }
+}
 
 function normalize(d = {}) {
   const projects = [];
@@ -142,9 +141,15 @@ export class StateStore {
   constructor(file = FILE) {
     this.file = file;
     this.listeners = new Set();
+    this.saveFailed = false; // son kayıt diske yazılamadı (aynı hata her kayıtta yeniden kayda düşmesin)
     try {
-      this.data = normalize(JSON.parse(fs.readFileSync(file, 'utf8')));
-    } catch {
+      const saved = JSON.parse(retryBusy(() => fs.readFileSync(file, 'utf8')));
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('içerik bir JSON nesnesi değil');
+      this.data = normalize(saved);
+    } catch (err) {
+      // Yalnızca "dosya yok" (ilk açılış) olağandır. Okunamayan ya da bozuk dosya yerinde bırakılırsa ilk kayıt onun
+      // üzerine yazar; projeler, işler, akışlar ve favoriler kopyasız kaybolur: dosya önce kenara alınır
+      if (err?.code !== 'ENOENT') this.#setAside(err);
       this.data = normalize();
     }
     // Önceki çalışmanın kapanışı: bu süreç boyunca arayüze bildirilir (yarıda kalan oturumun kartı, açılış kararı).
@@ -153,6 +158,17 @@ export class StateStore {
     const nedenGecerli = a.neden && now() - a.nedenZamani < KAPANIS_NEDEN_SURESI_MS;
     this.kapanis = { neden: nedenGecerli ? a.neden : 'kullanici', oturumlar: a.oturumlar.map((s) => ({ ...s })) };
     this.data.acikOturumlar = { oturumlar: a.oturumlar, neden: null, nedenZamani: 0 };
+  }
+
+  /** Okunamayan durum dosyasını "<dosya>.bozuk-<zaman>" adıyla kenara alır (olabildiğince) ve nedenini kayda yazar */
+  #setAside(err) {
+    const aside = `${this.file}.bozuk-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    let kept = false;
+    try { fs.renameSync(this.file, aside); kept = true; } catch {
+      try { fs.copyFileSync(this.file, aside); kept = true; } catch { /* kenara alınamadı */ }
+    }
+    console.error(`[durum] ${this.file} okunamadı (${err?.message || err}); Atölye boş durumla açılıyor (projeler, işler, akışlar, favoriler). `
+      + (kept ? `Eski dosya saklandı: ${aside}` : 'Eski dosya kenara alınamadı; ilk kayıtta üzerine yazılacak.'));
   }
 
   /** Kalıcı durum; `kapanis`: önceki çalışma kapanırken açık olan oturumlar ve kapanışın nedeni */
@@ -204,11 +220,19 @@ export class StateStore {
   }
 
   #save(broadcast) {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    // Önce geçici dosyaya yaz, sonra yerine taşı: yazarken kapanırsa dosya bozulmasın
-    const tmp = `${this.file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-    yerineTasi(tmp, this.file);
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      // Önce geçici dosyaya yaz, sonra yerine taşı: yazarken kapanırsa dosya bozulmasın
+      const tmp = `${this.file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+      retryBusy(() => fs.renameSync(tmp, this.file), 6);
+      this.saveFailed = false;
+    } catch (err) {
+      // Yazılamadıysa çağırana hata fırlatılmaz (süren iş, akış ya da istek yarıda kesilmesin): durum bellekte kalır,
+      // bir sonraki kayıt yeniden dener. Art arda aynı hata bir kez kayda yazılır.
+      if (!this.saveFailed) console.error(`[durum] ${this.file} yazılamadı (${err?.message || err}); değişiklik bellekte duruyor, bir sonraki kayıtta yeniden denenecek`);
+      this.saveFailed = true;
+    }
     if (broadcast) for (const fn of this.listeners) fn(this.data);
   }
 

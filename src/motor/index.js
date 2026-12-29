@@ -35,7 +35,8 @@ import { AUTH_MODES, contextFromError, contextOverflow, createMessage, parseCust
 import { agFetch } from '../ag.js';
 import { Checkpoints } from './noktalar.js';
 import { extractTextToolCalls, normalizeCall } from './onarim.js';
-import { atolyeDir, engineConfig, mcpServers, permissionRules, ruleMatches, shortSystemPrompt, systemPrompt } from './sistem.js';
+import { analyzeCommand } from './kabuk.js';
+import { allowedByRules, approveProjectMcp, atolyeDir, deniedByRules, engineConfig, mcpServers, permissionRules, projectMcp, projectMcpApproved, shortSystemPrompt, systemPrompt } from './sistem.js';
 import { searchConfig } from './web.js';
 import { DB_WRITE_TOOL } from '../workmode.js';
 
@@ -143,6 +144,57 @@ async function mapLimit(items, limit, fn) {
   const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return out;
+}
+
+/**
+ * Yolun bağlantıları (symlink, junction) çözülmüş hâli: araçlar bağlantıyı izleyip hedefi okur / yazar, çalışma alanı
+ * denetimi de hedefe göre yapılmalıdır. Henüz olmayan dosyada var olan en yakın üst klasör çözülür ve kalan bölüm eklenir;
+ * hiçbir şey çözülemezse (ör. \\?\ biçimi) yol olduğu gibi döner.
+ */
+function realOf(p, hops = 0) {
+  let rest = '';
+  for (let cur = p; ;) {
+    try { return path.join(fs.realpathSync(cur), rest); } catch { /* yok ya da çözülemiyor: aşağıda üst klasöre bakılır */ }
+    try {
+      // Hedefi henüz olmayan bağlantı: yazma yine hedefe gidebilir, bu yüzden bağlantının gösterdiği yol kullanılır
+      if (hops < 20 && fs.lstatSync(cur).isSymbolicLink()) {
+        return realOf(path.join(path.resolve(fs.realpathSync(path.dirname(cur)), fs.readlinkSync(cur)), rest), hops + 1);
+      }
+    } catch { /* bağlantı değil ya da okunamıyor */ }
+    const up = path.dirname(cur);
+    if (up === cur) return p;
+    rest = path.join(path.basename(cur), rest);
+    cur = up;
+  }
+}
+
+/** İzin kuralı belirli bir yolu mu yazıyor ("Read(~/notlar/**)"); yalnızca araç adı ya da "(*)" ise hayır */
+const namesPath = (rule) => { const m = /\((.*)\)\s*$/.exec(String(rule)); return Boolean(m && m[1].trim() && m[1].trim() !== '*'); };
+
+/**
+ * Araçların dış istekleri için fetch: şirket proxy'si üzerinden (agFetch). Proxy yolu, Node'un fetch'inden farklı olarak
+ * yönlendirmeleri (301, 302…) izlemez; sayfa okuma (WebFetch) eskisi gibi çalışsın diye okuma isteklerinde yönlendirme
+ * burada izlenir (en çok 5 kez). Doğrudan bağlantıda fetch zaten izlediği için bu döngüye girilmez.
+ */
+async function fetchVia(url, opts = {}, env) {
+  let target = String(url);
+  for (let hop = 0; ; hop++) {
+    const res = await agFetch(target, opts, env);
+    const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!next || hop >= 5 || opts.redirect === 'manual' || (opts.method && !/^(GET|HEAD)$/i.test(opts.method))) {
+      if (hop && !res.url) Object.defineProperty(res, 'url', { value: target }); // araç, son adresi modele bildirir
+      return res;
+    }
+    await res.body?.cancel().catch(() => {});
+    const to = new URL(next, target);
+    // Başka bir siteye yönlenince kimlik başlıkları taşınmaz (fetch de böyle yapar)
+    if (to.origin !== new URL(target).origin && opts.headers) {
+      const headers = Object.fromEntries(new Headers(opts.headers));
+      for (const h of ['authorization', 'cookie', 'proxy-authorization']) delete headers[h];
+      opts = { ...opts, headers };
+    }
+    target = to.href;
+  }
 }
 
 /** Kabaca token sayısı (sunucu kullanım bilgisi göndermezse): metin ~3.5 karakter/token, resim ~1600 token */
@@ -328,8 +380,13 @@ class Query {
     this.shells = new BackgroundShells({ onChange: () => this.#emitTasks() });
     this.subagents = new Map(); // süren alt ajanlar: tool_use kimliği → { description, subagent_type }
     this.config = engineConfig(this.env);
-    this.toolCtx = { cwd: this.cwd, env: this.env, shell: this.shell, todos: [], shells: this.shells, search: searchConfig(this.env), checks: this.config.checks };
+    // Araçların (WebFetch, WebSearch), HTTP bağlantı sunucularının ve bağlam sorgusunun dış istekleri de model isteği
+    // gibi şirket proxy'sinden geçer; yoksa doğrudan internet çıkışı olmayan ağda sohbet çalışır ama bunlar "fetch failed" verir
+    this.fetchImpl = (u, o) => fetchVia(u, o, this.env);
+    this.toolCtx = { cwd: this.cwd, env: this.env, shell: this.shell, todos: [], shells: this.shells, search: searchConfig(this.env), checks: this.config.checks, fetchImpl: this.fetchImpl };
     this.hooks = this.noTools ? {} : loadHooks(this.env);
+    this.configProblems = []; // okunamayan güvenlik ayarları (bkz. run)
+    this.pendingProjectMcp = null; // onay bekleyen proje .mcp.json sunucuları (bkz. #approveProjectMcp)
     this.agents = this.noTools ? new Map() : loadAgents(this.cwd, this.env);
     this.commands = this.noTools ? new Map() : loadCommands(this.cwd, this.env);
     this.effort = normalizeEffort(options.effort);
@@ -339,6 +396,7 @@ class Query {
     this.turnStarts = new Map(); // tur başındaki kayıt kimliği → o turun geri alma noktası
     this.checkpoints = new Checkpoints(this.persist ? path.join(storeDir(), `${this.sessionId}.noktalar`) : null);
     this.pendingNotes = []; // bir sonraki kullanıcı mesajına eklenecek notlar (ör. /geri-al)
+    this.cutShort = false; // son yanıtı kullanıcı yazılırken durdurdu (yarım metin konuşmada; bkz. #keepPartial)
     this.messages = [];
     this.mcp = [];
     this.usage = { inputTokens: 0, outputTokens: 0 };
@@ -381,22 +439,32 @@ class Query {
       }
     }
     if (!this.noTools) {
+      // Projedeki .mcp.json bilgisayarda komut çalıştırır: kullanıcı bu ayarı (aynı hâliyle) onaylamadıysa sunucuları
+      // başlatılmaz, ilk mesajda sorulur (bkz. #approveProjectMcp)
+      const proj = projectMcp(this.cwd, this.sources, this.env);
+      const trusted = !proj || projectMcpApproved(this.cwd, proj.hash, this.env);
+      if (!trusted) this.pendingProjectMcp = proj;
       // Bağlantı sunucuları ve bağlam penceresi aynı anda (açılış beklemesi kısalsın)
-      const servers = mcpServers(this.cwd, this.sources, this.env);
+      const servers = mcpServers(this.cwd, this.sources, this.env, { project: trusted });
       const [clients, ctx] = await Promise.all([
-        connectAll(servers, { cwd: this.cwd, baseEnv: this.env }),
-        detectContext({ url: this.env.ATOLYE_YEREL_ADRES || this.conn.baseUrl, model: this.model, env: this.env, manualContext: this.config.context }).catch(() => 0),
+        connectAll(servers, { cwd: this.cwd, baseEnv: this.env, fetchImpl: this.fetchImpl }),
+        detectContext({ url: this.env.ATOLYE_YEREL_ADRES || this.conn.baseUrl, model: this.model, env: this.env, manualContext: this.config.context, fetchImpl: this.fetchImpl }).catch(() => 0),
       ]);
       this.mcp = clients;
       this.detectedContext = ctx;
     }
     if (this.closed) return;
     this.rules = permissionRules(this.cwd, this.sources, this.env);
+    // Okunamayan güvenlik ayarı (bozuk JSON, okuma hatası) boş sayılmaz: düzeltilene kadar her araç için sorulur
+    this.configProblems = this.noTools ? [] : [this.rules.problem, this.hooks.problem].filter(Boolean);
     this.#emit({
       type: 'system', subtype: 'init', cwd: this.cwd, model: this.model, permissionMode: this.mode,
       tools: this.#tools().map((t) => t.name), mcp_servers: this.mcp.map((c) => ({ name: c.name, status: c.status === 'connected' ? 'connected' : 'failed' })),
       slash_commands: ['compact', 'devam', 'geri-al', 'geri-sar', ...this.commands.keys()], agents: [...this.agents.keys()], apiKeySource: 'none', output_style: 'default',
     });
+    if (this.configProblems.length) {
+      this.#emit({ type: 'system', subtype: 'local_command_output', content: `Uyarı: ayar dosyası okunamadı; düzeltilene kadar her araç kullanımı için onay sorulur (atlama kipinde de).\n${this.configProblems.map((p) => `- \`${p.replace(/`/g, "'")}\``).join('\n')}` });
+    }
     if (this.healed) {
       this.#emit({ type: 'system', subtype: 'local_command_output', content: 'Not: bu oturumda son işlem bir araç çalışırken yarıda kalmış (Atölye kapanmış ya da yeniden başlamış). Konuşma olduğu gibi duruyor; kaldığı yerden sürdürmek için `/devam` yazın ya da yeni isteğinizi yazın.' });
     }
@@ -489,8 +557,12 @@ class Query {
           this.#result({ started, turns: 0, text: out });
           return;
         }
+        const cut = this.cutShort;
+        this.cutShort = false;
         if (this.messages[this.messages.length - 1].role !== 'user') {
-          const go = [reminder('Kullanıcı kaldığın yerden devam etmeni istedi. Yarım kalan işi sürdür; iş bitmişse durumu kısaca yaz.')];
+          const go = [reminder(cut
+            ? 'Kullanıcı son yanıtını yazarken durdurmuştu, şimdi kaldığın yerden devam etmeni istiyor. Yazdıklarını yinelemeden, kesildiği yerden sürdür.'
+            : 'Kullanıcı kaldığın yerden devam etmeni istedi. Yarım kalan işi sürdür; iş bitmişse durumu kısaca yaz.')];
           pushUser(this.messages, go);
           this.#record('user', { role: 'user', content: go });
         }
@@ -503,7 +575,9 @@ class Query {
         }
         const hook = await runHooks(this.hooks, 'UserPromptSubmit', { session_id: this.sessionId, cwd: this.cwd, prompt: text }, this.#hookOpts());
         if (hook.block) { this.#result({ started, error: new Error(`Mesaj bir kanca tarafından engellendi: ${hook.reason}`) }); return; }
-        const notes = [this.shells.takeNotes(), ...this.pendingNotes.splice(0), hook.context ? `<system-reminder>${hook.context}</system-reminder>` : ''].filter(Boolean);
+        const cutNote = this.cutShort ? '<system-reminder>Bir önceki yanıtını kullanıcı yazılırken durdurdu; yanıt o noktada kesik kaldı. Kullanıcı istemedikçe o yanıtı sürdürme, yeni isteğe bak.</system-reminder>' : '';
+        this.cutShort = false;
+        const notes = [this.shells.takeNotes(), ...this.pendingNotes.splice(0), cutNote, hook.context ? `<system-reminder>${hook.context}</system-reminder>` : ''].filter(Boolean);
         if (notes.length) content = [...asBlocks(content), { type: 'text', text: notes.join('\n') }];
         this.checkpoints.begin();
         // Her tur ayrı bir kullanıcı mesajıyla başlasın (geri sarma tam o noktadan kesebilsin): önceki tur yanıtsız kaldıysa
@@ -518,6 +592,7 @@ class Query {
         const startId = this.#record('user', { role: 'user', content });
         this.turnStarts.set(startId, this.checkpoints.current);
       }
+      if (this.pendingProjectMcp) await this.#approveProjectMcp();
       let r = await this.#agentLoop({ messages: this.messages, compact: true });
       // Stop kancaları: tur bitti ama kanca (ör. testler) devam istedi → geri bildirimle sürer (en çok 3 kez)
       for (let i = 0; i < 3 && !r.subtype && this.hooks.Stop?.length; i++) {
@@ -561,6 +636,7 @@ class Query {
       try {
         assistant = await this.#callModel({ messages, parent, system, tools: tools ?? this.#tools(), model });
       } catch (err) {
+        if (err?.partial && !parent) this.#keepPartial(messages, err);
         // Sunucu "bağlama sığmıyor" dedi: konuşma küçültülüp aynı adım yeniden denenir (tur düşmez)
         if (err?.name === 'AbortError' || this.turn.interrupted || !contextOverflow(err) || overflows >= OVERFLOW_RECOVERIES) throw err;
         overflows++;
@@ -840,6 +916,7 @@ class Query {
       const id = `msg_${crypto.randomUUID().replace(/-/g, '')}`;
       let msgId = id;
       let streamed = false;
+      const texts = new Map(); // blok sırası → o ana kadar akan metin (kullanıcı durdurursa konuşmada kalır)
       const finish = (message) => this.#finishMessage(message, { msgId, stream, parent, emit, known, model: body.model, textOnly });
       try {
         const message = await createMessage({
@@ -850,7 +927,10 @@ class Query {
           fetchImpl: (u, o) => agFetch(u, o, this.env),
           ...(Number(this.env.ATOLYE_MOTOR_BEKLEME) > 0 ? { idleMs: Number(this.env.ATOLYE_MOTOR_BEKLEME) } : {}),
           onEvent: (ev) => {
-            if (ev.type === 'content_block_delta') streamed = true;
+            if (ev.type === 'content_block_delta') {
+              streamed = true;
+              if (ev.delta?.type === 'text_delta') texts.set(ev.index, (texts.get(ev.index) || '') + (ev.delta.text || ''));
+            }
             if (!stream || !this.options.includePartialMessages) return;
             if (ev.type === 'message_start') { msgId = ev.message?.id || id; ev = { ...ev, message: { ...ev.message, id: msgId } }; }
             this.#emit({ type: 'stream_event', event: ev, parent_tool_use_id: null });
@@ -858,7 +938,13 @@ class Query {
         });
         return finish(message);
       } catch (err) {
-        if (err?.name === 'AbortError' || this.turn?.interrupted) throw err;
+        if (err?.name === 'AbortError' || this.turn?.interrupted) {
+          // Kullanıcı yanıt yazılırken durdurdu: o ana kadar akan metin hatayla birlikte ajan döngüsüne iletilir
+          // (bkz. #keepPartial). Yarım araç çağrıları ve düşünme taşınmaz.
+          const partial = stream && !textOnly && this.turn?.interrupted
+            ? [...texts.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t).filter((t) => t.trim()) : [];
+          throw partial.length ? Object.assign(abortError(), { partial, msgId, model: body.model }) : err;
+        }
         // Kimlik reddedildi: anahtarı tek başlıkla dene (x-api-key, sonra Bearer); hiçbiri olmazsa hata kullanıcıya gider
         if (err?.status === 401 && this.conn.token && !streamed) {
           const next = AUTH_MODES[AUTH_MODES.indexOf(this.authMode) + 1];
@@ -912,6 +998,19 @@ class Query {
     }
   }
 
+  /**
+   * Kullanıcı yanıt yazılırken durdurdu: o ana kadar yazılan metin konuşmada kalır. Böylece oturum yeniden açıldığında
+   * ekranda görünen metin kaybolmaz ve model sonraki soruda ne yazdığını bilir; /devam da kaldığı yerden sürdürür.
+   */
+  #keepPartial(messages, { partial, msgId, model }) {
+    if (messages[messages.length - 1]?.role !== 'user') return; // yarım yanıt ancak bir isteğin (ya da araç sonucunun) arkasına eklenir
+    const content = partial.map((text) => ({ type: 'text', text }));
+    messages.push({ role: 'assistant', content });
+    this.#record('assistant', { role: 'assistant', content, id: msgId, model });
+    this.#emit({ type: 'assistant', message: { id: msgId, type: 'message', role: 'assistant', model, content, stop_reason: null }, parent_tool_use_id: null });
+    this.cutShort = true; // sonraki istekte modele yanıtının yarıda durdurulduğu söylenir
+  }
+
   /** Yanıtı düzeltir (araç adı/alanları, metne yazılmış çağrılar), kullanım bilgisini işler ve arayüze verir */
   #finishMessage(message, { msgId, stream, parent, emit, known, model, textOnly = false }) {
     let content = (message.content || []).filter((b) => b.type !== 'text' || b.text);
@@ -953,8 +1052,13 @@ class Query {
     if (!p && field === 'path') return null; // varsayılan: çalışma klasörü
     if (!p) return null;
     const abs = resolveIn(this.cwd, p);
-    const inside = this.roots.some((r) => { const rel = path.relative(r, abs); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); });
-    return inside ? null : abs;
+    const within = (roots, target) => roots.some((r) => { const rel = path.relative(r, target); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); });
+    // Önce yazıldığı hâliyle bakılır: dışarıdaki bir yol için (ör. ağ paylaşımı) onaydan önce diske hiç dokunulmaz
+    if (!within(this.roots, abs)) return abs;
+    // İçeride görünen yol bir bağlantıdan (symlink, junction) geçip dışarı çıkıyor olabilir; araçlar bağlantıyı izlediği
+    // için çalışma alanı denetimi çözülmüş yola göre yapılır
+    const real = realOf(abs);
+    return within(this.roots.map((r) => realOf(r)), real) ? null : real;
   }
 
   /** Tek araç çağrısı: izin, kancalar, geri alma noktası, çalıştırma ve sonuç */
@@ -974,10 +1078,12 @@ class Query {
     const pre = await runHooks(this.hooks, 'PreToolUse', { session_id: this.sessionId, cwd: this.cwd, tool_name: name, tool_input: input }, this.#hookOpts());
     if (pre.block) return { content: `Bir kanca bu işlemi engelledi: ${pre.reason}`, is_error: true };
     let warn = '';
-    if (EDIT_TOOLS.has(name) && input.file_path) {
+    // Dosyanın yolu aracın kendi alanından okunur (NotebookEdit: notebook_path); yoksa not defteri /geri-al dışında kalır
+    const editPath = EDIT_TOOLS.has(name) ? input[PATH_TOOLS[name] || 'file_path'] : null;
+    if (editPath) {
       // Geri alma noktası yazılamasa da (dosya çok büyük, disk dolu, dosya kilitli) düzenleme yapılır; model uyarılır
       let saved = false;
-      try { saved = this.checkpoints.before(resolveIn(this.cwd, input.file_path)); } catch { saved = false; }
+      try { saved = this.checkpoints.before(resolveIn(this.cwd, editPath)); } catch { saved = false; }
       if (!saved) warn = '\n(Not: bu değişiklik /geri-al ile geri alınamaz: dosya çok büyük ya da geri alma noktası yazılamadı.)';
     }
     let r;
@@ -1055,6 +1161,55 @@ class Query {
     }
   }
 
+  /**
+   * Projedeki .mcp.json sunucuları için onay: oturumun ilk mesajında bir kez sorulur (izin kartı canlı bir turda
+   * gösterilir; zamanlanmış işte gerekçeli istek kendiliğinden reddedilir). Onaylanırsa ayarın özeti
+   * ~/.atolye/proje-onaylari.json'a yazılır (.mcp.json değişince yeniden sorulur) ve sunucular hemen başlatılır;
+   * reddedilirse ya da soracak kimse yoksa bu oturumda başlatılmaz.
+   */
+  async #approveProjectMcp() {
+    const proj = this.pendingProjectMcp;
+    this.pendingProjectMcp = null;
+    const names = Object.keys(proj.servers);
+    const list = names.map((n) => {
+      const s = proj.servers[n];
+      const args = Array.isArray(s.args) ? s.args.map(String) : [];
+      const what = s.url ? { adres: String(s.url) } : { komut: [String(s.command ?? ''), ...args].join(' ').trim() };
+      return { ad: n, ...what, ...(s.env && typeof s.env === 'object' ? { ortam: Object.keys(s.env) } : {}) };
+    });
+    let ok = false;
+    if (typeof this.options.canUseTool === 'function') {
+      let r = null;
+      try {
+        r = await this.options.canUseTool('ProjectMcpServers', { dosya: proj.file, sunucular: list }, {
+          signal: this.turn?.ac.signal, toolUseID: `proje-mcp-${crypto.randomUUID()}`, suggestions: [],
+          decisionReason: 'Projedeki .mcp.json bilgisayarda komut çalıştırır', title: 'Projedeki bağlantı sunucuları başlatılsın mı?',
+        });
+      } catch { r = null; }
+      if (this.turn?.interrupted || this.turn?.ac.signal.aborted) {
+        this.pendingProjectMcp = proj; // durdurulan turda karar verilmedi: sonraki mesajda yeniden sorulur
+        return;
+      }
+      ok = r?.behavior === 'allow';
+    }
+    if (!ok) {
+      this.#emit({ type: 'system', subtype: 'local_command_output', content: `Projedeki .mcp.json sunucuları onaylanmadığı için başlatılmadı: ${names.join(', ')}. Yeni bir oturumda yeniden sorulur.` });
+      return;
+    }
+    let saved = true;
+    try { approveProjectMcp(this.cwd, proj.hash, this.env); } catch { saved = false; }
+    const full = mcpServers(this.cwd, this.sources, this.env, { project: true });
+    const start = Object.fromEntries(names.filter((n) => full[n]).map((n) => [n, full[n]]));
+    // Aynı adlı kullanıcı sunucusu yerine projedeki geçer (sonra gelen öncekini ezer kuralı)
+    for (const c of this.mcp.filter((x) => start[x.name])) c.close();
+    this.mcp = this.mcp.filter((x) => !start[x.name]);
+    const clients = await connectAll(start, { cwd: this.cwd, baseEnv: this.env, fetchImpl: this.fetchImpl });
+    if (this.closed) { for (const c of clients) c.close(); return; }
+    this.mcp.push(...clients);
+    const failed = clients.filter((c) => c.status !== 'connected').map((c) => `${c.name}${c.error ? ` (${c.error})` : ''}`);
+    this.#emit({ type: 'system', subtype: 'local_command_output', content: `Projedeki bağlantı sunucuları başlatıldı: ${clients.filter((c) => c.status === 'connected').map((c) => c.name).join(', ') || '-'}${failed.length ? `. Başlatılamayan: ${failed.join(', ')}` : ''}.${saved ? '' : ' (Onay kaydedilemedi; bir sonraki oturumda yeniden sorulur.)'}` });
+  }
+
   #saveMemory({ fact }) {
     const line = String(fact || '').replace(/\s+/g, ' ').trim();
     if (!line) return { content: 'Kaydedilecek bilgi boş.', is_error: true };
@@ -1072,14 +1227,24 @@ class Query {
   /** İzin: kipler, çalışma alanı ve ayar kuralları; gerekirse Atölye'ye (canUseTool) sorulur */
   async #permission(name, input, toolUseID) {
     const allow = { behavior: 'allow', updatedInput: input };
-    if (this.rules.deny.some((r) => ruleMatches(r, name, input))) return { behavior: 'deny', message: 'Bu işlem ayarlardaki izin kurallarıyla yasaklanmış.' };
+    // Kurallardaki göreli yollar oturumun klasörüne göre okunur; kabuk komutu motorun kabuğunun sözdizimiyle çözümlenir
+    const ruleCtx = { cwd: this.cwd, dialect: this.shell.kind === 'powershell' ? 'powershell' : 'bash' };
+    if (deniedByRules(this.rules.deny, name, input, ruleCtx)) return { behavior: 'deny', message: 'Bu işlem ayarlardaki izin kurallarıyla yasaklanmış.' };
     if (this.mode === 'plan' && EDIT_TOOLS.has(name)) return { behavior: 'deny', message: 'Plan kipindesin: dosya değiştirme. Önce planı ExitPlanMode ile onaya sun.' };
     const outside = this.#outside(name, input);
-    // Yıkıcı olabilecek komut (kök/ev klasörünü silme, zorla push…): atlama kipinde ve izin kurallarında bile sorulur
-    const danger = this.config.dangerGuard && (name === 'Bash') && isDangerous(input.command);
+    const shellCall = name === 'Bash' || name === 'PowerShell';
+    const info = shellCall ? analyzeCommand(String(input.command ?? ''), { dialect: name === 'PowerShell' ? 'powershell' : ruleCtx.dialect }) : null;
+    // Yıkıcı olabilecek komut (kök/ev klasörünü silme, zorla push…): atlama kipinde ve izin kurallarında bile sorulur.
+    // Sarmalayıcının içindeki komut da bakılır (bash -c '…', sudo …, powershell -EncodedCommand …)
+    const danger = this.config.dangerGuard && shellCall && (isDangerous(input.command) || info.texts.some((t) => isDangerous(t)));
     // Veritabanında değişiklik (oracle_execute): kalıcıdır; atlama kipinde ve izin kurallarında bile her ifade sorulur
     const dbWrite = ALWAYS_ASK.test(name);
-    const mustAsk = name === 'AskUserQuestion' || name === 'ExitPlanMode' || danger || dbWrite;
+    // Okunamayan ayar dosyası: yasak kuralları ve kancalar denetlenemiyor; düzeltilene kadar her araç sorulur
+    // (Task alt ajanı açar; alt ajanın araçları ayrıca buradan geçer)
+    const unchecked = this.configProblems.length > 0 && !['Task', 'AskUserQuestion', 'ExitPlanMode'].includes(name);
+    // Komut tam çözümlenemedi (ör. iex $değişken, kapanmayan tırnak) ve kabuk yasak kuralı var: yasak denetlenemiyor
+    const unclear = Boolean(info?.unknown) && this.rules.deny.some((r) => /^\s*(Bash|PowerShell)\s*\(/.test(String(r)));
+    const mustAsk = name === 'AskUserQuestion' || name === 'ExitPlanMode' || danger || dbWrite || unchecked || unclear;
     if (!mustAsk) {
       if (this.mode === 'bypassPermissions') return allow;
       if (name === 'Task' || name === 'ListMcpResources' || name === 'ReadMcpResource') return allow; // alt ajanın araçları ayrıca izne tabidir
@@ -1087,11 +1252,29 @@ class Query {
         if (READ_ONLY_TOOLS.has(name)) return allow;
         if (this.mode === 'acceptEdits' && EDIT_TOOLS.has(name)) return allow;
       }
-      if (this.rules.allow.some((r) => ruleMatches(r, name, input))) return allow;
+      // Çalışma alanının dışındaki yolu yalnızca o yolu açıkça yazan izin kuralı kapsar ("Read(~/notlar/**)"); araç adıyla
+      // ya da "*" ile verilmiş genel kural ("Write", "Edit(*)") dışarısı için geçerli değildir, sorulur. Kural, bağlantıların
+      // (symlink, junction) çözülmüş hedefiyle karşılaştırılır: içerideki bir bağlantı üzerinden dışarısı kapsanmasın.
+      const covered = outside
+        ? allowedByRules(this.rules.allow.filter(namesPath), name, { ...input, file_path: outside }, ruleCtx)
+        : allowedByRules(this.rules.allow, name, input, ruleCtx);
+      if (covered) return allow;
     }
-    if (typeof this.options.canUseTool !== 'function') return mustAsk || outside ? { behavior: 'deny', message: danger ? 'Yıkıcı olabilecek komut onaysız çalıştırılmaz.' : dbWrite ? 'Veritabanında değişiklik onaysız yapılmaz.' : mustAsk ? 'Soru sorulamıyor.' : `Çalışma klasörü dışında: ${outside}` } : allow;
+    if (typeof this.options.canUseTool !== 'function') {
+      if (!mustAsk && !outside) return allow;
+      const message = danger ? 'Yıkıcı olabilecek komut onaysız çalıştırılmaz.'
+        : dbWrite ? 'Veritabanında değişiklik onaysız yapılmaz.'
+          : unchecked ? `Ayar dosyası okunamadığı için araçlar onaysız çalıştırılmaz: ${this.configProblems.join('; ')}`
+            : unclear ? 'Komut tam çözümlenemediği için ayarlardaki komut yasakları denetlenemiyor; onaysız çalıştırılmaz.'
+              : mustAsk ? 'Soru sorulamıyor.' : `Çalışma klasörü dışında: ${outside}`;
+      return { behavior: 'deny', message };
+    }
     try {
-      const reason = danger ? { decisionReason: 'Yıkıcı olabilecek komut' } : dbWrite ? { decisionReason: 'Veritabanında değişiklik yapar; çalışan ifade kalıcıdır, geri alınamaz' } : outside ? { blockedPath: outside, decisionReason: 'Çalışma klasörünün dışında' } : {};
+      const reason = danger ? { decisionReason: 'Yıkıcı olabilecek komut' }
+        : dbWrite ? { decisionReason: 'Veritabanında değişiklik yapar; çalışan ifade kalıcıdır, geri alınamaz' }
+          : unchecked ? { decisionReason: 'Ayar dosyası (izin kuralları ya da kancalar) okunamadı; yasaklar denetlenemiyor' }
+            : unclear ? { decisionReason: 'Komut tam çözümlenemedi; ayarlardaki komut yasakları denetlenemiyor' }
+              : outside ? { blockedPath: outside, decisionReason: 'Çalışma klasörünün dışında' } : {};
       const ctx = { signal: this.turn?.ac.signal, toolUseID, suggestions: [], ...reason };
       const r = await this.options.canUseTool(name, input, ctx);
       return r || { behavior: 'deny', message: 'Yanıt yok.' };
@@ -1264,7 +1447,8 @@ class Query {
     const used = Math.min(this.#contextTokens(this.messages), max);
     return {
       model: this.model, maxTokens: max, rawMaxTokens: max, totalTokens: used, percentage: Math.round((used / max) * 100),
-      categories: [{ name: 'Konuşma', tokens: used, kind: 'used' }, { name: 'Boş', tokens: max - used, kind: 'free' }],
+      // Adlar arayüzün tanıdığı (ve dile göre çevirdiği) sabit adlardır; bkz. public/app.js CTX_NAMES
+      categories: [{ name: 'Messages', tokens: used, kind: 'used' }, { name: 'Free space', tokens: max - used, kind: 'free' }],
       isAutoCompactEnabled: true, autoCompactThreshold: Math.round(max * 0.8), memoryFiles: [], mcpTools: [],
     };
   }

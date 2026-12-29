@@ -56,7 +56,8 @@ test('arayüz: T(...) ile kullanılan her metnin İngilizcesi var', () => {
   for (const body of callBodies(src, 'T')) for (const s of stringLiterals(body)) keys.add(s);
   for (const body of callBodies(read('../public/log.js'), 'T')) for (const s of stringLiterals(body)) keys.add(s);
   // Sonradan T() ile çizilen sözlükler
-  for (const name of ['const EMPTY = {', 'const ALWAYS_LABEL = {']) for (const s of stringLiterals(block(src, name))) keys.add(s);
+  for (const name of ['const EMPTY = {', 'const ALWAYS_LABEL = {', 'const TOOL_STATE_LABEL = {']) for (const s of stringLiterals(block(src, name))) keys.add(s);
+  for (const s of stringLiterals(src.match(/^const TOOL_ASK_LABEL = .*$/m)?.[0] || '')) keys.add(s);
   // T(...) içindeki karşılaştırmalarda geçen kod değerleri metin değildir
   const CODE_VALUES = new Set(['allow', 'deny', 'completed', 'PowerShell']);
   const missing = [...keys].filter((k) => /[a-zçğıöşü]/i.test(k) && !(k in UI_EN) && !CODE_VALUES.has(k));

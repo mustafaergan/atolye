@@ -47,6 +47,36 @@ test('dağıtım paketi Mac kurulum dosyalarını da içerir (atolye.sh, Kur.com
   assert.match(src, /'Kur\.command'/);
 });
 
+// ---------- Betik metninde sabitlenen düzeltmeler (betikler çalıştırılmaz) ----------
+test('atolye.ps1: yerel komutların hata çıktısı PowerShell\'e yönlendirilmez (cmd içinde atılır)', () => {
+  // $ErrorActionPreference = 'Stop' iken "komut 2>&1 | …" ya da "komut 2>$null", komutun ilk hata satırında betiği
+  // durdurur: taskkill bir alt süreci kapatamayınca güncelleme yarıda kalıyor, rmdir yeniden denenmiyordu
+  const lines = fs.readFileSync(path.join(ROOT, 'atolye.ps1'), 'utf8').split(/\r?\n/);
+  const bad = lines.map((l, i) => `${i + 1}: ${l.trim()}`).filter((l) => /2>\s*\$null|2>&1\s*(\||\)|$)/.test(l));
+  assert.deepEqual(bad, []);
+});
+
+test('atolye.ps1: 1.0\'da artık kurulmayan Claude Agent SDK paketi aranmaz (her kurulumda yanlış "motor eksik" uyarısı veriyordu)', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(!Object.keys(pkg.dependencies).some((n) => n.startsWith('@anthropic-ai/')), 'paket yeniden eklendiyse bu test ve betikteki denetim birlikte gözden geçirilmeli');
+  assert.ok(!fs.readFileSync(path.join(ROOT, 'atolye.ps1'), 'utf8').includes('claude-agent-sdk'));
+});
+
+test('Chrome eklentisi klasörü Windows\'ta da güncellenir, geri alınır ve onarılır (Mac betiğindeki gibi)', () => {
+  const ps = fs.readFileSync(path.join(ROOT, 'atolye.ps1'), 'utf8');
+  const sh = fs.readFileSync(path.join(ROOT, 'atolye.sh'), 'utf8');
+  assert.match(sh, /for item in src public scripts chrome-eklentisi /);
+  assert.match(ps, /\$dirs = @\(@\('src', 'public', 'scripts', 'chrome-eklentisi'\)/, 'güncellemede değişen klasörler');
+  assert.equal((ps.match(/@\('src', 'public', 'scripts', 'chrome-eklentisi', 'node_modules'\)/g) || []).length, 2, 'geri dönüş ve onarım listeleri');
+});
+
+test('Mac: arşiv kurulumu zaten güncelse sunucu durdurulup yeniden başlatılmaz', () => {
+  // update_from_archive "zaten güncel"de 2 döner; çağıran bunu yakalar ve sunucuya dokunmadan çıkar
+  const sh = fs.readFileSync(path.join(ROOT, 'atolye.sh'), 'utf8');
+  assert.match(sh, /ok "Zaten güncel \(\$current\)"; return 2; fi/);
+  assert.match(sh, /update_from_archive \|\| rc=\$\?\n\s*\[ "\$rc" = 2 \] && return 0\n/);
+});
+
 // ---------- macOS: atolye.sh ----------
 const bash = (() => { try { execFileSync('bash', ['--version'], { stdio: 'ignore' }); return 'bash'; } catch { return null; } })();
 

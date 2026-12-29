@@ -67,7 +67,16 @@ ikinci satır`]],
   }
   if (req.headers.authorization !== 'Bearer gizli-anahtar') { res.statusCode = 401; return res.end('Unauthorized'); }
   if (u.pathname === '/rest/api/2/myself') return json({ displayName: 'Deneme Kullanıcı' });
-  if (u.pathname === '/rest/api/2/search') return json({ issues: [{ key: 'ABC-1', fields: { summary: `jql=${u.searchParams.get('jql')}`, status: { name: 'Açık' }, issuetype: { name: 'Hata' } } }] });
+  if (u.pathname === '/rest/api/2/search') {
+    const jql = u.searchParams.get('jql');
+    const issue = (key) => ({ key, fields: { summary: `jql=${jql}`, status: { name: 'Açık' }, issuetype: { name: 'Hata' } } });
+    // Sayfalama: şirket içi sürüm eşleşen toplamı (total) verir; Cloud'un yeni ucu yalnızca devamı olduğunu bildirir
+    if (/sayfa-toplam/.test(jql)) return json({ startAt: 0, maxResults: 2, total: 300, issues: [issue('ABC-1'), issue('ABC-2')] });
+    if (/sayfa-tam/.test(jql)) return json({ startAt: 0, maxResults: 20, total: 2, issues: [issue('ABC-1'), issue('ABC-2')] });
+    if (/sayfa-bulut/.test(jql)) return json({ isLast: false, nextPageToken: 'sonraki', issues: [issue('ABC-1')] });
+    if (/sayfa-son/.test(jql)) return json({ isLast: true, issues: [issue('ABC-1')] });
+    return json({ issues: [issue('ABC-1')] });
+  }
   if (u.pathname === '/rest/api/2/issue/ABC-1') return json({ key: 'ABC-1', fields: { summary: 'Port hatası', status: { name: 'Açık' }, parent: { key: 'ABC-0', fields: { summary: 'Ana iş', status: { name: 'Sürüyor' }, issuetype: { name: 'Hikâye' } } }, subtasks: [{ key: 'ABC-2', fields: { summary: 'Test yaz', status: { name: 'Yapılacak' } } }], issuelinks: [{ type: { outward: 'engeller', inward: 'engellenir' }, outwardIssue: { key: 'XYZ-5', fields: { summary: 'Sürüm', status: { name: 'Açık' } } } }], fixVersions: [{ name: '2.5.0' }], description: 'Port dolu', comment: { comments: [{ author: { displayName: 'Ali' }, created: '2026-01-02T10:00', body: 'bakıyorum' }] } } });
   // Jira'da durum yalnızca geçişle değişir: geçişler kaydın o anki durumuna göre listelenir, başarıda yanıt boştur (204)
   const WF = '/rest/api/2/issue/WF-1';
@@ -221,6 +230,47 @@ test('eksik ya da hatalı bilgi kaydedilmez; bozuk ayar dosyasının üzerine ya
   fs.writeFileSync(file, good);
 });
 
+/** Ayrı ayar dosyalarıyla çalıştırır (diğer testlerin kayıtlı bağlantılarına dokunmaz) */
+function withOwnFiles(fn) {
+  const saved = [process.env.ATOLYE_CLAUDE_JSON, process.env.ATOLYE_COPILOT_MCP];
+  const own = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-izin-'));
+  process.env.ATOLYE_CLAUDE_JSON = path.join(own, 'baglantilar.json');
+  process.env.ATOLYE_COPILOT_MCP = path.join(own, 'copilot', 'mcp-config.json');
+  // Eski sürümün varsayılan izinle yazdığı dosya (anahtar içerir)
+  fs.mkdirSync(path.dirname(process.env.ATOLYE_COPILOT_MCP), { recursive: true });
+  fs.writeFileSync(process.env.ATOLYE_COPILOT_MCP, JSON.stringify({ mcpServers: { atolye: { env: { JIRA_URL: base, JIRA_TOKEN: 'eski-anahtar' } } } }));
+  try { return fn(process.env.ATOLYE_CLAUDE_JSON, process.env.ATOLYE_COPILOT_MCP); } finally {
+    [process.env.ATOLYE_CLAUDE_JSON, process.env.ATOLYE_COPILOT_MCP] = saved;
+    fs.rmSync(own, { recursive: true, force: true });
+  }
+}
+
+test('bağlantı dosyaları (anahtar ve parola içerir) yalnızca kullanıcının okuyabileceği izinle (0600) yazılır', (t) => withOwnFiles((claude, copilot) => {
+  // İstenen izin her işletim sisteminde sınanır; dosyanın gerçek izni bir sonraki testte (Windows dışında)
+  const writes = t.mock.method(fs, 'writeFileSync');
+  const chmods = t.mock.method(fs, 'chmodSync');
+  const asked = (file) => chmods.mock.calls.some((c) => c.arguments[0] === file && c.arguments[1] === 0o600);
+  integrations.status();
+  assert.ok(asked(copilot), 'eski dosyanın izni okunurken düzeltilir');
+  integrations.save('jira', { url: base, token: 'gizli-anahtar' });
+  const tmps = [claude, copilot].map((f) => `${f}.atolye.tmp`);
+  assert.deepEqual(writes.mock.calls.map((c) => [c.arguments[0], c.arguments[2]?.mode]), tmps.map((f) => [f, 0o600]));
+  for (const f of tmps) assert.ok(asked(f), f);
+}));
+
+test('bağlantı dosyalarının gerçek izni 0600 olur; eski dosyanın ve yarım kalmış geçici dosyanın izni de düzelir', { skip: process.platform === 'win32' && 'Windows\'ta dosya izni kullanıcı klasöründen gelir' }, () => withOwnFiles((claude, copilot) => {
+  const mode = (file) => fs.statSync(file).mode & 0o777;
+  fs.chmodSync(copilot, 0o644);
+  integrations.status();
+  assert.equal(mode(copilot), 0o600, 'eski dosya okunurken sıkılaştırılır');
+  fs.writeFileSync(`${claude}.atolye.tmp`, 'yarım');
+  fs.chmodSync(`${claude}.atolye.tmp`, 0o644);
+  integrations.save('jira', { url: base, token: 'gizli-anahtar' });
+  assert.equal(mode(claude), 0o600);
+  assert.equal(mode(copilot), 0o600);
+  assert.equal(read(claude).mcpServers.atolye.env.JIRA_TOKEN, 'gizli-anahtar');
+}));
+
 test('bağlantı sınama: doğru anahtarla kullanıcı adı, yanlış anahtarla anlaşılır hata', async () => {
   assert.deepEqual(await integrations.test('jira'), { ok: true, user: 'Deneme Kullanıcı' });
   assert.deepEqual(await integrations.test('bitbucket'), { ok: true, user: 'deneme' });
@@ -300,6 +350,34 @@ test('araçlar yalnızca bağlı servisler için sunulur ve doğru adreslere gid
   assert.equal(errorSummary('<html><head><title>Unauthorized (401)</title><script>var contextPath = "";function f() { console.warn("x"); }</script></head><body><h1>x</h1></body></html>'), 'Unauthorized (401)');
   assert.equal(errorSummary('<div><script>var a = 1;</script><p>Oturum gerekli</p></div>'), 'Oturum gerekli');
   assert.equal(errorSummary('{"errorMessages":["Kayıt yok"],"errors":{}}'), 'Kayıt yok');
+});
+
+test('Jira araması: yalnızca ilk sayfa geldiyse listenin eksik olduğu ve toplam söylenir', async () => {
+  const env = { JIRA_URL: base, JIRA_TOKEN: 'gizli-anahtar' };
+  const text = async (jql, limit) => (await callTool('jira_search', { jql, limit }, env)).content[0].text;
+  // Şirket içi sürüm: 300 eşleşmeden 2'si geldi
+  assert.match(await text('text ~ "sayfa-toplam"', 2), /^ABC-1 [^\n]*\nABC-2 [^\n]*\n\nYalnızca ilk 2 kayıt gösterildi; sorguyla eşleşen toplam 300 kayıt var\. Bu liste eksiksiz değildir: /);
+  // Cloud: toplam gelmez, yalnızca devamı olduğu bilinir
+  assert.match(await text('text ~ "sayfa-bulut"'), /^ABC-1 [^\n]*\n\nYalnızca ilk 1 kayıt gösterildi; sorguyla eşleşen başka kayıtlar da var \(toplam sayı bilinmiyor\)\. Bu liste eksiksiz değildir: /);
+  // Hepsi geldiyse not eklenmez
+  for (const jql of ['text ~ "sayfa-tam"', 'text ~ "sayfa-son"', 'assignee = currentUser()']) assert.doesNotMatch(await text(jql), /Yalnızca ilk/, jql);
+});
+
+test('Confluence araması: içinde "=" ya da "~" geçen düz metin CQL sayılmaz; CQL ile başlayan sorgu olduğu gibi gider', async () => {
+  const env = { CONFLUENCE_URL: base, CONFLUENCE_TOKEN: 'gizli-anahtar' };
+  const sentCql = async (query) => {
+    const from = seen.length;
+    assert.match((await callTool('confluence_search', { query }, env)).content[0].text, /^42 \| Kurulum/);
+    return new URL(seen.slice(from).find((s) => s.includes('/rest/api/content/search')).split(' ')[1], 'http://x').searchParams.get('cql');
+  };
+  // Düz metin: "=" içerse de tırnak içinde metin araması olur (CQL diye gönderilince sunucu HTTP 400 döndürür)
+  assert.equal(await sentCql('spring.datasource.url=jdbc ayarı'), 'text ~ "spring.datasource.url=jdbc ayarı" and type = page');
+  assert.equal(await sentCql('timeout=30 hatası'), 'text ~ "timeout=30 hatası" and type = page');
+  assert.equal(await sentCql('yaklaşık ~5 dakika süren "yedek" işi'), 'text ~ "yaklaşık ~5 dakika süren  yedek  işi" and type = page');
+  assert.equal(await sentCql('space in the middle'), 'text ~ "space in the middle" and type = page');
+  // CQL: bilinen bir alan ve işleçle başlar
+  for (const cql of ['space = DOC and title ~ "kurulum"', '(space = DOC or space.key = "ABC") and label in ("a", "b")', 'lastModified >= now("-7d")', 'type=page and text ~ "x=1"', 'creator.fullname ~ "ali"', 'NOT label = taslak and space = DOC', 'id not in (1, 2)'])
+    assert.equal(await sentCql(cql), cql);
 });
 
 test('MCP sunucusu gerçek bir alt süreç olarak konuşur', async () => {

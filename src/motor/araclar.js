@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isUtf8 } from 'node:buffer';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { webFetch, webSearch } from './web.js';
 
@@ -20,6 +21,37 @@ const READ_LIMIT = 2000;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.hg', '.svn']);
 
 const clip = (text, max = MAX_OUTPUT) => (text.length > max ? `${text.slice(0, max)}\n… (çıktı ${text.length - max} karakter kısaltıldı)` : text);
+
+/**
+ * Komut çıktısı tamponu: uzun çıktının başı (ne çalıştı) ve sonu (özet, hata satırı) saklanır, ortası atlanır. Yalnızca
+ * baştan ya da yalnızca sondan kesmek en çok aranan son satırları (ör. "3 test başarısız") düşürüyordu.
+ */
+function outputBuffer(max = MAX_OUTPUT) {
+  const headMax = Math.floor(max / 3);
+  const tailMax = max - headMax;
+  let head = '';
+  let tail = '';
+  let total = 0;
+  return {
+    add(chunk) {
+      let s = String(chunk);
+      total += s.length;
+      const room = headMax - head.length;
+      if (room > 0) { head += s.slice(0, room); s = s.slice(room); }
+      if (!s) return;
+      tail += s;
+      if (tail.length > tailMax * 2) tail = tail.slice(-tailMax);
+    },
+    text() {
+      if (total <= headMax + tailMax) return (head + tail).trimEnd();
+      let last = tail.slice(-tailMax);
+      const nl = last.indexOf('\n');
+      if (nl >= 0 && nl < 500) last = last.slice(nl + 1); // son bölüm yarım satırla başlamasın
+      return `${head}\n… (aradaki ${total - head.length - last.length} karakter atlandı) …\n${last.trimEnd()}`;
+    },
+  };
+}
+
 export const resolveIn = (cwd, p) => (path.isAbsolute(String(p)) ? path.normalize(String(p)) : path.resolve(cwd, String(p)));
 
 /**
@@ -248,12 +280,11 @@ function applyEdit(text, { old_string: oldS, new_string: newS, replace_all: all 
   oldS = String(oldS ?? '');
   newS = String(newS ?? '');
   if (oldS === newS) throw new Error(`${label}old_string ile new_string aynı; değişiklik yok.`);
-  const crlf = text.includes('\r\n');
-  // Model LF ile yazdıysa CRLF dosyada da tutsun
-  const find = crlf && !oldS.includes('\r\n') ? oldS.replace(/\n/g, '\r\n') : oldS;
-  const repl = crlf && !newS.includes('\r\n') ? newS.replace(/\n/g, '\r\n') : newS;
-  if (!find) throw new Error(`${label}old_string boş olamaz; yeni dosya için Write kullanın.`);
-  const n = text.split(find).length - 1;
+  if (!oldS) throw new Error(`${label}old_string boş olamaz; yeni dosya için Write kullanın.`);
+  // Model LF ile yazar; dosya CRLF ya da karışık olabilir. Satır sonu, eşleşen bölgenin kendi satır sonuna göre tutar
+  // (dosyada tek bir CRLF var diye bütün arama CRLF'ye çevrilirse LF satırlarındaki çok satırlı metin bulunamaz)
+  const re = new RegExp(oldS.split(/\r?\n/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\r?\\n'), 'g');
+  const n = [...text.matchAll(re)].length;
   if (n === 0) {
     // Yerel modeller girintiyi/boşlukları sık yanlış verir: satırlar boşluk farkı yok sayılarak tek bir yerde eşleşirse
     // o satırlar değiştirilir, yeni metin dosyadaki girintiye uyarlanır
@@ -263,13 +294,28 @@ function applyEdit(text, { old_string: oldS, new_string: newS, replace_all: all 
     throw new Error(`${label}old_string dosyada bulunamadı. Dosyayı Read ile okuyup metni birebir (girinti dahil) verin.`);
   }
   if (n > 1 && !all) throw new Error(`${label}old_string dosyada ${n} kez geçiyor. Daha uzun, tek bir yeri gösteren bir metin verin ya da replace_all: true kullanın.`);
-  return { text: all ? text.split(find).join(repl) : text.replace(find, () => repl), n };
+  // Yeni metin, yerine geçtiği bölgenin satır sonunu alır: LF bölgeye CRLF (ya da tersi) sokulmaz, öbür satırlara dokunulmaz.
+  // Model CRLF'yi açıkça yazdıysa olduğu gibi bırakılır.
+  const keepEol = !newS.includes('\n') || newS.includes('\r\n');
+  return { text: text.replace(all ? re : new RegExp(re.source), (m, at) => (keepEol ? newS : newS.replace(/\n/g, eolAt(text, at, m)))), n };
+}
+
+/** Eşleşen bölgenin satır sonu: bölgenin içinde varsa o, yoksa bulunduğu satırınki (dosyanın son satırıysa bir önceki) */
+function eolAt(text, at, match) {
+  const inner = /\r?\n/.exec(match);
+  if (inner) return inner[0];
+  const next = text.indexOf('\n', at + match.length);
+  if (next >= 0) return text[next - 1] === '\r' ? '\r\n' : '\n';
+  const prev = text.lastIndexOf('\n', at);
+  return prev > 0 && text[prev - 1] === '\r' ? '\r\n' : '\n';
 }
 
 /** Boşluk farkını yok sayan satır eşleşmesi: { text } (tek eşleşme), { multi: n } ya da null */
 export function fuzzyReplace(text, oldS, newS) {
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const lines = text.split(eol);
+  // Satırlar kendi satır sonlarıyla ayrılır (parts: satır, satır sonu, satır, …): CRLF/LF karışık dosyada da satırlar
+  // doğru bulunur ve dokunulmayan satırların sonu aynen kalır
+  const parts = text.split(/(\r?\n)/);
+  const lines = parts.filter((_, i) => i % 2 === 0);
   const trimBlank = (arr) => { const a = [...arr]; while (a.length && !a[0].trim()) a.shift(); while (a.length && !a[a.length - 1].trim()) a.pop(); return a; };
   const want = trimBlank(oldS.replace(/\r\n/g, '\n').split('\n'));
   if (!want.length) return null;
@@ -288,8 +334,12 @@ export function fuzzyReplace(text, oldS, newS) {
   const fileIndent = indentOf(lines[start]);
   const wantIndent = indentOf(want[0]);
   const next = trimBlank(newS.replace(/\r\n/g, '\n').split('\n')).map((l) => (!l.trim() ? '' : l.startsWith(wantIndent) ? fileIndent + l.slice(wantIndent.length) : l));
-  lines.splice(start, w.length, ...next);
-  return { text: lines.join(eol) };
+  // Yeni satırlar değişen bölgenin satır sonunu alır; bölgenin son satırının sonu (ve dosyanın geri kalanı) aynen kalır
+  const eol = parts[start * 2 + 1] ?? parts[start * 2 - 1] ?? '\n';
+  let before = parts.slice(0, start * 2);
+  let after = parts.slice((start + w.length) * 2 - 1);
+  if (!next.length) { if (after.length) after = after.slice(1); else before = before.slice(0, -1); } // satırlar silindi: boş satır kalmasın
+  return { text: before.join('') + next.join(eol) + after.join('') };
 }
 
 /** Düzenlenen dosyada hızlı sözdizimi denetimi (JavaScript: node --check, JSON). Hata metni ya da '' */
@@ -310,19 +360,24 @@ export function syntaxCheck(file) {
   return '';
 }
 
-/** Komutu kabukta çalıştırır: { code, out } (çıktı kısaltılmış) */
-function runShell(command, { cwd, env, shell = pickShell(), signal, timeout = 120_000 }) {
+/** Komutu kabukta çalıştırır: { code, out } (çıktı baş + son olarak kısaltılmış; süre notu kısaltmadan sonra eklenir) */
+function runShell(command, { cwd, env, shell = pickShell(), signal, timeout = 120_000, max = MAX_OUTPUT }) {
   return new Promise((resolve) => {
-    const child = spawn(shell.file, shell.args(command), { cwd, env: env || process.env, windowsHide: true });
-    let out = '';
-    const add = (d) => { if (out.length < MAX_OUTPUT * 2) out += d.toString(); };
-    child.stdout.on('data', add);
-    child.stderr.on('data', add);
-    const timer = setTimeout(() => { out += `\n(${timeout / 1000} sn içinde bitmedi)`; killTree(child); }, timeout);
-    const onAbort = () => killTree(child);
+    const child = spawnShell(shell, command, { cwd, env });
+    const out = outputBuffer(max);
+    let note = '';
+    let timer = null;
+    const onAbort = () => stop();
+    const stop = watchShell(child, (code) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve({ code: code ?? 1, out: (out.text() + note).trim() });
+    });
+    onText(child.stdout, out.add);
+    onText(child.stderr, out.add);
+    timer = setTimeout(() => { note = `\n(${timeout / 1000} sn içinde bitmedi)`; stop(); }, timeout);
     signal?.addEventListener('abort', onAbort, { once: true });
-    child.on('error', (err) => { out += err.message; });
-    child.on('close', (code) => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolve({ code: code ?? 1, out: out.trim() }); });
+    child.on('error', (err) => out.add(err.message));
   });
 }
 
@@ -339,25 +394,43 @@ async function withCheck(file, msg, ctx = {}) {
     const re = globToRegExp(c.desen.includes('/') ? c.desen : `**/${c.desen}`);
     const rel = path.relative(ctx.cwd || path.dirname(file), file).split(path.sep).join('/');
     if (!re.test(rel) && !re.test(path.basename(file))) continue;
-    const r = await runShell(c.komut.split('{dosya}').join(`"${file}"`), { ...ctx, timeout: Math.min(600, Number(c.sure) || 120) * 1000 });
-    if (r.code) problems.push(`${c.komut}:\n${clip(r.out, 4000)}`);
+    const r = await runShell(c.komut.split('{dosya}').join(`"${file}"`), { ...ctx, timeout: Math.min(600, Number(c.sure) || 120) * 1000, max: 4000 });
+    if (r.code) problems.push(`${c.komut}:\n${r.out}`);
   }
   return problems.length ? `${msg}\n\nUyarı: denetim hata buldu, düzelt:\n${problems.join('\n\n')}` : msg;
 }
 
+/**
+ * Düzenlenecek dosyayı okur: { text, save(text) }. UTF-8 olmayan dosya (ör. Windows-1254 eski .properties, .sql, .bat,
+ * Java kaynakları) UTF-8 diye okunup geri yazılırsa ASCII dışı her baytı bozulur. Böyle dosya latin1 ile çözülür (her
+ * bayt tek karakter) ve aynı biçimde geri yazılır: dokunulmayan baytlar aynen kalır. Kod sayfası tahmin edilmez; bu
+ * yüzden o kipte tek bayta karşılık gelmeyen (U+00FF üstü) karakter içeren değişiklik reddedilir.
+ */
+function openForEdit(file, edits) {
+  const buf = fs.readFileSync(file);
+  if (isUtf8(buf)) return { text: buf.toString('utf8'), save: (text) => writeAtomic(file, text) };
+  for (const e of edits) {
+    const bad = /[^\x00-\xff]/.exec(`${e?.old_string ?? ''}${e?.new_string ?? ''}`);
+    if (bad) throw new Error(`Dosya UTF-8 değil (eski bir kod sayfasında, ör. Windows-1254; Read çıktısındaki bozuk karakter işaretleri bundandır). old_string / new_string içindeki "${bad[0]}" karakteri dosya bozulmadan aranamaz ve yazılamaz. Yalnızca ASCII karakterli bölümleri düzenleyin ya da dosyayı önce UTF-8'e çevirin.`);
+  }
+  return { text: buf.toString('latin1'), save: (text) => writeAtomic(file, Buffer.from(text, 'latin1')) };
+}
+
 async function edit(input, ctx) {
   const file = resolveIn(ctx.cwd, input.file_path);
-  const r = applyEdit(fs.readFileSync(file, 'utf8'), input);
-  writeAtomic(file, r.text);
+  const doc = openForEdit(file, [input]);
+  const r = applyEdit(doc.text, input);
+  doc.save(r.text);
   return withCheck(file, `Düzenlendi: ${file}${input.replace_all && r.n > 1 ? ` (${r.n} yer)` : ''}${r.fuzzy ? ' (girinti/boşluk farkı yok sayılarak eşleştirildi; sonucu kontrol et)' : ''}`, ctx);
 }
 
 async function multiEdit({ file_path: fp, edits }, ctx) {
   const file = resolveIn(ctx.cwd, fp);
   if (!Array.isArray(edits) || !edits.length) throw new Error('edits boş olamaz.');
-  let text = fs.readFileSync(file, 'utf8');
+  const doc = openForEdit(file, edits);
+  let { text } = doc;
   edits.forEach((e, i) => { text = applyEdit(text, e, `${i + 1}. değişiklik: `).text; });
-  writeAtomic(file, text);
+  doc.save(text);
   return withCheck(file, `Düzenlendi: ${file} (${edits.length} değişiklik)`, ctx);
 }
 
@@ -393,17 +466,35 @@ async function notebookEdit({ notebook_path: np, cell_id: id, cell_number: num, 
  * Yıkıcı olabilecek komutlar: atlama kipinde de (izinler sorulmazken) bunlar için onay istenir. Kum havuzu değildir;
  * yaygın kazaları (kök/ev klasörünü silme, disk biçimlendirme, zorla push, bilgisayarı kapatma) yakalar.
  */
+// "Her şeyi" gösteren hedefler. ROOT: kök, ev klasörü, sürücü; WIDE: ayrıca bulunulan klasör (., .., *). Sonda /, \, /*
+// ya da tırnakla da yazılabilir (~/, /*, "$HOME", $env:USERPROFILE\*, C:\, ./); ardından başka yol gelirse (./build,
+// ~/proje, C:\x) hedef sayılmaz.
+const HOME_OR_DRIVE = String.raw`(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|[A-Za-z]:)`;
+const TARGET_END = String.raw`['"]?(?=\s|$|[;&|)])`;
+const ROOT = String.raw`['"]?(?:${HOME_OR_DRIVE}['"]?(?:[\\/]\*?)?|[\\/]\*?)${TARGET_END}`;
+const WIDE = String.raw`['"]?(?:(?:${HOME_OR_DRIVE}|\.{1,2})['"]?(?:[\\/]\*?)?|[\\/]\*?|\*)${TARGET_END}`;
 const DANGER = [
-  /\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*\s+)+(\/|~|\$HOME|\*|\.{1,2})(\s|$)/,
-  /\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\s+.*--no-preserve-root/,
-  /\bRemove-Item\b[^|;]*-Recurse[^|;]*\s(['"]?([A-Za-z]:\\?|\\|~|\$HOME|\$env:USERPROFILE)['"]?)(\s|$)/i,
+  // rm: baştaki bayrak gruplarından biri r/R içeriyorsa ya da --recursive ise (-r -f, -rf --, --recursive --force).
+  // "git rm -r --cached ." yalnızca dizinden çıkarır, dosya silmez. (?![ \t]): boşluk dizisi tek seferde alınır; yoksa
+  // çok uzun boşluklu bir komutta her kısaltmada satırın kalanı yeniden taranır ve denetim saniyelerce sürer.
+  new RegExp(String.raw`\brm[ \t]+(?![ \t])(?![^;&|\n]*--cached\b)(?=(?:-\S+[ \t]+)*(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive)[ \t])(?:[^\s;&|]+[ \t]+)*?${WIDE}`, 'i'),
+  // (?!\s): boşluk dizisi tek seferde alınır (çok uzun boşluklu komutta denetim saniyelerce sürmesin)
+  /\brm\s+(?!\s)-[a-zA-Z]*[rR][a-zA-Z]*\s+(?!\s).*--no-preserve-root/,
+  // Remove-Item: yol -Recurse'ten önce de sonra da gelebilir; Get-ChildItem … | Remove-Item de aynı işi yapar
+  new RegExp(String.raw`\bRemove-Item\b(?=[^|;&\n]*\s-r[ecurs]*\b)[^|;&\n]*?\s${WIDE}`, 'i'),
+  new RegExp(String.raw`\b(?:Get-ChildItem|gci)\b(?=[^|;&\n]*\|\s*(?:Remove-Item|ri|rm|del)\b)[^|;&\n]*?\s${ROOT}`, 'i'),
   /\b(rd|rmdir)\s+\/s\b[^|;]*\s[A-Za-z]:\\?(\s|$)/i,
   /\bdel\s+(\/[a-z]\s+)*\/s\b/i,
   /\bformat(-volume)?\s+[A-Za-z]:/i,
   /\b(diskpart|mkfs(\.\w+)?|fdisk)\b/i,
   /\bdd\s+if=.*\bof=\/dev\//,
-  /\bgit\s+push\b.*(\s--force\b|\s-f\b|\s--force-with-lease\b)/,
-  /\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f[a-z]*d|clean\s+-[a-z]*d[a-z]*f)/,
+  // Zorla push: --force / -f bayrağı ya da "+dal" biçimindeki refspec
+  /\bgit\s+push\b[^;&|\n]*\s(?:--force\b|--force-with-lease\b|-[a-zA-Z]*f[a-zA-Z]*\b|\+\S)/,
+  /\bgit\s+reset\s+--hard/,
+  // git clean: -f ile birlikte -d / -x / -X (ayrı ayrı da yazılabilir: -f -d); -n (deneme) varsa zararsız
+  /\bgit\s+clean\b(?![^;&|\n]*\s(?:-[a-zA-Z]*n|--dry-run\b))(?=[^;&|\n]*\s(?:-[a-zA-Z]*f|--force\b))(?=[^;&|\n]*\s-[a-zA-Z]*[dxX])/,
+  // find ile toplu silme: kök / ev klasöründen başlayan ya da süzgeçsiz (find . -delete)
+  new RegExp(String.raw`\bfind\s+(?:${ROOT}\s[^;&|\n]*|\.\/?\s+)(?:-delete\b|-exec(?:dir)?\s+rm\b)`),
   /\b(shutdown|Stop-Computer|Restart-Computer|reboot|halt)\b/i,
   /\breg\s+delete\b/i,
   /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
@@ -429,33 +520,129 @@ function bash({ command, timeout, description, run_in_background: bg }, { cwd, s
   }
   const ms = Math.min(600_000, Math.max(1000, Number(timeout) || 120_000));
   return new Promise((resolve) => {
-    const child = spawn(shell.file, shell.args(String(command)), { cwd, env: env || process.env, windowsHide: true });
-    let out = '';
+    const child = spawnShell(shell, command, { cwd, env });
+    const out = outputBuffer();
     let killed = '';
-    const add = (d) => { out += d.toString(); if (out.length > MAX_OUTPUT * 4) out = out.slice(-MAX_OUTPUT * 2); };
-    child.stdout.on('data', add);
-    child.stderr.on('data', add);
-    const stop = (why) => { killed = why; killTree(child); };
-    const timer = setTimeout(() => stop(`zaman aşımı (${ms} ms)`), ms);
+    let timer = null;
     const onAbort = () => stop('durduruldu');
-    signal?.addEventListener('abort', onAbort, { once: true });
-    child.on('error', (err) => { out += `\n${err.message}`; });
-    child.on('close', (code) => {
+    const kill = watchShell(child, (code) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      const tail = killed ? `\n(komut ${killed})` : code ? `\n(çıkış kodu ${code})` : '';
-      resolve({ content: clip(out.trimEnd() + tail) || '(çıktı yok)', is_error: Boolean(killed || code) });
+      // Çıkış kodu / zaman aşımı notu kısaltmadan sonra eklenir (uzun çıktıda kesilip kaybolmasın)
+      const note = killed ? `\n(komut ${killed})` : code ? `\n(çıkış kodu ${code})` : '';
+      resolve({ content: (out.text() + note) || '(çıktı yok)', is_error: Boolean(killed || code) });
     });
+    const stop = (why) => { killed = why; kill(); };
+    onText(child.stdout, out.add);
+    onText(child.stderr, out.add);
+    timer = setTimeout(() => stop(`zaman aşımı (${ms} ms)`), ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.on('error', (err) => out.add(`\n${err.message}`));
   });
 }
 
-/** Süreci alt süreçleriyle birlikte sonlandırır (Windows'ta kabuk kapanınca çocukları kendiliğinden ölmez) */
-export function killTree(child) {
-  if (!child || child.exitCode !== null) return;
-  if (process.platform === 'win32' && child.pid) {
-    try { spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 10_000, stdio: 'ignore' }); return; } catch { /* aşağıda */ }
+/**
+ * Süreç çıktısını metin olarak dinler. Akış UTF-8 çözücüyle okunur: parça parça `toString()` ile çözülürse iki boru
+ * parçasının sınırına denk gelen çok baytlı karakter (ş, ğ, …) bozulur.
+ */
+export function onText(stream, fn) {
+  stream.setEncoding('utf8');
+  stream.on('data', fn);
+}
+
+const KILL_GRACE_MS = 1000;
+const SHELL_MARK = 'ATOLYE_KABUK_KIMLIGI';
+/** spawnShell ile başlatılan kabuklar: { mark, shell, group } (killTree torunlara bununla ulaşır) */
+const shellInfo = new WeakMap();
+
+/**
+ * Kabuk komutunu başlatır (Bash aracı, arka plan komutları, denetimler, kancalar). Durdurulunca torun süreçlere de
+ * ulaşılabilsin diye: POSIX'te kabuk kendi süreç grubunda başlar (grup birlikte sonlandırılır). Windows'ta Git Bash'e
+ * ortam değişkeniyle bir işaret verilir: MSYS'te fork + exec ile başlayan sürecin (ör. `sleep 25; echo x` içindeki
+ * sleep) Windows'taki üst süreç bağı kopar, `taskkill /T` ona ulaşamaz; işaret ise ortamla bütün torunlara geçer.
+ */
+export function spawnShell(shell, command, { cwd, env } = {}) {
+  const win = process.platform === 'win32';
+  const mark = win && shell.kind === 'bash' ? crypto.randomBytes(8).toString('hex') : '';
+  const child = spawn(shell.file, shell.args(String(command)), { cwd, env: mark ? { ...(env || process.env), [SHELL_MARK]: mark } : env || process.env, windowsHide: true, detached: !win });
+  shellInfo.set(child, { mark, shell, group: !win });
+  if (!win) {
+    // Kendi grubundaki kabuk Atölye'nin grubundan ayrıdır: Atölye kapanırken (process.exit) geride kalmasın
+    if (!exitHooked) { exitHooked = true; process.on('exit', () => { for (const c of liveGroups) killTree(c); }); }
+    liveGroups.add(child);
+    child.once('close', () => liveGroups.delete(child));
   }
-  try { child.kill(); } catch { /* yoksay */ }
+  return child;
+}
+
+/** POSIX'te boruları hâlâ açık olan kabuklar (her biri kendi süreç grubunun lideri) */
+const liveGroups = new Set();
+let exitHooked = false;
+
+/** Git Bash altında, işareti ortamında taşıyan (kabuğun yaşayan torunu olan) süreçlerin Windows süreç numaraları */
+function markedPids({ mark, shell } = {}) {
+  if (!mark) return [];
+  // Git'in sarmalayıcısı (bin\bash.exe) yerine asıl bash: süre dolarsa doğrudan sonlandırılabilsin
+  const direct = path.join(path.dirname(path.dirname(shell.file)), 'usr', 'bin', 'bash.exe');
+  // Yalnızca kabuk yerleşikleriyle (alt süreç açmadan) /proc taranır; en iyi çabayla ve süre sınırıyla
+  const scan = 'for p in /proc/[0-9]*; do while IFS= read -r -d \'\' v; do if [ "$v" = "$1" ]; then read -r w < "$p/winpid" && echo "$w"; break; fi; done < "$p/environ"; done 2>/dev/null';
+  try {
+    const r = spawnSync(fs.existsSync(direct) ? direct : shell.file, ['-c', scan, 'atolye', `${SHELL_MARK}=${mark}`], { encoding: 'utf8', windowsHide: true, timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return String(r.stdout || '').split(/\s+/).filter((p) => /^\d+$/.test(p) && Number(p) !== process.pid);
+  } catch { return []; }
+}
+
+/**
+ * Süreci alt süreçleriyle birlikte sonlandırır (Windows'ta kabuk kapanınca çocukları kendiliğinden ölmez). Kabuk bitmiş
+ * olsa da boruları açıksa (arka plana atılmış torun çıktıyı tutuyor) torunlar yine aranır. force: POSIX'te SIGTERM'i
+ * yok sayanlar için SIGKILL. Döner: sonlandırılacak bir süreç bulunup işaret gönderildi mi.
+ */
+export function killTree(child, force = false) {
+  if (!child?.pid) return false;
+  const exited = child.exitCode !== null || child.signalCode !== null;
+  if (exited && ![child.stdout, child.stderr].some((s) => s && !s.destroyed)) return false; // bitmiş, boruyu tutan da yok
+  const info = shellInfo.get(child);
+  if (process.platform === 'win32') {
+    if (force) return false; // taskkill /F zaten zorla sonlandırır
+    // Bitmiş kabuğun numarası başka bir sürece verilmiş olabilir: yalnızca yaşayan kabuk ve işaretli torunlar hedeflenir
+    const pids = [...new Set([...(exited ? [] : [String(child.pid)]), ...markedPids(info)])];
+    if (!pids.length) return false;
+    try { spawnSync('taskkill', [...pids.flatMap((p) => ['/pid', p]), '/T', '/F'], { windowsHide: true, timeout: 10_000, stdio: 'ignore' }); return true; } catch { /* aşağıda */ }
+  } else if (info?.group) {
+    // Kabuk kendi grubunun lideri: grup birlikte sonlandırılır (grup kalmadıysa aşağıda tek süreç denenir)
+    try { process.kill(-child.pid, force ? 'SIGKILL' : 'SIGTERM'); return true; } catch { /* aşağıda */ }
+  }
+  if (exited) return false;
+  try { return child.kill(force ? 'SIGKILL' : 'SIGTERM'); } catch { return false; }
+}
+
+/**
+ * Kabuğun bitişini izler; done(code) bir kez çağrılır. Olağan durumda `close` beklenir (bütün çıktı okunmuş olur). Dönen
+ * işlev süreci durdurur. Durdurmadan sonra `close` sonsuza dek beklenmez: boruyu açık tutan bir torun sağ kalırsa (ya da
+ * süreç ölmezse) kısa bir süre sonra borular kapatılır ve eldeki çıktıyla bitirilir. Yoksa zaman aşımına uğrayan ya da
+ * durdurulan komutun araç çağrısı hiç dönmez.
+ */
+export function watchShell(child, done, graceMs = KILL_GRACE_MS) {
+  let over = false;
+  let timer = null;
+  const finish = (code) => {
+    if (over) return;
+    over = true;
+    clearTimeout(timer);
+    done(code);
+  };
+  child.on('close', (code) => finish(code));
+  return () => {
+    if (over || timer) return;
+    // Sonlandırılacak süreç bulunamadıysa (kabuk bitmiş, boruyu ulaşılamayan bir süreç tutuyor) beklemenin yararı yok
+    const wait = killTree(child) ? graceMs : 50;
+    timer = setTimeout(() => {
+      killTree(child, true);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(child.exitCode);
+    }, wait);
+  };
 }
 
 function* walk(dir) {
@@ -509,8 +696,8 @@ function grepWithRg(input, root, mode, limit, signal) {
     const child = spawn(ripgrep(), args, { windowsHide: true });
     let out = '';
     let lines = 0;
-    child.stdout.on('data', (d) => {
-      out += d.toString();
+    onText(child.stdout, (d) => {
+      out += d;
       lines = out.split('\n').length - 1;
       if (lines > limit) killTree(child); // yeter: geri kalanı okunmaz
     });
@@ -526,7 +713,27 @@ function grepWithRg(input, root, mode, limit, signal) {
   });
 }
 
-async function grep(input, { cwd, signal }) {
+/** ripgrep yokken JS aramasının süre sınırı: çok büyük klasörde araç dakikalarca sürmesin (sonuca not düşülür) */
+const GREP_MAX_MS = 30_000;
+
+/**
+ * Dosyaları sırasıyla [dosya, metin] olarak verir; okuma eşzamansızdır ve birkaç dosya önden okunur (tek tek beklemek
+ * çok dosyalı klasörde aramayı birkaç kat yavaşlatır). Okunamayan ve 5 MB'tan büyük dosyalar atlanır.
+ */
+async function* readAhead(files, ahead = 8) {
+  const load = async (f) => {
+    try { return (await fs.promises.stat(f)).size > 5_000_000 ? null : await fs.promises.readFile(f, 'utf8'); } catch { return null; }
+  };
+  const pending = [];
+  for (let i = 0; i < files.length || pending.length;) {
+    while (pending.length < ahead && i < files.length) pending.push([files[i], load(files[i++])]);
+    const [f, p] = pending.shift();
+    const text = await p;
+    if (text !== null) yield [f, text];
+  }
+}
+
+async function grep(input, { cwd, signal, grepMaxMs = GREP_MAX_MS }) {
   const root = resolveIn(cwd, input.path || '.');
   const mode = input.output_mode || 'files_with_matches';
   const re = new RegExp(input.pattern, input['-i'] ? 'i' : '');
@@ -536,15 +743,23 @@ async function grep(input, { cwd, signal }) {
     const r = await grepWithRg(input, root, mode, limit, signal);
     if (r !== null) return r;
   }
-  const files = fs.existsSync(root) && fs.statSync(root).isFile() ? [root] : candidateFiles(root);
+  const all = fs.existsSync(root) && fs.statSync(root).isFile() ? [root] : candidateFiles(root);
+  const files = only ? all.filter((f) => only.test(path.relative(root, f).split(path.sep).join('/'))) : all;
   const out = [];
-  for (const f of files) {
-    if (only && !only.test(path.relative(root, f).split(path.sep).join('/'))) continue;
-    let text;
-    try {
-      if (fs.statSync(f).size > 5_000_000) continue;
-      text = fs.readFileSync(f, 'utf8');
-    } catch { continue; }
+  // Dosyalar eşzamansız okunur: eşzamanlı okuma büyük klasörde olay döngüsünü (bütün oturumları, arayüzü) saniyelerce
+  // kilitliyordu ve Durdur'a bakmıyordu. Dosyalar arasında durdurma ve süre denetlenir, döngüye düzenli sıra verilir.
+  const started = Date.now();
+  let breath = started;
+  let scanned = 0;
+  let cut = '';
+  for await (const [f, text] of readAhead(files)) {
+    if (Date.now() - breath > 15) { await new Promise((r) => setImmediate(r)); breath = Date.now(); }
+    if (signal?.aborted) return { content: 'Kullanıcı durdurdu.', is_error: true, interrupt: true };
+    if (scanned && Date.now() - started >= grepMaxMs) {
+      cut = `\n… (arama ${Math.round(grepMaxMs / 1000)} sn sınırında kesildi: ${scanned} dosya tarandı, sonuç eksik olabilir; path ya da glob ile daraltın)`;
+      break;
+    }
+    scanned++;
     if (text.includes('\u0000')) continue; // ikili dosya
     const lines = text.split(/\r?\n/);
     const matched = [];
@@ -555,7 +770,7 @@ async function grep(input, { cwd, signal }) {
     else out.push(f);
     if (out.length >= limit) break;
   }
-  return out.length ? clip(out.slice(0, limit).join('\n')) : 'Eşleşme yok.';
+  return (out.length ? clip(out.slice(0, limit).join('\n')) : 'Eşleşme yok.') + cut;
 }
 
 function todoWrite({ todos }, ctx) {

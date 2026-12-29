@@ -136,6 +136,13 @@ acp.agent({ name: 'sahte-copilot' })
   .onRequest('session/load', async (ctx) => {
     const { sessionId, cwd } = ctx.params;
     if (sessionId.startsWith("yok-")) throw new acp.RequestError(-32002, `Resource not found: Session ${sessionId} not found`);
+    // Yüklerken çöküş ("cok-" ile başlayan oturum): eski konuşmanın bir kısmını gönderip yanıt vermeden kapanır
+    if (sessionId.startsWith('cok-')) {
+      await send(ctx.client, sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'önceki soru' } });
+      await send(ctx.client, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'yarım kalan cev' } });
+      crash('Error: oturum yüklenirken çöktü', 5);
+      await new Promise(() => {}); // süreç kapanana kadar yanıt verilmez
+    }
     const s = sessions.get(sessionId) || { cwd, history: [{ role: 'user', text: 'önceki soru' }, { role: 'agent', text: 'önceki cevap' }] };
     s.mcp = ctx.params.mcpServers || [];
     sessions.set(sessionId, s);
@@ -222,6 +229,27 @@ acp.agent({ name: 'sahte-copilot' })
       await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } });
       s.history.push({ role: 'agent', text: reply });
       s.abort = null;
+      return { stopReason: 'end_turn' };
+    }
+    // MCP araçları (belirli bir türü yok: kind "other"): aynı araç iki kez, sonra başka bir araç; her biri izin ister.
+    // Seçenekler bazı ajanların yaptığı gibi "hep" olanlar başta sıralanır; seçilen seçenek aracın sonucuna yazılır.
+    if (text.includes('mcp araçları')) {
+      for (const [toolCallId, title] of [['m1', 'jira_search_issues'], ['m2', 'jira_search_issues'], ['m3', 'jira_delete_issue']]) {
+        const toolCall = { toolCallId, title, kind: 'other', rawInput: { sira: toolCallId } };
+        await send(cx, sessionId, { sessionUpdate: 'tool_call', status: 'pending', ...toolCall });
+        const p = await cx.request(acp.methods.client.session.requestPermission, {
+          sessionId, toolCall,
+          options: [
+            { optionId: 'hep', name: 'Always allow', kind: 'allow_always' },
+            { optionId: 'izin', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'hep-red', name: 'Always reject', kind: 'reject_always' },
+            { optionId: 'red', name: 'Reject', kind: 'reject_once' },
+          ],
+        });
+        const chosen = p.outcome.outcome === 'selected' ? p.outcome.optionId : 'iptal';
+        await send(cx, sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: /red|iptal/.test(chosen) ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text: `seçilen: ${chosen}` } }] });
+      }
+      await send(cx, sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Araçlar bitti.' } });
       return { stopReason: 'end_turn' };
     }
     try {

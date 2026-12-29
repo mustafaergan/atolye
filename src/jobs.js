@@ -259,6 +259,10 @@ export async function draftFromSession({ messages = [], note = '', lang = 'tr', 
 
 const JOB_NOTE = (name, codeDir) => `This message was sent by the scheduled job "${name}" in Atölye. The user is not at the computer: do not ask questions or wait for confirmation. Do the task with the most reasonable assumptions, then finish with a short summary of what you did and what you found.${codeDir ? ` The code this job is about is in the folder ${codeDir} (use absolute paths there).` : ''}`;
 const DB_WRITE_ANSWER = 'This is a scheduled job and the user is not here to approve it: the database is not changed. Do not retry; say in your summary which statement would have to be run.';
+const DANGER_ANSWER = 'This is a scheduled job and the user is not here to approve it: a potentially destructive command is not run. Do not retry it or work around it with another command; say in your summary which command would have to be run and why.';
+// Motorun gerekçeyle sorduğu diğer istekler (okunamayan ayar dosyası, çözümlenemeyen komut, projedeki .mcp.json)
+const GUARDED_ANSWER = (reason) => `This is a scheduled job and the user is not here to approve it. This action needs the user's own approval (${reason}) and is not run. Do not retry it or work around it; say in your summary what was blocked and why.`;
+const guardedAnswer = (ev) => (ev.decisionReason && ev.decisionReason !== 'Yıkıcı olabilecek komut' ? GUARDED_ANSWER(ev.decisionReason) : DANGER_ANSWER);
 const QUESTION_ANSWER ='This is a scheduled job and the user is not here to answer. Continue with the most reasonable assumption and mention it in your summary.';
 
 /**
@@ -266,7 +270,7 @@ const QUESTION_ANSWER ='This is a scheduled job and the user is not here to answ
  * canRun(job): motor kullanılabilir mi (değilse hata metni döner); general(cwd): klasörsüz sohbet klasörü mü.
  */
 export function createScheduler({ manager, store, canRun = async () => null, general = () => false, now = () => Date.now(), tickMs = 30_000, log = console }) {
-  const running = new Map(); // job id -> { entry, unsubscribe }
+  const running = new Map(); // job id -> { entry } (entry: oturum açılana kadar null)
 
   function update(id, patch) {
     const job = store.jobs().find((j) => j.id === id);
@@ -278,6 +282,27 @@ export function createScheduler({ manager, store, canRun = async () => null, gen
     const job = store.jobs().find((j) => j.id === id);
     if (!job) return { ok: false, error: 'not-found' };
     if (running.has(id)) return { ok: false, error: 'running' };
+    // Yer hemen ayrılır: aşağıdaki beklemeler (motor denetimi, oturum açma) sürerken gelen ikinci istek (çift tıklama,
+    // elle çalıştırmayla çakışan zamanlayıcı) aynı işi bir daha başlatıp komutu iki kez göndermesin. Çalıştırma
+    // başlamadan dönülürse ya da hata fırlarsa yer bırakılır; başladıysa iş bitince (finish) bırakılır.
+    const slot = { entry: null };
+    running.set(id, slot);
+    const release = () => { if (running.get(id) === slot) running.delete(id); };
+    try {
+      const r = await launch(job, slot, reason);
+      if (!r.ok) release();
+      return r;
+    } catch (err) {
+      release();
+      // Kayıtta "çalışıyor" kalmasın (asıl hata yine çağırana gider)
+      try { update(id, { lastStatus: 'error', lastError: String(err?.message || err).slice(0, 400) }); } catch { /* kayıt da yazılamıyor */ }
+      throw err;
+    }
+  }
+
+  /** run'ın gövdesi: yer (slot) ayrılmış olarak çağrılır; { ok: true } döndüyse yeri finish bırakır */
+  async function launch(job, slot, reason) {
+    const id = job.id;
     const started = now();
     // Aynı zaman diliminde bir daha denenmesin (hata olsa da)
     update(id, { lastRun: started, lastStatus: 'running', lastError: '' });
@@ -313,7 +338,7 @@ export function createScheduler({ manager, store, canRun = async () => null, gen
     if (firstRun) entry.title = job.name;
     let unsubscribe = () => {};
     const finish = (status, error = '') => {
-      if (!running.has(id)) return;
+      if (running.get(id) !== slot) return; // bu çalıştırma zaten bitti
       running.delete(id);
       const sessionId = entry.agent.sessionId || job.sessionId || null;
       update(id, { lastStatus: status, lastError: String(error || '').slice(0, 400), sessionId });
@@ -321,12 +346,15 @@ export function createScheduler({ manager, store, canRun = async () => null, gen
       log.log?.(`[iş] "${job.name}" bitti: ${status}${error ? ` (${String(error).slice(0, 120)})` : ''}`);
       setTimeout(() => unsubscribe(), 0);
     };
-    running.set(id, { entry });
+    slot.entry = entry;
     unsubscribe = manager.subscribe(entry, (ev) => {
       // Cevap bir sonraki turda verilir: olay önce diğer abonelere (açık sekmelere) ulaşsın; yoksa arayüze "çözüldü"
       // bilgisi izin kartından önce gider ve kart cevap bekliyor gibi açık kalır
       // Veritabanında değişiklik (oracle_execute) kullanıcı başında değilken yapılmaz: zamanlanmış iş bunu kendiliğinden onaylamaz
       if (ev.type === 'permission' && DB_WRITE_TOOL.test(ev.toolName)) setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: DB_WRITE_ANSWER, auto: 'job' }), 0);
+      // Yıkıcı olabilecek komut (ev klasörünü silme, zorla push…) ve motorun gerekçeyle sorduğu diğer istekler (okunamayan
+      // ayar, projedeki .mcp.json) atlama kipinde bile kullanıcıya sorulur: başında kimse yokken iş bunları onaylamaz
+      else if (ev.type === 'permission' && ev.danger) setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: guardedAnswer(ev), auto: 'job' }), 0);
       else if (ev.type === 'permission') setTimeout(() => entry.agent.answer(ev.id, { behavior: 'allow', auto: 'job' }), 0);
       else if (ev.type === 'question') setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: QUESTION_ANSWER, auto: 'job' }), 0);
       else if (ev.type === 'sdk' && ev.msg?.type === 'system' && ev.msg.subtype === 'init' && ev.msg.session_id && !job.sessionId) {

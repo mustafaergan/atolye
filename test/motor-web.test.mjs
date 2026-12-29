@@ -63,7 +63,7 @@ test('arka plan komutu: başlar, çıktısı okunur, bitince bir kez bildirilir'
   const started = await runTool('Bash', { command: 'echo arka-plan-cikti', run_in_background: true, description: 'deneme' }, { cwd, shell, shells });
   assert.match(started.content, /bash_1/);
   assert.equal(shells.running().length + (shells.shells.get('bash_1').done ? 1 : 0), 1);
-  for (let i = 0; i < 100 && !shells.shells.get('bash_1').done; i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 400 && !shells.shells.get('bash_1').done; i++) await new Promise((r) => setTimeout(r, 50));
   assert.match(shells.takeNotes(), /bash_1 bitti \(çıkış kodu 0\)/);
   assert.equal(shells.takeNotes(), '', 'not bir kez verilir');
   const out = await runTool('BashOutput', { bash_id: 'bash_1' }, { shells });

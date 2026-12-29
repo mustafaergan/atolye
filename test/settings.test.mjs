@@ -252,6 +252,32 @@ test('skill klasörü eklenir (tek ya da üst klasör), listelenir ve kaldırıl
   assert.ok(fs.existsSync(path.join(process.env.ATOLYE_SKILLS_DIR, 'elle', 'SKILL.md')), 'elle eklenen skill yerinde');
 });
 
+test('kurulu skill klasörünün kendisi yeniden eklenirse (yol farklı harflerle yazılsa da) skill silinmez', () => {
+  const src = path.join(tmp, 'kaynak-kalici', 'kalici');
+  fs.mkdirSync(src, { recursive: true });
+  fs.writeFileSync(path.join(src, 'SKILL.md'), '---\nname: kalici\n---\nİçerik');
+  fs.writeFileSync(path.join(src, 'ek.txt'), 'ek dosya');
+  assert.deepEqual(s.addSkill(src), ['kalici']);
+  const dest = path.join(process.env.ATOLYE_SKILLS_DIR, 'kalici');
+  const intact = () => fs.existsSync(path.join(dest, 'SKILL.md')) && fs.readFileSync(path.join(dest, 'ek.txt'), 'utf8') === 'ek dosya';
+  try {
+    assert.deepEqual(s.addSkill(dest), ['kalici']);
+    assert.ok(intact(), 'kurulu klasörün kendisi eklenince dokunulmaz');
+    // Aynı klasör başka harf büyüklüğüyle (Windows ve macOS dosya sistemi ayırmaz): eskiden hedef silinip skill kayboluyordu
+    const other = dest.toUpperCase();
+    if (other !== dest && fs.existsSync(other)) {
+      assert.deepEqual(s.addSkill(other), ['kalici']);
+      assert.ok(intact(), 'yol farklı harflerle yazılınca da dokunulmaz');
+    }
+    // Başka bir klasörden yeniden eklemek eskisi gibi günceller
+    fs.writeFileSync(path.join(src, 'ek.txt'), 'yeni ek');
+    assert.deepEqual(s.addSkill(src), ['kalici']);
+    assert.equal(fs.readFileSync(path.join(dest, 'ek.txt'), 'utf8'), 'yeni ek');
+  } finally {
+    s.removeSkill('kalici');
+  }
+});
+
 test('Copilot oturumunda "/skill" mesajı: düz istek ve gizli yönerge olarak gider; Claude oturumunda olduğu gibi kalır', async () => {
   const { SessionManager } = await import('../src/manager.js');
   const m = new SessionManager({});
@@ -371,6 +397,29 @@ test('sohbet araması: büyük/küçük harf ve Türkçe i/ı ayrımı gözetmez
   assert.equal(r[1].snippet.match, 'IADE');
   assert.deepEqual(searchSessions({ q: 'a', sessions, readCopilot, files }), [], 'tek harf aranmaz');
   assert.deepEqual(searchSessions({ q: 'bulunmayan', sessions, readCopilot, files }), []);
+});
+
+test('sohbet araması: eklenen (ACP) motorun konuşması da aranır; sonuç oturumun kendi modelini (local) taşır', () => {
+  const dir = path.join(tmp, 'projeler', 'p3');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'yerel-1.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ type: 'user', message: { content: 'Fatura kesimi nasıl yapılır?' } }));
+  const sessions = [
+    { id: 'yerel-1', engine: 'yerel', local: 'model-b', cwd: 'C:\\dev\\p1', title: 'Muhasebe', lastModified: 4 },
+    { id: 'acp-1', engine: 'acp', local: 'motor-gemini', cwd: 'C:\\dev\\p2', title: 'Başka konu', lastModified: 3 },
+    { id: 'cp-1', engine: 'copilot', local: null, cwd: 'C:\\dev\\p2', title: 'Fatura başlıklı', lastModified: 2 },
+    { id: 'yerel-2', engine: 'yerel', cwd: 'C:\\dev\\p1', title: 'fatura (modeli bilinmiyor)', lastModified: 1 },
+  ];
+  // Eklenen motorun konuşması Copilot'unki gibi yerel kopyada durur
+  const readCopilot = (id) => (id === 'acp-1' ? [{ type: 'user_prompt', text: 'FATURA şablonunu bul' }, { type: 'sdk', msg: { type: 'assistant', message: { content: [{ type: 'text', text: 'Fatura şablonu burada.' }] } } }] : []);
+  const r = searchSessions({ q: 'fatura', sessions, readCopilot, files: new Map([['yerel-1', file]]) });
+  assert.deepEqual(r.map((x) => [x.id, x.engine, x.local, x.count, x.inTitle]), [
+    ['yerel-1', 'yerel', 'model-b', 1, false],
+    ['acp-1', 'acp', 'motor-gemini', 2, false],
+    ['cp-1', 'copilot', null, 0, true],
+    ['yerel-2', 'yerel', null, 0, true],
+  ]);
+  assert.equal(r[1].snippet.match, 'FATURA');
 });
 
 test('durum: yerel oturumlar işaretlenir; elle sıralama yeni oturumları üstte bırakır', () => {

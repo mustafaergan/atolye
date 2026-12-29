@@ -46,9 +46,19 @@ export function publishGate(port, env = process.env) {
 }
 
 // ---------- Profiller ----------
+// JVM parametreleri parola içerebilir: dosyayı yalnızca kullanıcının kendisi okuyabilmeli (0600). Eski sürümlerin
+// varsayılan izinle yazdığı dosya ilk okunuşta sıkılaştırılır (süreç başına dosya başına bir kez).
+const tightened = new Set();
+function tighten(file) {
+  if (tightened.has(file)) return;
+  tightened.add(file);
+  try { fs.chmodSync(file, 0o600); } catch { /* Windows: kullanıcı klasörünün izinleri geçerli */ }
+}
 function readStore() {
   try {
-    const d = JSON.parse(fs.readFileSync(storeFile(), 'utf8').replace(/^﻿/, ''));
+    const file = storeFile();
+    const d = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    tighten(file);
     return { profiles: Array.isArray(d.profiles) ? d.profiles : [] };
   } catch { return { profiles: [] }; }
 }
@@ -56,7 +66,9 @@ function writeStore(d) {
   const file = storeFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(d, null, 2)}\n`);
+  // mode yalnızca dosya yeni oluşurken geçerlidir: yarıda kalmış eski bir geçici dosya varsa izni ayrıca düzeltilir
+  fs.writeFileSync(tmp, `${JSON.stringify(d, null, 2)}\n`, { mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch { /* Windows: kullanıcı klasörünün izinleri geçerli */ }
   fs.renameSync(tmp, file);
 }
 

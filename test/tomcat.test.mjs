@@ -205,6 +205,38 @@ test('findProfile: ad, kimlik, ad parçası; tek profilde boş', () => {
   tomcat.removeProfile('ikinci');
 });
 
+/** Ayrı bir profil dosyasıyla çalıştırır; dosya eski sürümün varsayılan izinle yazdığı gibi önceden vardır */
+function withOwnStore(name, fn) {
+  const saved = process.env.ATOLYE_TOMCAT_FILE;
+  const file = path.join(tmp, name, 'tomcat.json');
+  process.env.ATOLYE_TOMCAT_FILE = file;
+  write(file, JSON.stringify({ profiles: [{ id: 'eski', name: 'Eski', vmParams: ['-Ddb.password=GizliDeger123'] }] }));
+  try { return fn(file); } finally { process.env.ATOLYE_TOMCAT_FILE = saved; }
+}
+
+test('profil dosyası (JVM parametreleri parola içerebilir) yalnızca kullanıcının okuyabileceği izinle (0600) yazılır', (t) => withOwnStore('izin-1', (file) => {
+  // İstenen izin her işletim sisteminde sınanır; dosyanın gerçek izni bir sonraki testte (Windows dışında)
+  const writes = t.mock.method(fs, 'writeFileSync');
+  const chmods = t.mock.method(fs, 'chmodSync');
+  assert.equal(tomcat.profiles().length, 1);
+  assert.deepEqual(chmods.mock.calls.map((c) => c.arguments), [[file, 0o600]], 'eski dosyanın izni okunurken düzeltilir');
+  tomcat.saveProfile({ name: 'Yeni', vmParams: ['-Dapi.token=tok-12345'] });
+  assert.deepEqual(writes.mock.calls.map((c) => [c.arguments[0], c.arguments[2]?.mode]), [[`${file}.tmp`, 0o600]]);
+  assert.ok(chmods.mock.calls.some((c) => c.arguments[0] === `${file}.tmp` && c.arguments[1] === 0o600));
+}));
+
+test('profil dosyasının gerçek izni 0600 olur; eski dosyanın ve yarım kalmış geçici dosyanın izni de düzelir', { skip: process.platform === 'win32' && 'Windows\'ta dosya izni kullanıcı klasöründen gelir' }, () => withOwnStore('izin-2', (file) => {
+  const mode = (f) => fs.statSync(f).mode & 0o777;
+  fs.chmodSync(file, 0o644);
+  assert.equal(tomcat.profiles().length, 1);
+  assert.equal(mode(file), 0o600, 'eski dosya okunurken sıkılaştırılır');
+  write(`${file}.tmp`, 'yarım');
+  fs.chmodSync(`${file}.tmp`, 0o644);
+  tomcat.saveProfile({ name: 'Yeni', vmParams: ['-Dapi.token=tok-12345'] });
+  assert.equal(mode(file), 0o600);
+  assert.equal(tomcat.profiles().length, 2);
+}));
+
 test('childEnv: Atölye\'nin anahtarları derleme ve Tomcat süreçlerine geçmez', () => {
   const env = tomcat.childEnv({ PATH: 'p', ANTHROPIC_AUTH_TOKEN: 'x', COPILOT_PROXY: 'y', ATOLYE_TOMCAT_ANAHTAR: 'z', JAVA_HOME: 'j' }, { A: '1' });
   assert.deepEqual(env, { PATH: 'p', JAVA_HOME: 'j', A: '1' });
@@ -276,6 +308,11 @@ test('zincir: MCP aracı -> iç kapı (/ic/tomcat) -> Atölye sunucusu; bağlant
     assert.ok(tomcat.profiles().find((p) => p.id === imp.id).vmParams.includes('-Ddb.password=GizliDeger123'));
     tomcat.removeProfile(imp.id);
     await fetch(`http://127.0.0.1:${port}/api/tomcat/enable`, { method: 'DELETE' });
+    // Bağlantı kapatılınca açık oturumun elinde kalan araç da çalışmaz (araç listesi oturum açılırken verilmişti)
+    const closed = await mcp.handleMessage({ id: 4, method: 'tools/call', params: { name: 'tomcat_list', arguments: {} } }, env);
+    assert.equal(closed.result.isError, true);
+    assert.match(closed.result.content[0].text, /kapatılmış/);
+    assert.ok(!closed.result.content[0].text.includes('Demo uygulama'));
   } finally {
     await new Promise((r) => server.close(r));
   }

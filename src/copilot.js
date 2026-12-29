@@ -155,6 +155,9 @@ export class AcpConnection {
       this.stderrTail = (this.stderrTail + d).slice(-4000);
       if (process.env.ATOLYE_DEBUG) process.stderr.write(`[copilot] ${d}`);
     });
+    // Süreç kapandıktan sonra ama 'exit' gelmeden yapılan yazma (Windows'ta çoğunlukla EOF, diğerlerinde EPIPE) akış hatası
+    // verir; dinleyen yoksa yakalanmayan hata olarak bütün sunucuyu kapatırdı (bkz. cli.js). Kapanışı 'exit' bildirir.
+    child.stdin.on('error', () => {});
     child.on('exit', (code) => {
       const tail = this.lastError();
       // exited: bekleyen isteğin sahibi (ör. süren tur) bunun sıradan bir hata değil, sürecin kapanması olduğunu bilsin
@@ -255,8 +258,18 @@ export function toolForUi(tc) {
   }
 }
 
-/** "Bu oturumda hep izin ver" grubu (Claude oturumlarıyla aynı mantık) */
-const allowanceGroup = (kind) => (kind === 'execute' ? 'shell' : ['edit', 'delete', 'move'].includes(kind) ? 'edits' : kind || 'other');
+/**
+ * "Bu oturumda hep izin ver" grubu (Claude oturumlarıyla aynı mantık; bkz. session.js allowanceGroup). Belirli bir türü
+ * olmayan araç (tür "other" ya da yok; ör. MCP araçları) araç başına hatırlanır: hepsi tek grupta toplansaydı bir araca
+ * (ör. kayıt arama) verilen izin, sonraki bütün türsüz araçları (ör. kayıt silme) sormadan onaylardı.
+ */
+function allowanceGroup(tc) {
+  const kind = tc.kind;
+  if (kind === 'execute') return 'shell';
+  if (['edit', 'delete', 'move'].includes(kind)) return 'edits';
+  if (kind && kind !== 'other') return kind;
+  return `other:${tc.title || tc.name || tc.toolCallId || ''}`; // kartta görünen adla (bkz. toolForUi); adı yoksa yalnızca o çağrı
+}
 
 function resultText(tc) {
   const parts = [];
@@ -357,11 +370,13 @@ export class CopilotSession {
     this.cwd = cwd;
     this.resume = resume;
     this.lang = lang;
-    // Yerel kopyası olan oturum yüklenirken Copilot'un yeniden gönderdiği eski mesajlar arayüze iletilmez
+    // Yerel kopyası olan oturum yüklenirken Copilot'un yeniden gönderdiği eski mesajlar arayüze iletilmez. Oturumun durumu
+    // (meşgul, bitti) eski mesaj değildir ve iletilir: ajan yükleme sırasında kapanırsa (bkz. onExit) oturumun bittiği
+    // duyulmazsa yönetici oturumu kapatmaz ve sekme "bağlanılıyor"da kalırdı.
     this.skipReplay = skipReplay;
     this.emit = (ev) => {
       // Onay isteği ve sonucu yükleme sırasında da iletilir: yutulursa Copilot cevap bekler ama ekranda kart olmaz
-      if (this.loading && this.skipReplay && !['capabilities', 'model', 'session_title', 'error', 'permission', 'question', 'permission_resolved'].includes(ev.type)) return;
+      if (this.loading && this.skipReplay && !['capabilities', 'model', 'session_title', 'error', 'busy', 'session_ended', 'permission', 'question', 'permission_resolved'].includes(ev.type)) return;
       emit(ev);
     };
     this.hadHistory = skipReplay; // yerel kopyada konuşma var mı
@@ -931,8 +946,16 @@ export class CopilotSession {
     if (tc.toolCallId) this.tools.set(tc.toolCallId, tc);
     this.#showTool(tc, true);
     const options = params.options || [];
-    const pick = (...kinds) => options.find((o) => kinds.includes(o.kind))?.optionId;
-    const group = allowanceGroup(tc.kind);
+    // Türler öncelik sırasıyla aranır (ajanın sıraladığı ilk uygun seçenek değil): ajan "hep" seçeneklerini başa yazsa da
+    // tek seferlik "İzin ver" kalıcı izne, "Reddet" kalıcı redde dönmez
+    const pick = (...kinds) => {
+      for (const k of kinds) {
+        const o = options.find((x) => x.kind === k);
+        if (o) return o.optionId;
+      }
+      return undefined;
+    };
+    const group = allowanceGroup(tc);
     // Ask / Plan kipinde dosya değiştiren işlemler sorulmadan reddedilir
     if (this.work !== 'agent' && group === 'edits') {
       this.#noteDenied(tc, denyMessage(this.work));

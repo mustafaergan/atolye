@@ -81,8 +81,10 @@ function searchParts(parts, needle) {
 }
 
 /**
- * sessions: [{ id, engine, cwd, title, lastModified }] — aranacak oturumlar (en yeniler önce verilmelidir)
- * readCopilot(id): Copilot konuşmasının olayları. Sonuç: eşleşen oturumlar, en yeni üstte.
+ * sessions: [{ id, engine, local, cwd, title, lastModified }] — aranacak oturumlar (en yeniler önce verilmelidir).
+ * local: oturumun kendi modeli (yerel oturumda yerel model kimliği, eklenen motorda motor kimliği; yoksa null); sonuca
+ * aynen geçer ki arayüz bulunan oturumu o an seçili modelle değil kendi modeliyle açsın.
+ * readCopilot(id): Copilot / eklenen motor konuşmasının olayları. Sonuç: eşleşen oturumlar, en yeni üstte.
  */
 export function searchSessions({ q, sessions, readCopilot = () => [], files = claudeFiles(), limit = 60 }) {
   const needle = fold(String(q || '').trim());
@@ -92,7 +94,8 @@ export function searchSessions({ q, sessions, readCopilot = () => [], files = cl
     if (out.length >= limit) break;
     let hit = null;
     const titleAt = fold(s.title || '').indexOf(needle);
-    if (s.engine === 'copilot') {
+    // Eklenen (ACP) motorların konuşması da Copilot'unki gibi yerel kopyada durur (bkz. manager.js, transcript.js)
+    if (s.engine === 'copilot' || s.engine === 'acp') {
       hit = searchParts(readCopilot(s.id).map(copilotEventText), needle);
     } else {
       const file = files.get(s.id);
@@ -107,7 +110,7 @@ export function searchSessions({ q, sessions, readCopilot = () => [], files = cl
       }
     }
     if (!hit && titleAt < 0) continue;
-    out.push({ id: s.id, engine: s.engine, cwd: s.cwd, title: s.title, lastModified: s.lastModified, count: hit?.count || 0, snippet: hit?.first || null, inTitle: titleAt >= 0 });
+    out.push({ id: s.id, engine: s.engine, local: s.local || null, cwd: s.cwd, title: s.title, lastModified: s.lastModified, count: hit?.count || 0, snippet: hit?.first || null, inTitle: titleAt >= 0 });
   }
   return out;
 }

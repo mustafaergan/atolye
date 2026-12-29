@@ -85,14 +85,25 @@ export function toOpenAI(body = {}, model) {
   return out;
 }
 
-const stopReason = (finish, hasTools) => (hasTools ? 'tool_use' : finish === 'length' ? 'max_tokens' : finish === 'tool_calls' || finish === 'function_call' ? 'tool_use' : 'end_turn');
+// Çıktı sınırı araç çağrısından önce gelir: sınırda kesilen yanıtın son araç çağrısı yarım kalmış olabilir. "tool_use"
+// denirse motor yarım girdiyi onarıp çalıştırır (yarısı gelmiş içerikle dosyanın üstüne yazar); "max_tokens" ile kesik
+// çağrıyı çalıştırmaz, tamamlanmış olanları çalıştırır (bkz. motor/index.js #guardedCall).
+const stopReason = (finish, hasTools) => (finish === 'length' ? 'max_tokens' : hasTools || finish === 'tool_calls' || finish === 'function_call' ? 'tool_use' : 'end_turn');
 const callId = () => `call_${randomBytes(9).toString('hex')}`;
 const messageId = () => `msg_${randomBytes(12).toString('hex')}`;
 const argsObject = (args) => {
   if (args && typeof args === 'object') return args;
   try { const v = JSON.parse(args || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
 };
-const estimate = (value) => Math.ceil(JSON.stringify(value ?? '').length / 4);
+// Görsel, base64 uzunluğuyla değil sabit bir bedelle sayılır (motorun kendi tahminindeki gibi). Yoksa kullanım bilgisi
+// göndermeyen sunucuda tek bir ekran görüntüsü bağlamı dolu gösterir; motor sıkıştırır ve görsel model görmeden kırpılır.
+const IMAGE_TOKENS = 1600;
+const isImage = (v) => v && typeof v === 'object' && (v.type === 'image_url' || (v.type === 'image' && v.source));
+const estimate = (value) => {
+  let images = 0;
+  const text = JSON.stringify(value ?? '', (_k, v) => { if (!isImage(v)) return v; images += 1; return { type: v.type }; });
+  return Math.ceil(text.length / 4) + images * IMAGE_TOKENS;
+};
 
 /** Düşünen modellerin <think>…</think> bölümünü akış sırasında ayıklar (etiket parçalara bölünmüş gelebilir) */
 export function thinkFilter() {

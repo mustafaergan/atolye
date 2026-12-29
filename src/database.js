@@ -9,7 +9,8 @@
 // Veritabanı bağlantıları (Geliştirici modu): Oracle ve PostgreSQL. Varsayılan YALNIZCA OKUMA; Oracle'da kullanıcı
 // bağlantıda ayrıca açarsa değişiklik yapan ifadeler de çalıştırılabilir (oracle.execute; her ifade kullanıcıya onaylatılır).
 // Okuma tarafı:
-//   1. Sorgu metni denetlenir: tek ifade, SELECT ya da WITH ile başlamalı; değişiklik yapan anahtar sözcükler reddedilir.
+//   1. Sorgu metni denetlenir: tek ifade, SELECT ya da WITH ile başlamalı; değişiklik yapan anahtar sözcükler ve yan
+//      etkisi bilinen işlevler reddedilir (liste her şeyi kapsayamaz: asıl güvence 2. madde ve okuma yetkili kullanıcıdır).
 //   2. Sorgu salt okunur bir işlem (READ ONLY transaction) içinde çalışır ve sonunda geri alınır.
 //   3. Satır sayısı ve süre sınırlıdır.
 // Yine de en güvenlisi veritabanında yalnızca okuma yetkisi olan bir kullanıcı kullanmaktır.
@@ -28,28 +29,100 @@ const WRITE_TIMEOUT_MS = 120_000;
 
 const FORBIDDEN = /\b(insert|update|delete|merge|upsert|drop|alter|create|truncate|rename|grant|revoke|commit|rollback|savepoint|call|exec|execute|begin|declare|lock|copy|vacuum|reindex|refresh|set|into|do|listen|notify|purge|flashback|shutdown|startup)\b/i;
 
-/** Yorumları ve metin/ad sabitlerini atar (denetim yalnızca sorgunun iskeletine bakar) */
-export function skeleton(sql) {
-  let out = '';
+// Yan etkisi olan işlevler SELECT içinde de çağrılabilir (oturum sonlandırma, dosya okuma, başka bağlantıda ya da metin
+// olarak verilen ifadeyi çalıştırma…) ve salt okunur işlem bunları durdurmaz: adlarıyla reddedilirler.
+const SIDE_EFFECT = {
+  postgres: /(^|[^\w$])(pg_(?:terminate|cancel)_backend|pg_reload_conf|pg_stat_reset\w*|pg_notify|pg_read_\w*file|pg_ls_\w+|lo_\w+|dblink\w*|set_config|setval|nextval|query_to_xml\w*)\s*\(/i,
+  oracle: /(^|[^\w$#])(dbms_(?:xmlquery|xmlsave|xmlstore|xmlgen|sql|java|scheduler|job|pipe|ldap)|utl_(?:http|tcp|smtp|file|inaddr)|httpuritype)(?![\w$#])/i,
+};
+
+// İki veritabanı aynı metni farklı okur (dolar tırnağı, E'..' kaçışları, q'[..]', iç içe yorum). İskelet veritabanının
+// okuyacağı gibi çıkarılmazsa zararsız görünen bir sorgunun içine başka ifadeler saklanabilir; bu yüzden ad (identifier)
+// parçaları da veritabanının kuralıyla ayrılır: "$" ikisinde de adın parçasıdır, ad içinde tırnak başlatmaz.
+const KINDS = ['postgres', 'oracle'];
+// ASCII dışındaki her karakter ad karakteri sayılır (PostgreSQL öyle okur)
+const PG_WORD = /(?:[A-Za-z_]|[^\x00-\x7f])(?:[\w$]|[^\x00-\x7f])*/y;
+const ORA_WORD = /(?:[A-Za-z]|[^\x00-\x7f])(?:[\w$#]|[^\x00-\x7f])*/y;
+const PG_DOLLAR = /\$(?:(?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*)?\$/y;
+const ORA_CLOSE = { '[': ']', '{': '}', '<': '>', '(': ')' };
+const at = (re, s, i) => { re.lastIndex = i; return re.exec(s); };
+
+/**
+ * kind: 'postgres' | 'oracle' (verilmezse yalnızca ortak kurallar: '..', "..", yorumlar).
+ * names: çift tırnaklı adların kendisi kalır (yasak işlev adı tırnak içine saklanamasın diye).
+ */
+function lex(sql, kind, names = false) {
+  const pg = kind === 'postgres';
+  const ora = kind === 'oracle';
   const s = String(sql || '');
+  let out = '';
+  // Tırnaklı parçanın bittiği yer (kapanış tırnağının sonrası); esc: ters bölü de kaçıştır
+  const closing = (from, q, esc = false) => {
+    for (let j = from; j < s.length; j++) {
+      if (esc && s[j] === '\\') j++;
+      else if (s[j] === q) { if (s[j + 1] !== q) return j + 1; j++; } // '' kaçışı
+    }
+    return s.length;
+  };
+  // PostgreSQL: araya yalnızca boşluk/yorum ve en az bir satır sonu girmiş '..' parçaları tek sabittir (kaçışlar sürer)
+  const continued = (j) => {
+    let newline = false;
+    for (; j < s.length; j++) {
+      if (s.startsWith('--', j)) { while (j + 1 < s.length && !'\n\r'.includes(s[j + 1])) j++; }
+      else if ('\n\r'.includes(s[j])) newline = true;
+      else if (!' \t\f\v'.includes(s[j])) break;
+    }
+    return newline && s[j] === "'" ? j + 1 : -1;
+  };
   for (let i = 0; i < s.length;) {
     const c = s[i];
     const two = s.slice(i, i + 2);
-    if (two === '--') { const j = s.indexOf('\n', i); i = j < 0 ? s.length : j; out += ' '; continue; }
-    if (two === '/*') { const j = s.indexOf('*/', i + 2); i = j < 0 ? s.length : j + 2; out += ' '; continue; }
-    if (c === "'" || c === '"') {
-      let j = i + 1;
-      while (j < s.length) {
-        if (s[j] === c && s[j + 1] === c) { j += 2; continue; } // '' kaçışı
-        if (s[j] === c) break;
-        j++;
-      }
-      i = j + 1;
-      out += c === "'" ? "''" : '"x"';
-      continue;
+    if (two === '--') {
+      // Satır yorumu PostgreSQL'de \r ile de biter
+      let j = i + 2;
+      while (j < s.length && s[j] !== '\n' && !(pg && s[j] === '\r')) j++;
+      // Oracle tek başına \r'yi satır sonu saymayabilir: yorumun nerede bittiği bilinemez
+      if (ora && /\r(?!$)/.test(s.slice(i, j))) throw new Error('Yorum satırında tek başına satır başı karakteri (CR) var; satır sonlarını düzeltip yeniden deneyin');
+      i = j; out += ' '; continue;
     }
-    // PostgreSQL dolar tırnağı: $$...$$ ya da $etiket$...$etiket$
-    const dollar = c === '$' && /^\$[A-Za-z_]*\$/.exec(s.slice(i));
+    if (two === '/*') {
+      // PostgreSQL'de blok yorumlar iç içe olabilir; Oracle'da ilk */ yorumu bitirir
+      let j = i + 2;
+      for (let depth = 1; depth && j < s.length;) {
+        if (pg && s.startsWith('/*', j)) { depth++; j += 2; } else if (s.startsWith('*/', j)) { depth--; j += 2; } else j++;
+      }
+      i = j; out += ' '; continue;
+    }
+    if (c === "'") { i = closing(i + 1, "'"); out += "''"; continue; }
+    if (c === '"') {
+      const j = closing(i + 1, '"');
+      out += names ? ` ${s.slice(i + 1, j - 1)} ` : '"x"';
+      i = j; continue;
+    }
+    const word = pg ? at(PG_WORD, s, i) : ora ? at(ORA_WORD, s, i) : null;
+    if (word) {
+      const end = i + word[0].length;
+      if (pg && s[end] === "'" && /^e$/i.test(word[0])) {
+        // E'..': ters bölü kaçışlıdır (\' metni bitirmez)
+        let j = closing(end + 1, "'", true);
+        for (let more = continued(j); more > 0; more = continued(j)) j = closing(more, "'", true);
+        i = j; out += "''"; continue;
+      }
+      const q = ora && s[end] === "'" && /^(.*[^\x00-\x7f])?n?q$/is.exec(word[0]);
+      if (q) {
+        // q'[..]': metin, ayracın kapanışı + tek tırnakla biter; içindeki tek tırnaklar ve noktalı virgüller metindir.
+        // Önünde ad karakteri varsa Oracle'ın bunu q'..' mi yoksa ad + '..' mi sayacağı belirsizdir.
+        if (q[1] || /[\w$#]/.test(s[i - 1] || '')) throw new Error("q'..' biçimli metnin hemen önünde başka bir karakter var; araya boşluk koyup yeniden deneyin");
+        const cp = s.codePointAt(end + 1);
+        const open = cp === undefined ? '' : String.fromCodePoint(cp);
+        const close = `${ORA_CLOSE[open] || open}'`;
+        const stop = s.indexOf(close, end + 1 + open.length);
+        i = stop < 0 ? s.length : stop + close.length; out += "''"; continue;
+      }
+      out += word[0]; i = end; continue;
+    }
+    // PostgreSQL dolar tırnağı: $$...$$ ya da $etiket$...$etiket$ (adın içindeki "$" yukarıda adla birlikte geçildi)
+    const dollar = pg && c === '$' && at(PG_DOLLAR, s, i);
     if (dollar) { const end = s.indexOf(dollar[0], i + dollar[0].length); i = end < 0 ? s.length : end + dollar[0].length; out += "''"; continue; }
     out += c;
     i++;
@@ -57,16 +130,33 @@ export function skeleton(sql) {
   return out;
 }
 
-/** Yalnızca okuma yapan tek bir sorgu mu? Değilse anlaşılır bir hata fırlatır; temizlenmiş sorguyu döndürür. */
-export function checkReadOnly(sql) {
+/** Yorumları ve metin/ad sabitlerini atar (denetim yalnızca sorgunun iskeletine bakar); kind için bkz. lex */
+export function skeleton(sql, kind) {
+  return lex(sql, kind);
+}
+
+/**
+ * Yalnızca okuma yapan tek bir sorgu mu? Değilse anlaşılır bir hata fırlatır; temizlenmiş sorguyu döndürür.
+ * kind: 'postgres' | 'oracle'. Verilmezse sorgu iki veritabanının okuyuşuyla da zararsız olmalıdır.
+ */
+export function checkReadOnly(sql, kind) {
   const text = String(sql || '').trim().replace(/;\s*$/, '');
   if (!text) throw new Error('Sorgu boş');
-  const sk = skeleton(text);
-  if (sk.includes(';')) throw new Error('Tek seferde yalnızca bir sorgu çalıştırılabilir (noktalı virgülle ayrılmış birden fazla ifade var)');
-  if (!/^\s*\(*\s*(select|with)\b/i.test(sk)) throw new Error('Yalnızca SELECT (ya da WITH ... SELECT) sorguları çalıştırılabilir; bu bağlantı veritabanında değişiklik yapmaz');
-  if (/\bfor\s+(update|share|no\s+key\s+update|key\s+share)\b/i.test(sk)) throw new Error('FOR UPDATE / FOR SHARE kilitleri kullanılamaz; bu bağlantı yalnızca okuma yapar');
-  const bad = FORBIDDEN.exec(sk);
-  if (bad) throw new Error(`Sorguda değişiklik yapabilecek bir ifade var ("${bad[1].toUpperCase()}"); bu bağlantı yalnızca okuma yapar`);
+  for (const k of KINDS.includes(kind) ? [kind] : KINDS) {
+    const sk = lex(text, k);
+    // Oracle: sorgunun içinde tanımlanan PL/SQL işlevi kendi (otonom) işleminde değişiklik yapıp kaydedebilir
+    if (k === 'oracle' && /\bwith\s+(function|procedure)\b/i.test(sk)) throw new Error('Sorgu içinde PL/SQL tanımı (WITH FUNCTION / WITH PROCEDURE) kullanılamaz; bu bağlantı yalnızca okuma yapar');
+    if (sk.includes(';')) throw new Error('Tek seferde yalnızca bir sorgu çalıştırılabilir (noktalı virgülle ayrılmış birden fazla ifade var)');
+    if (!/^\s*\(*\s*(select|with)\b/i.test(sk)) throw new Error('Yalnızca SELECT (ya da WITH ... SELECT) sorguları çalıştırılabilir; bu bağlantı veritabanında değişiklik yapmaz');
+    if (/\bfor\s+(update|share|no\s+key\s+update|key\s+share)\b/i.test(sk)) throw new Error('FOR UPDATE / FOR SHARE kilitleri kullanılamaz; bu bağlantı yalnızca okuma yapar');
+    const bad = FORBIDDEN.exec(sk);
+    if (bad) throw new Error(`Sorguda değişiklik yapabilecek bir ifade var ("${bad[1].toUpperCase()}"); bu bağlantı yalnızca okuma yapar`);
+    // PostgreSQL: U&"..." adı Unicode kaçışlarıyla yazılır; yasak işlev adı böyle gizlenebilir
+    if (k === 'postgres' && /\bu&"/i.test(sk)) throw new Error('Unicode kaçışlı adlar (U&"...") kullanılamaz; adı düz yazın');
+    // Bazı karakter kümelerinde ad çözülürken ı/İ → i, ſ → s olur (ör. utl_fıle): liste bu yazımlarla da aşılamasın
+    const fn = SIDE_EFFECT[k].exec(lex(text, k, true).replace(/[ıİ]/g, 'i').replace(/ſ/g, 's'));
+    if (fn) throw new Error(`Sorguda yan etkisi olabilecek bir işlev var ("${fn[2].toLowerCase()}"); bu bağlantı yalnızca okuma yapar`);
+  }
   return text;
 }
 
@@ -84,12 +174,12 @@ export function checkWrite(sql) {
   // SQL*Plus'ın blok sonlandırıcısı ("/" satırı) ifadenin parçası değildir
   let text = String(sql || '').trim().replace(/\r?\n\s*\/\s*$/, '').trim();
   if (!text) throw new Error('İfade boş');
-  const sk = skeleton(text).trim();
+  const sk = skeleton(text, 'oracle').trim();
   if (/^\(*\s*(select|with)\b/i.test(sk)) throw new Error('Okuma sorguları oracle_query ile çalıştırılır; oracle_execute yalnızca değişiklik yapan ifadeler içindir');
   if (INSTANCE_LEVEL.test(sk)) throw new Error('Veritabanının bütününü ya da kullanıcıları/yetki rollerini etkileyen ifadeler (ALTER SYSTEM, CREATE/DROP USER, tablespace…) Atölye ile çalıştırılamaz');
   if (PROGRAM_UNIT.test(sk)) return text;
   text = text.replace(/;\s*$/, '');
-  if (skeleton(text).includes(';')) throw new Error('Tek seferde yalnızca bir ifade çalıştırılabilir (noktalı virgülle ayrılmış birden fazla ifade var); ifadeleri ayrı ayrı çalıştırın ya da tek bir BEGIN ... END; bloğuna alın');
+  if (skeleton(text, 'oracle').includes(';')) throw new Error('Tek seferde yalnızca bir ifade çalıştırılabilir (noktalı virgülle ayrılmış birden fazla ifade var); ifadeleri ayrı ayrı çalıştırın ya da tek bir BEGIN ... END; bloğuna alın');
   return text;
 }
 
@@ -141,9 +231,11 @@ async function pgRun(cfg, fn) {
   const pg = await drivers.postgres();
   // pg, adres verilince ayrı user/password alanlarını yok sayar: kimlik bilgileri adrese (kodlanarak) yerleştirilir.
   // Bu adres yalnızca bellekte kalır, hiçbir yere yazılmaz.
+  // URL'nin kendi kodlaması "%" işaretine dokunmaz, pg ise adresi çözerken %XX'leri açar: önce elle kodlanmazsa
+  // "Yaz%2026#" gibi bir parola sunucuya "Yaz 26#" olarak gider.
   const url = new URL(cfg.url);
-  url.username = cfg.email || '';
-  url.password = cfg.token || '';
+  url.username = encodeURIComponent(cfg.email || '');
+  url.password = encodeURIComponent(cfg.token || '');
   const client = new pg.Client({ connectionString: url.toString(), connectionTimeoutMillis: 15_000, statement_timeout: QUERY_TIMEOUT_MS, query_timeout: QUERY_TIMEOUT_MS + 5_000, application_name: 'atolye' });
   try {
     await client.connect();
@@ -166,10 +258,12 @@ export const postgres = {
     });
   },
   async query(cfg, { sql, limit }) {
-    const text = checkReadOnly(sql);
+    const text = checkReadOnly(sql, 'postgres');
     const n = limitOf(limit);
     return pgRun(cfg, async (c) => {
-      const r = await c.query({ text: `select * from (${text}) as atolye_sorgu limit ${n + 1}`, rowMode: 'array' });
+      // queryMode 'extended': sunucu metni tek ifade olarak ayrıştırır; denetimden kaçan bir metin bile ikinci bir ifade
+      // (ör. COMMIT; DELETE …) çalıştıramaz. Basit protokol noktalı virgülle ayrılmış ifadelerin hepsini çalıştırırdı.
+      const r = await c.query({ text: `select * from (${text}) as atolye_sorgu limit ${n + 1}`, rowMode: 'array', queryMode: 'extended' });
       return formatRows(r.fields.map((f) => f.name), r.rows, n);
     });
   },
@@ -281,7 +375,7 @@ export const oracle = {
     });
   },
   async query(cfg, { sql, limit }) {
-    const text = checkReadOnly(sql);
+    const text = checkReadOnly(sql, 'oracle');
     const n = limitOf(limit);
     return oraRun(cfg, async (c, db) => {
       const r = await c.execute(text, [], { outFormat: db.OUT_FORMAT_ARRAY, maxRows: n + 1 });
@@ -304,7 +398,7 @@ export const oracle = {
       } catch (err) {
         throw new Error(`${String(err.message || err).split('\n')[0]} (ifade çalışmadı; hiçbir şey kaydedilmedi)`);
       }
-      const dml = /^(insert|update|delete|merge)\b/i.test(skeleton(text).trim());
+      const dml = /^(insert|update|delete|merge)\b/i.test(skeleton(text, 'oracle').trim());
       return dml && Number.isInteger(r?.rowsAffected) ? `${r.rowsAffected} satır etkilendi; değişiklik kaydedildi (commit).` : 'İfade çalıştı; değişiklik kalıcıdır.';
     }, { write: true });
   },

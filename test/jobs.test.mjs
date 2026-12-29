@@ -111,9 +111,13 @@ test('çalıştırma: oturum açılır, izinler onaylanır, soru reddedilir, otu
     m.emit(e, { type: 'question', id: 'q1' });
     // Veritabanında değişiklik kullanıcı başında değilken onaylanmaz
     m.emit(e, { type: 'permission', id: 'p2', toolName: 'mcp__atolye__oracle_execute' });
+    // Yıkıcı olabilecek komut da (motor gerekçesiyle sorar) onaylanmaz; klasör dışındaki yol (ör. işin kod klasörü) onaylanır
+    m.emit(e, { type: 'permission', id: 'p3', toolName: 'Bash', decisionReason: 'Yıkıcı olabilecek komut', danger: true });
+    m.emit(e, { type: 'permission', id: 'p4', toolName: 'Read', decisionReason: 'Çalışma klasörünün dışında', blockedPath: '/baska/yer/a.txt' });
     assert.equal(m.answers.length, 0, 'cevap olay bütün abonelere ulaştıktan sonra verilir');
     await new Promise((r) => setTimeout(r, 5));
-    assert.deepEqual(m.answers.map((a) => [a.id, a.behavior, a.auto]), [['p1', 'allow', 'job'], ['q1', 'deny', 'job'], ['p2', 'deny', 'job']]);
+    assert.deepEqual(m.answers.map((a) => [a.id, a.behavior, a.auto]), [['p1', 'allow', 'job'], ['q1', 'deny', 'job'], ['p2', 'deny', 'job'], ['p3', 'deny', 'job'], ['p4', 'allow', 'job']]);
+    assert.match(m.answers[3].message, /destructive command is not run/);
     assert.equal(store.jobs()[0].sessionId, 'oturum-9');
     e.agent.sessionId = 'oturum-9';
     m.emit(e, { type: 'sdk', msg: { type: 'result', is_error: false } });
@@ -154,6 +158,48 @@ test('çalıştırma: motor kullanılamıyorsa hata yazılır; oturum meşgulse 
     m.open = async (opts) => { m.opened.push(opts); return { subs: new Set(), agent: { busy: false, answer() {} } }; };
     assert.equal((await s.run(job.id)).ok, true);
     assert.deepEqual(await s.run(job.id), { ok: false, error: 'running' });
+  } finally {
+    s.stop();
+  }
+});
+
+test('çalıştırma: üst üste gelen iki istek (çift tıklama, zamanlayıcıyla çakışma) işi bir kez başlatır; başlamayan çalıştırma yeri bırakır', async () => {
+  const job = { ...cleanJob(base), since: 0 };
+  const store = fakeStore([job]);
+  const m = fakeManager();
+  let release;
+  let problem = null;
+  const gate = new Promise((r) => { release = r; });
+  const s = createScheduler({ manager: m, store, canRun: async () => { await gate; return problem; }, tickMs: 60_000, log: quiet });
+  try {
+    const first = s.run(job.id);
+    const second = s.run(job.id); // ilki motor denetimini beklerken gelen ikinci istek
+    assert.equal(s.isRunning(job.id), true, 'yer, oturum açılmadan önce ayrılır');
+    release();
+    assert.deepEqual(await Promise.all([first, second]), [{ ok: true }, { ok: false, error: 'running' }]);
+    assert.equal(m.opened.length, 1, 'tek oturum açılır');
+    assert.equal(m.sent.length, 1, 'komut bir kez gönderilir');
+    m.emit(m.entries[0], { type: 'sdk', msg: { type: 'result', is_error: false } });
+    assert.equal(s.isRunning(job.id), false);
+
+    // Başlamadan dönen çalıştırma (motor kullanılamıyor, oturum açılamıyor) ya da fırlayan hata yeri bırakır
+    problem = 'Motor kullanılamıyor.';
+    assert.equal((await s.run(job.id)).ok, false);
+    assert.equal(s.isRunning(job.id), false);
+    problem = null;
+    const open = m.open;
+    m.open = async () => { throw new Error('açılamadı'); };
+    assert.deepEqual(await s.run(job.id), { ok: false, error: 'açılamadı' });
+    assert.equal(s.isRunning(job.id), false);
+    m.open = open;
+    const subscribe = m.subscribe;
+    m.subscribe = () => { throw new Error('abone olunamadı'); };
+    await assert.rejects(s.run(job.id), /abone olunamadı/);
+    assert.equal(s.isRunning(job.id), false);
+    assert.deepEqual([store.jobs()[0].lastStatus, store.jobs()[0].lastError], ['error', 'abone olunamadı'], 'kayıtta "çalışıyor" kalmaz');
+    m.subscribe = subscribe;
+    assert.deepEqual(await s.run(job.id), { ok: true }, 'sonraki çalıştırma başlayabilir');
+    assert.equal(m.sent.length, 2);
   } finally {
     s.stop();
   }

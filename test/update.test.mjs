@@ -61,6 +61,42 @@ test('doğrudan çıkış yoksa ve proxy ayarlıysa sürüm proxy üzerinden oku
   }
 });
 
+test('denetlenemeyen sonuç yalnızca kısa süre önbellekte kalır; okunan sürüm bir gün tutulur', async () => {
+  const { clearUpdateCache } = await import('../src/update.js');
+  const keys = ['ATOLYE_UPDATE_URL', 'ATOLYE_UPDATE_CHECK', 'COPILOT_PROXY', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const real = Date.now;
+  const DAKIKA = 60 * 1000;
+  let ileri = 0; // saat bu kadar ileri alınır
+  try {
+    for (const k of keys) delete process.env[k];
+    Date.now = () => real() + ileri;
+    clearUpdateCache();
+    // Oturum açılırken ağ henüz yok: açılıştaki denetim okunamaz
+    process.env.ATOLYE_UPDATE_URL = 'http://127.0.0.1:9/yok';
+    assert.equal((await checkUpdate({ force: true })).latest, null);
+    // Ağ geldi. Hemen sorulursa önbellekteki sonuç döner (her istekte ağa gidilmez)…
+    process.env.ATOLYE_UPDATE_URL = 'data:application/json,{"version":"99.2.0"}';
+    const hemen = await checkUpdate();
+    assert.equal(hemen.latest, null);
+    assert.match(hemen.reason, /^127\.0\.0\.1:9: /, 'neden de önbellekten gelir');
+    // …ama 10 dakika sonra yeniden denetlenir; eskiden "güncelleme yok" bir gün boyunca önbellekte kalırdı
+    ileri = 11 * DAKIKA;
+    const u = await checkUpdate();
+    assert.deepEqual([u.latest, u.available, u.reason], ['99.2.0', true, undefined]);
+    // Okunan sürüm günde bir kez yenilenir
+    process.env.ATOLYE_UPDATE_URL = 'data:application/json,{"version":"99.3.0"}';
+    ileri += 23 * 60 * DAKIKA;
+    assert.equal((await checkUpdate()).latest, '99.2.0', '23 saat sonra hâlâ önbellekten');
+    ileri += 2 * 60 * DAKIKA;
+    assert.equal((await checkUpdate()).latest, '99.3.0', 'bir gün geçince yeniden denetlenir');
+  } finally {
+    Date.now = real;
+    clearUpdateCache();
+    for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+});
+
 test('kayıtlar: son satırlar tutulur, anahtarlar gizlenir', async () => {
   const { mask, record, recentLog } = await import('../src/log.js');
   assert.equal(mask('Authorization: Bearer abcdef1234567890'), 'Authorization: Bearer ***');

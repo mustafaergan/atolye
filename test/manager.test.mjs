@@ -90,3 +90,51 @@ test('hiç mesaj gönderilmemiş boş oturum, ayrılınca hemen kapanır', async
   unsub();
   assert.equal(m.entries.size, 0);
 });
+
+test('zamanlanmış işin oturumu çalışırken kapatılırsa iş "çalışıyor" kalmaz; tarayıcıya "oturum bitti" gönderilmez', async () => {
+  const { createScheduler, cleanJob } = await import('../src/jobs.js');
+  const m = new SessionManager();
+  let jobs = [{ ...cleanJob({ name: 'Gece işi', engine: 'claude', prompt: 'Özetle', cwd: '.', days: [1], times: ['09:00'] }), since: 0 }];
+  const store = { jobs: () => jobs.map((j) => ({ ...j })), setJob: (j) => { jobs = jobs.map((x) => (x.id === j.id ? { ...j } : x)); } };
+  const s = createScheduler({ manager: m, store, tickMs: 60_000, log: { log() {}, warn() {}, error() {} } });
+  const ended = (list) => list.filter((t) => t === 'session_ended').length;
+  try {
+    const id = jobs[0].id;
+    assert.deepEqual(await s.run(id), { ok: true });
+    await tick(); // oturum kimliği gelsin
+    const entry = m.find({ sessionId: 'S1' });
+    assert.ok(entry?.agent.busy, 'iş çalışıyor');
+    assert.equal(s.isRunning(id), true);
+    // Aynı oturuma bakan bir tarayıcı sekmesi ve tarayıcı olmayan ikinci bir izleyici (akış adımı gibi)
+    const browser = [];
+    const other = [];
+    m.subscribe(entry, (e) => browser.push(e.type), [], { ui: true });
+    m.subscribe(entry, (e) => other.push(e.type), []);
+
+    // Kullanıcı işin konuşmasını siler (server.js: DELETE /api/sessions/:id → closeBySessionId)
+    m.closeBySessionId('S1');
+    assert.equal(m.entries.size, 0);
+    assert.equal(s.isRunning(id), false, 'iş bitmiş sayılır: yeniden başlatılabilir, Atölye boşta sayılır');
+    assert.deepEqual([jobs[0].lastStatus, jobs[0].lastError], ['error', 'Oturum kapandı']);
+    assert.equal(ended(other), 1, 'tarayıcı dışındaki izleyici bir kez haberdar edilir');
+    assert.equal(ended(browser), 0, 'bilerek kapatılan oturum için tarayıcıya "oturum bitti" gitmez');
+    m.close(entry); // ikinci kapatma hiçbir şey yapmaz
+    assert.equal(ended(other), 1);
+
+    // Sonraki çalıştırma başlar. Oturum kendiliğinden biterse (motor kapandı) herkes bir kez öğrenir, iş yine biter.
+    assert.deepEqual(await s.run(id), { ok: true });
+    await tick();
+    const again = m.find({ sessionId: 'S1' });
+    assert.notEqual(again, entry);
+    const browser2 = [];
+    const other2 = [];
+    m.subscribe(again, (e) => browser2.push(e.type), [], { ui: true });
+    m.subscribe(again, (e) => other2.push(e.type), []);
+    again.agent.emit({ type: 'session_ended' });
+    assert.deepEqual([ended(browser2), ended(other2)], [1, 1]);
+    assert.equal(s.isRunning(id), false);
+    assert.equal(m.entries.size, 0);
+  } finally {
+    s.stop();
+  }
+});

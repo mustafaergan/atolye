@@ -248,10 +248,16 @@ export const jira = {
     const data = await call(cfg, `${cfg.url}/rest/api/2/${ep}?jql=${enc(jql)}&maxResults=${clamp(limit, 20, 50)}&fields=${fields}`);
     const issues = data.issues || [];
     if (!issues.length) return 'Sonuç yok.';
-    return issues.map((i) => {
+    const lines = issues.map((i) => {
       const f = i.fields || {};
       return `${i.key} [${f.status?.name || '?'}] ${f.summary || ''} — ${f.issuetype?.name || ''}, ${f.assignee?.displayName || 'atanmamış'}, ${String(f.updated || '').slice(0, 10)}`;
-    }).join('\n');
+    });
+    // Yalnızca ilk sayfa istenir. Devamı varsa söylenir; yoksa yapay zekâ listeyi eksiksiz sanar ("kaç açık kayıt var?").
+    // Şirket içi sürüm toplamı (total) verir; Cloud'un yeni ucu yalnızca devamı olduğunu bildirir (isLast / nextPageToken).
+    const total = Number(data.total);
+    if (total > issues.length) lines.push('', `Yalnızca ilk ${issues.length} kayıt gösterildi; sorguyla eşleşen toplam ${total} kayıt var. Bu liste eksiksiz değildir: gerisi için JQL'i daraltın ya da limit değerini artırın (en çok 50).`);
+    else if (data.isLast === false || data.nextPageToken) lines.push('', `Yalnızca ilk ${issues.length} kayıt gösterildi; sorguyla eşleşen başka kayıtlar da var (toplam sayı bilinmiyor). Bu liste eksiksiz değildir: gerisi için JQL'i daraltın ya da limit değerini artırın (en çok 50).`);
+    return lines.join('\n');
   },
   async getIssue(cfg, { key }) {
     // Geçişler ayrı uçtan gelir; okunamazsa (eski sürüm, yetki) kaydın kendisi yine gösterilir
@@ -382,6 +388,9 @@ export const jira = {
 // ---------- Confluence ----------
 // Cloud'da Confluence adresi .../wiki altındadır
 const wiki = (cfg) => (isCloud(cfg.url) && !/\/wiki$/i.test(cfg.url) ? `${cfg.url}/wiki` : cfg.url);
+// Sorgu ancak bilinen bir CQL alanı ve işleciyle başlıyorsa CQL sayılır. İçinde "=" ya da "~" geçmesi yetmez: düz metin
+// de bunları içerebilir (ör. "timeout=30 hatası", "spring.datasource.url=jdbc ayarı") ve CQL diye gönderilince HTTP 400 döner.
+const CQL_START = /^[\s(]*(?:not[\s(]+)?(?:ancestor|container|content|created|creator|contributor|favou?rite|id|label|lastmodified|macro|mention|parent|space|text|title|type|user|watcher|sitesearch)(?:\.[a-z]+|\[[^\]]*\])*\s*(?:!?[=~]|[<>]=?|(?:not\s+)?in\s*\()/i;
 export const confluence = {
   async whoami(cfg) {
     const me = await call(cfg, `${wiki(cfg)}/rest/api/user/current`);
@@ -389,7 +398,7 @@ export const confluence = {
   },
   async search(cfg, { query, limit }) {
     // Düz metin verilirse CQL'e çevrilir; CQL (ör. space = ABC and title ~ "x") olduğu gibi kullanılır
-    const cql = /[=~]/.test(query) ? query : `text ~ "${String(query).replace(/["\\]/g, ' ')}" and type = page`;
+    const cql = CQL_START.test(query) ? query : `text ~ "${String(query).replace(/["\\]/g, ' ')}" and type = page`;
     const data = await call(cfg, `${wiki(cfg)}/rest/api/content/search?cql=${enc(cql)}&limit=${clamp(limit, 10, 25)}&expand=space,version`);
     const rows = data.results || [];
     if (!rows.length) return 'Sonuç yok.';

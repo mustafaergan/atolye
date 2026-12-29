@@ -42,6 +42,17 @@ process.on('uncaughtException', (err) => {
   setTimeout(() => process.exit(1), 300); // kayıt satırı dosyaya yazılabilsin
 });
 
+// Kapatma sinyali (macOS / Linux): süreç olağan yoldan çıkar ki 'exit' işleyicileri çalışsın. Süren kabuk komutları
+// kendi süreç gruplarında başlar (bkz. motor/araclar.js spawnShell) ve Atölye'nin başlattığı uygulama sunucusu ayrı bir
+// süreçtir: sinyalin varsayılan davranışında bu işleyiciler çalışmaz, o süreçler arkada kalırdı. Ctrl+C yalnızca
+// terminalde elle çalıştırılırken dinlenir (başlatıcının arka plana aldığı sunucu, o terminaldeki Ctrl+C ile kapanmasın);
+// terminal kapanması (SIGHUP) hiç dinlenmez: başlatıcı sunucuyu nohup ile başlatır. Windows'ta başlatıcı süreç ağacını
+// kendisi sonlandırır.
+if (process.platform !== 'win32') {
+  process.once('SIGTERM', () => process.exit(143));
+  if (process.stdin.isTTY) process.once('SIGINT', () => process.exit(130));
+}
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Atölye kendini yeniden başlattıysa (geri yükleme) eski sürecin kapanması beklenir
@@ -132,7 +143,11 @@ function openBrowser(target) {
     : process.platform === 'darwin' ? ['open', [target]]
     : ['xdg-open', [target]];
   try {
-    spawn(cmd[0], cmd[1], { stdio: 'ignore', detached: true }).unref();
+    const child = spawn(cmd[0], cmd[1], { stdio: 'ignore', detached: true });
+    // Program yoksa (ör. sunucuda / kapsayıcıda xdg-open) hata sonradan 'error' olayıyla gelir; dinleyen olmazsa
+    // yakalanmamış hata olur ve yeni açılmış sunucu kapanır
+    child.on('error', () => {});
+    child.unref();
   } catch {
     /* tarayıcı açılamazsa adres zaten konsolda */
   }

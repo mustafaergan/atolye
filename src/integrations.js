@@ -30,6 +30,15 @@ const claudeFile = () => process.env.ATOLYE_CLAUDE_JSON
 const copilotFile = () => process.env.ATOLYE_COPILOT_MCP
   || path.join(process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'), 'mcp-config.json');
 
+// Bu dosyalarda erişim anahtarları ve veritabanı parolaları durur: yalnızca kullanıcının kendisi okuyabilmeli (0600).
+// Eski sürümlerin varsayılan izinle yazdığı dosya ilk okunuşta sıkılaştırılır (süreç başına dosya başına bir kez).
+const tightened = new Set();
+function tighten(file) {
+  if (tightened.has(file)) return;
+  tightened.add(file);
+  try { fs.chmodSync(file, 0o600); } catch { /* Windows: kullanıcı klasörünün izinleri geçerli */ }
+}
+
 /** Dosya yoksa boş nesne; bozuksa hata (üzerine yazıp kullanıcının ayarlarını silmemek için) */
 export function readJson(file) {
   let raw;
@@ -37,6 +46,7 @@ export function readJson(file) {
     if (err.code === 'ENOENT') return {};
     throw err;
   }
+  tighten(file);
   if (!raw.trim()) return {};
   try {
     const data = JSON.parse(raw.replace(/^﻿/, ''));
@@ -48,7 +58,9 @@ export function readJson(file) {
 export function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.atolye.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+  // mode yalnızca dosya yeni oluşurken geçerlidir: yarıda kalmış eski bir geçici dosya varsa izni ayrıca düzeltilir
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch { /* Windows: kullanıcı klasörünün izinleri geçerli */ }
   fs.renameSync(tmp, file);
 }
 

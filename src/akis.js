@@ -593,12 +593,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Oturumun olaylarından turun son cevabını toplar: son araç çağrısından sonraki metin (alt ajanların metni sayılmaz) */
 export function answerCollector() {
   let text = '';
+  // Yapılacaklar listesi iş yapan bir araç çağrısı değildir. Copilot'un her plan güncellemesi böyle bir çağrıya çevrilir
+  // (kimliği "cp-plan-" ile başlar; bkz. copilot.js #emitPlan) ve son metinden sonra da gelebilir: cevabı silmemeli.
+  const isPlan = (b) => b.name === 'TodoWrite' || String(b.id || '').startsWith('cp-plan-');
   return {
     reset() { text = ''; },
     /** Yapay zekânın (ana oturumdaki) mesajı */
     add(m) {
       const blocks = Array.isArray(m.message?.content) ? m.message.content : [];
-      if (blocks.some((b) => b.type === 'tool_use')) { text = ''; return; }
+      if (blocks.some((b) => b.type === 'tool_use' && !isPlan(b))) { text = ''; return; }
       const t = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
       if (t.trim()) text = text ? `${text}\n\n${t}` : t;
     },
@@ -774,6 +777,18 @@ export function createFlowRunner({
     return { ok: true };
   }
 
+  /**
+   * Biten adımdan sonra sıradakini bir sonraki döngüde başlatır. O arada çalışan adım yoktur: araya giren durdurma akışı
+   * yalnızca "durdu" diye işaretler (bkz. stop), bu yüzden başlatmadan önce akışın hâlâ sürdüğüne bakılır. Denetim launch
+   * içinde olamaz: sürdürme (resume) duran akışı launch ile başlatır.
+   */
+  function launchNext(id) {
+    setTimeout(() => {
+      if (get(id)?.status !== 'running') return;
+      launch(id).catch((err) => log.error?.(`[akış] ${err?.message || err}`));
+    }, 0);
+  }
+
   /** Sıradaki adımı (run.at) ya da, adımlar bittiyse, sonuç oturumunu başlatır. Dönen: { ok, error? } (bitişi beklenmez) */
   async function launch(id) {
     const run = get(id);
@@ -813,7 +828,7 @@ export function createFlowRunner({
           last = advance(r, i);
         });
         log.log?.(`[akış] "${run.name}" ${i + 1}/${run.steps.length} bekleme bitti${last ? ': akış tamamlandı' : ''}`);
-        if (!last) setTimeout(() => { launch(id).catch((err) => log.error?.(`[akış] ${err?.message || err}`)); }, 0);
+        if (!last) launchNext(id);
       }, Math.max(0, until - now()));
       slot.finish = () => {
         if (!slot.cancel) return;
@@ -893,7 +908,7 @@ export function createFlowRunner({
         return;
       }
       close();
-      if (!last) setTimeout(() => { launch(id).catch((err) => log.error?.(`[akış] ${err?.message || err}`)); }, 0);
+      if (!last) launchNext(id);
     };
     slot.finish = finish;
 

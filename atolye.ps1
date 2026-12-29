@@ -453,9 +453,24 @@ function Install-Files {
   }
 }
 
+# package.json'daki bütün bağımlılıklar node_modules'ta var mı? (atolye.sh içindeki deps_ready ile aynı denetim)
+function Test-DepsReady($dir) {
+  try {
+    $deps = (Get-Content (Join-Path $dir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).dependencies
+    if ($deps) {
+      foreach ($p in $deps.PSObject.Properties) {
+        if (-not (Test-Path (Join-Path $dir "node_modules\$($p.Name)\package.json"))) { return $false }
+      }
+    }
+    return $true
+  } catch { return $false }
+}
+
 function Install-Packages {
   $info = Read-PaketInfo $InstallDir
-  if ($info -and $info.tam -and (Test-Path (Join-Path $InstallDir 'node_modules\@anthropic-ai\claude-agent-sdk'))) {
+  # Tam paket node_modules ile gelir: bağımlılıkların hepsi yerindeyse npm'e (internete) gidilmez. Eskiden tek bir
+  # pakete (1.0'da artık olmayan Claude Agent SDK) bakılırdı; tam paket de "paketler eksik" sanılıp npm'e gidilirdi.
+  if ($info -and $info.tam -and (Test-DepsReady $InstallDir)) {
     Write-Ok 'Paketler pakette hazır geldi (npm erişimi gerekmedi)'
     return
   }
@@ -624,28 +639,15 @@ function Install-NpmGlobal($pkg, $label) {
 }
 
 function Test-ClaudeCli {
-  # Atölye, Claude Code'un motorunu kendi paketiyle getirir; bu yoksa Claude oturumları açılamaz
-  $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
-  $engine = Join-Path $InstallDir "node_modules\@anthropic-ai\claude-agent-sdk-win32-$arch"
-  if (Test-Path $engine) { Write-Ok 'Claude Code motoru (Atölye ile birlikte geldi)' }
-  else {
-    Write-Box Red @(
-      'Atölye''nin Claude Code motoru eksik:',
-      "  node_modules\@anthropic-ai\claude-agent-sdk-win32-$arch",
-      '',
-      'Paket kurulumu yarım kalmış olabilir. Kurulum klasöründe şunu çalıştırın:',
-      '  npm install',
-      'ya da tam paketi (node_modules dahil) indirip Kur.bat ile yeniden kurun.'
-    )
-  }
-
+  # 1.0'dan beri Atölye kendi motoruyla gelir; Claude Agent SDK paketi (node_modules\@anthropic-ai) artık kurulmaz.
+  # Onu arayan eski denetim her kurulumda yanlış bir "motor eksik" uyarısı verdiği için kaldırıldı.
   $exe = Find-Cli 'claude'
   $ver = if ($exe) { Get-CliVersion $exe } else { $null }
   if ($ver) { Write-Ok "Claude Code CLI $ver"; return }
   Write-Box Yellow @(
     'Claude Code CLI (claude) bu bilgisayarda kurulu değil.',
     '',
-    'Atölye kendi Claude Code motoruyla gelir; CLI olmadan da çalışır.',
+    'Atölye kendi motoruyla gelir; CLI olmadan da çalışır.',
     'Yine de kurmanız önerilir: bağlantı ayarlarını kontrol etme (/status),',
     'claude.ai hesabıyla giriş (/login) ve terminalden kullanım için gerekir.',
     '',
@@ -826,7 +828,9 @@ function Stop-Atolye {
   # ya da başka bir Atölye kurulumu) kullanıyorsa dokunma
   if ($owner -and $owner.ours) {
     # /T: açık oturumların Claude Code alt süreçleriyle (claude.exe) birlikte kapat
-    taskkill /PID $owner.pid /T /F 2>&1 | Out-Null
+    # Çıktı cmd içinde atılır: taskkill'in hata satırı (ör. bir alt süreç kapatılamadı) PowerShell'e ulaşırsa
+    # 'Stop' ayarı yüzünden betiği durdurur; sunucu kapandığı hâlde güncelleme ya da kaldırma yarıda kalır
+    cmd /d /c "taskkill /PID $($owner.pid) /T /F >nul 2>&1"
     Write-Ok "Durduruldu (süreç $($owner.pid))"
     $stopped = $true
   } elseif ($owner) {
@@ -844,7 +848,8 @@ function Stop-Atolye {
 # Klasörü sil; virüs tarayıcısı gibi geçici kilitler için birkaç kez dene
 function Remove-DirWithRetry($dir) {
   for ($i = 0; $i -lt 10; $i++) {
-    cmd /d /c "rmdir /s /q `"$dir`"" 2>$null
+    # Hata çıktısı cmd içinde atılır: PowerShell'e ulaşırsa 'Stop' ayarı ilk hatada betiği durdurur, yeniden denenmez
+    cmd /d /c "rmdir /s /q `"$dir`" >nul 2>&1"
     if (-not (Test-Path $dir)) { return $true }
     Start-Sleep -Seconds 1
   }
@@ -1072,7 +1077,7 @@ function Move-WithRetry($from, $to) {
 # Güncelleme tam değişim anında kesildiyse (elektrik, zorla kapatma) bir klasör "<ad>.eski" olarak kalmış olabilir.
 # Asıl klasör yoksa eskisi geri adlandırılır; böylece Atölye her durumda açılır.
 function Repair-Install {
-  foreach ($d in @('src', 'public', 'scripts', 'node_modules')) {
+  foreach ($d in @('src', 'public', 'scripts', 'chrome-eklentisi', 'node_modules')) {
     $cur = Join-Path $InstallDir $d
     if (-not (Test-Path $cur) -and (Test-Path "$cur.eski")) {
       try { Rename-Item -LiteralPath "$cur.eski" -NewName $d -ErrorAction Stop; Write-Warn "Yarım kalmış bir güncelleme onarıldı: $d geri yüklendi." } catch { }
@@ -1141,6 +1146,9 @@ function Test-NewVersionStarts {
 }
 
 function Update-PackageInstall {
+  # Tam pakette npm, paketle gelen runtime klasöründedir: PATH'e eklenir (yoksa aşağıdaki npm install "bulunamadı"
+  # diye durur ve bu, ağ engeli sanılır)
+  [void](Get-NodePath)
   $info = Read-PaketInfo $InstallDir
   $current = (Get-Content (Join-Path $InstallDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
   $repoWeb = ($RepoUrl -replace '\.git$', '')
@@ -1196,7 +1204,9 @@ function Update-PackageInstall {
     #    Bu adımda bir şey ters giderse çalışan sürüme hiç dokunulmamış olur.
     $stage = Join-Path $InstallDir '.guncelleme'
     $rootFiles = @('package.json', 'package-lock.json', 'atolye.ps1', 'README.md', 'LICENSE', '.env.example')
-    $dirs = @(@('src', 'public', 'scripts') | Where-Object { Test-Path (Join-Path $src $_) })
+    # chrome-eklentisi de yenilenir (yoksa Chrome eklentisi eski sürümde kalır); pakette olmayan klasör listeye girmez,
+    # kurulumda olmayan (eski sürüm) ise aşağıda yalnızca yerine konur
+    $dirs = @(@('src', 'public', 'scripts', 'chrome-eklentisi') | Where-Object { Test-Path (Join-Path $src $_) })
     if ($depsChanged) { $dirs += 'node_modules' }
     Write-Step 'Yeni sürüm hazırlanıyor (Atölye çalışmaya devam ediyor)…'
     try {
@@ -1442,7 +1452,15 @@ function Undo-Update {
     # 1.0 geçişinin değiştirdiği ayar dosyaları, eski sürüm kendi bildiği hâlleriyle açılsın diye yedekten geri konur
     # (Atölye kapalıyken, kod değişmeden önce; betik 1.0 kodunda durur). Hata geri dönüşü durdurmaz.
     $undo = Join-Path $InstallDir 'src\gecis\geri-al.mjs'
-    if (Test-Path $undo) { & node $undo $prev.version | ForEach-Object { Write-Ok $_ } }
+    if (Test-Path $undo) {
+      # Tam pakette tek Node kurulum klasöründeki runtime\node.exe'dir; PATH'te "node" olmayabilir. Atölye bu noktada
+      # durdurulmuştur: buradaki hata yakalanır ki geri dönüş yarıda kalmasın
+      try {
+        $node = Get-NodePath
+        if (-not $node) { throw 'Node.js bulunamadı' }
+        & $node $undo $prev.version | ForEach-Object { Write-Ok $_ }
+      } catch { Write-Warn "Geçiş öncesi ayarlar geri konamadı: $($_.Exception.Message). Geri dönüş sürüyor." }
+    }
     if ($isGit) {
       Push-Location $InstallDir
       try {
@@ -1459,7 +1477,8 @@ function Undo-Update {
         cmd /d /c 'npm install --no-audit --no-fund --loglevel=error'
       } finally { Pop-Location }
     } else {
-      foreach ($d in @('src', 'public', 'scripts', 'node_modules')) {
+      # Güncellemenin değiştirdiği klasörlerle aynı liste; önceki sürümde olmayan klasör (ör. chrome-eklentisi) atlanır
+      foreach ($d in @('src', 'public', 'scripts', 'chrome-eklentisi', 'node_modules')) {
         $saved = Join-Path $PrevDir $d
         if (-not (Test-Path $saved)) { continue }
         $cur = Join-Path $InstallDir $d
@@ -1606,6 +1625,9 @@ function Uninstall-Atolye {
 
   if ($canDelete) {
     Write-Step 'Kurulum klasörü siliniyor…'
+    # Komut kurulum klasörünün içinden çalıştırıldıysa (.\atolye.ps1 kaldir) Windows, içinde durulan klasörü silmez:
+    # önce geçici klasöre geçilir (PowerShell'in konumu ve sürecin çalışma klasörü ayrı tutulur; ikisi de değişir)
+    try { Set-Location $env:TEMP; [Environment]::CurrentDirectory = $env:TEMP } catch { }
     # rmdir, uzun node_modules yollarında Remove-Item'dan daha güvenilir
     if (Remove-DirWithRetry $full) { Write-Ok "Kurulum klasörü silindi: $full" }
     else { Write-Warn "Klasör tamamen silinemedi (açık bir dosya olabilir): $full — elle silebilirsiniz." }
@@ -1613,10 +1635,23 @@ function Uninstall-Atolye {
 
   # Kullanıcı verileri: yalnızca açıkça istenirse silinir (-Veriler ya da soruya "evet"). -Evet tek başına silmez;
   # yeniden kurulumda komutlar, yerel modeller ve klasörsüz sohbet dosyaları yerinde olur.
+  $wipe = [bool]$Veriler
   if (Test-Path $generalDir) {
     $wipe = $Veriler -or (-not $Evet -and (Confirm-Yes "Kişisel verileriniz de silinsin mi? (${generalDir}: klasörsüz sohbet dosyaları, öğrettiğiniz komutlar, yerel model listesi, eklediğiniz dosyalar)" $false))
     if ($wipe) { if (Remove-DirWithRetry $generalDir) { Write-Ok "Silindi: $generalDir" } }
     else { Write-Host "  Kişisel verileriniz korundu: $generalDir (silmek için: kaldir -Veriler)" -ForegroundColor Gray }
+  }
+  # Masaüstü penceresinin tarayıcı profili (çerezler, yerel depolama, önbellek; bkz. src\masaustu\Atolye.cs) kurulum
+  # klasörünün dışında durur ve kişisel veridir: yalnızca veriler silinirken kaldırılır. Silinemezse kaldırma durmaz
+  # (pencere yukarıda kapatıldı; WebView2 süreçleri klasörü birkaç saniye daha tutabilir, bu yüzden yeniden denenir).
+  if ($wipe -and $env:LOCALAPPDATA) {
+    $profileDir = Join-Path $env:LOCALAPPDATA 'Atolye-masaustu'
+    try {
+      if (Test-Path $profileDir) {
+        if (Remove-DirWithRetry $profileDir) { Write-Ok "Silindi: $profileDir" }
+        else { Write-Warn "Masaüstü penceresinin verileri silinemedi (açık bir dosya olabilir): $profileDir — elle silebilirsiniz." }
+      }
+    } catch { Write-Warn "Masaüstü penceresinin verileri silinemedi: $profileDir — elle silebilirsiniz." }
   }
 
   Write-Host ''

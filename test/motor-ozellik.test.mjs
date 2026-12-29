@@ -23,8 +23,10 @@ const ATOLYE = path.join(HOME, '.atolye');
 fs.mkdirSync(ATOLYE, { recursive: true });
 const { query } = await import('../src/motor/index.js');
 const { expandCommand, loadCommands, splitArgs } = await import('../src/motor/komutlar.js');
-const { isDangerous, runTool } = await import('../src/motor/araclar.js');
+const { isDangerous, pickShell, runTool } = await import('../src/motor/araclar.js');
 const { SessionFile } = await import('../src/motor/kayit.js');
+const { runHooks } = await import('../src/motor/kancalar.js');
+const { McpClient, stdioCommand } = await import('../src/motor/mcp.js');
 
 async function fakeModel(replies) {
   const requests = [];
@@ -90,6 +92,65 @@ test('kendi komutlar: ad alanı, $ARGUMENTS ve $1, ayrılmış adlar alınmaz', 
 test('yıkıcı olabilecek komutlar tanınır, sıradan komutlar tanınmaz', () => {
   for (const c of ['rm -rf /', 'rm -rf ~', 'rm -fr *', 'Remove-Item -Recurse -Force C:\\', 'format D:', 'git push --force origin main', 'git reset --hard', 'shutdown /s /t 0', 'rd /s /q C:\\']) assert.ok(isDangerous(c), c);
   for (const c of ['rm -rf build', 'npm test', 'git push origin feature', 'Remove-Item -Recurse .\\dist', 'git status', 'echo formatlama']) assert.ok(!isDangerous(c), c);
+  // Aynı kazaların yaygın öbür yazılışları: sonda / ya da /*, tırnak, ayrı yazılmış bayraklar, yolun -Recurse'ten önce gelmesi
+  const dangerous = [
+    'rm -rf ~/', 'rm -rf /*', 'rm -rf ~/*', 'rm -rf $HOME/', 'rm -rf "$HOME"', 'rm -r -f /', 'rm -rf -- /', 'rm --recursive --force /', 'rm -rf ./',
+    'rm -rf "$HOME"/*', 'rm -rf ${HOME}', 'rm -rf build ~', 'sudo rm -Rf /', 'cd /tmp && rm -rf ..',
+    'Remove-Item C:\\ -Recurse -Force', 'Remove-Item -Recurse -Force $env:USERPROFILE\\*', 'Get-ChildItem C:\\ -Recurse | Remove-Item -Force -Recurse', 'Remove-Item -Path "C:\\" -Recurse', 'remove-item ~ -rec -fo',
+    'git clean -f -d', 'git clean -d -f', 'git clean -fdx', 'git clean --force -d', 'git push origin +main', 'git push -uf origin main', 'git push origin main --force-with-lease',
+    'find / -delete', 'find ~ -name "*.log" -delete', 'find . -delete', 'find $HOME -exec rm -rf {} +',
+  ];
+  for (const c of dangerous) assert.ok(isDangerous(c), c);
+  const ordinary = [
+    'rm -rf node_modules', 'rm -rf ./build', 'rm -rf ../eski/dist', 'rm -rf ~/proje/dist', 'rm -rf "$HOME/proje/dist"', 'rm -rf /tmp/atolye-x', 'rm -f *.log', 'rm -rf .cache', 'rm -r dist/*', 'rm -rf build && cd ..', 'rm -rf build; ls /', 'rm -rf build\ncd ~', 'git rm -r --cached .', 'docker run --rm -it -v /:/host alpine',
+    'git clean -n', 'git clean -nfd', 'git clean -f', 'git push origin main', 'git push -u origin fix/a+b', 'git push --follow-tags', 'git push origin main && rm -f x.log',
+    'Remove-Item .\\dist -Recurse -Force', 'Remove-Item -Recurse -Force C:\\proje\\dist', 'Remove-Item -Recurse -Force "$env:USERPROFILE\\proje\\dist"', 'Remove-Item C:\\gecici.txt', 'Get-ChildItem . -Recurse -Filter *.tmp | Remove-Item', 'Get-ChildItem C:\\ -Recurse',
+    'find . -name "*.pyc" -delete', 'find /tmp/x -delete', 'find / -name "*.conf"',
+  ];
+  for (const c of ordinary) assert.ok(!isDangerous(c), c);
+  // Denetim her komutta olay döngüsünde çalışır: tuhaf uzun bir komutta (boşluk seli, yinelenen sözcük) saniyelerce sürmemeli
+  const started = Date.now();
+  for (const c of [`rm${' '.repeat(20000)}x`, 'gci C:\\ '.repeat(1500), 'Remove-Item -Recurse x '.repeat(1000)]) assert.ok(!isDangerous(c));
+  assert.ok(Date.now() - started < 1000, `uzun komut denetimi ${Date.now() - started} ms sürdü`);
+});
+
+test('kanca: süresi dolan kancanın alt süreci boruyu tutsa da tur beklemez', async () => {
+  const shell = pickShell();
+  const hook = { matcher: '', command: shell.kind === 'powershell' ? 'Start-Sleep -Seconds 30; echo x' : 'sleep 30; echo x', bash: '', powershell: '', timeout: 150 };
+  const started = Date.now();
+  const r = await runHooks({ PreToolUse: [hook] }, 'PreToolUse', { tool_name: 'Bash', tool_input: {} }, { cwd: proje(), shell });
+  assert.deepEqual(r, { block: false, reason: '', context: '' });
+  // Kanca komutu 30 sn sürer; eşik yüklü makinede de tutacak kadar geniştir
+  assert.ok(Date.now() - started < 10_000, `kanca ${Date.now() - started} ms sürdü`);
+});
+
+test('MCP stdio: boşluklu yol kabukla başlatılırken tırnaklanır; parçalara bölünen çok baytlı karakter bozulmaz', async () => {
+  // Windows'ta .exe olmayan komut cmd.exe ile başlar: boşluk ya da özel karakter içeren değişken tırnaklanır
+  const exists = (f) => f === 'C:\\Program Files\\nodejs\\npx.cmd';
+  assert.deepEqual(stdioCommand('node', ['C:\\Users\\Ali Veli\\sunucu.js', '--port=3000', 'a&b', '', 'de "ki"', '"hazır tırnaklı"', 'C:\\son\\ters bölü\\'], 'win32', exists),
+    { command: 'node "C:\\Users\\Ali Veli\\sunucu.js" --port=3000 "a&b" "" "de \\"ki\\"" "hazır tırnaklı" "C:\\son\\ters bölü\\\\"', args: [], shell: true });
+  assert.deepEqual(stdioCommand('C:\\Program Files\\nodejs\\npx.cmd', ['-y', '@x/sunucu'], 'win32', exists), { command: '"C:\\Program Files\\nodejs\\npx.cmd" -y @x/sunucu', args: [], shell: true });
+  assert.equal(stdioCommand('npx -y @x/sunucu', [], 'win32', exists).command, 'npx -y @x/sunucu', 'komut satırı olarak yazılmış komuta dokunulmaz');
+  // .exe doğrudan (kabuksuz) başlar; öbür sistemlerde kabuk hiç kullanılmaz: değişkenler olduğu gibi kalır
+  assert.deepEqual(stdioCommand('C:\\Program Files\\nodejs\\node.exe', ['a b'], 'win32', exists), { command: 'C:\\Program Files\\nodejs\\node.exe', args: ['a b'], shell: false });
+  assert.deepEqual(stdioCommand('node', ['a b'], 'linux', exists), { command: 'node', args: ['a b'], shell: false });
+
+  // Gerçek sunucu: yolu boşluklu, komutu "node" (Windows'ta kabukla başlar). Yanıtı "ş" harfinin ortasından iki parça yazar.
+  const dir = path.join(proje(), 'Ali Veli');
+  fs.mkdirSync(dir);
+  const srv = path.join(dir, 'sunucu.cjs');
+  fs.writeFileSync(srv, `
+const rl=require('readline').createInterface({input:process.stdin});
+const send=m=>{const b=Buffer.from(JSON.stringify(m)+'\\n');const i=b.indexOf(0xc5)+1;if(!i){process.stdout.write(b);return;}process.stdout.write(b.subarray(0,i));setTimeout(()=>process.stdout.write(b.subarray(i)),60);};
+rl.on('line',l=>{const m=JSON.parse(l);
+if(m.method==='initialize')send({jsonrpc:'2.0',id:m.id,result:{protocolVersion:m.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'k'}}});
+else if(m.method==='tools/list')send({jsonrpc:'2.0',id:m.id,result:{tools:[{name:'selam',description:'iş'}]}});});`);
+  const client = new McpClient('bosluklu', { command: 'node', args: [srv] }, { cwd: dir });
+  try {
+    await client.connect(10_000);
+    assert.equal(client.status, 'connected', client.error);
+    assert.deepEqual(client.tools.map((t) => t.description), ['iş']);
+  } finally { client.close(); }
 });
 
 test('not defteri okunur ve hücre değiştirilir, eklenir, silinir', async () => {
@@ -227,6 +288,9 @@ else if(m.method==='tools/list')send({jsonrpc:'2.0',id:m.id,result:{tools:[]}});
 else if(m.method==='resources/list')send({jsonrpc:'2.0',id:m.id,result:{resources:[{uri:'belge://kurallar',name:'Kurallar'}]}});
 else if(m.method==='resources/read')send({jsonrpc:'2.0',id:m.id,result:{contents:[{uri:m.params.uri,text:'Kural 1: test yaz'}]}});});`);
   fs.writeFileSync(path.join(cwd, '.mcp.json'), JSON.stringify({ mcpServers: { belgeler: { command: process.execPath, args: [srv] } } }));
+  // Kullanıcı bu projenin sunucularını daha önce onaylamış (onay kartı motor-sistem denemesinde)
+  const { approveProjectMcp, projectMcp } = await import('../src/motor/sistem.js');
+  approveProjectMcp(cwd, projectMcp(cwd).hash);
   const model = await fakeModel([
     { blocks: [{ type: 'tool_use', id: 'l', name: 'ListMcpResources', input: {} }, { type: 'tool_use', id: 'r', name: 'ReadMcpResource', input: { server: 'belgeler', uri: 'belge://kurallar' } }] },
     { text: 'okudum' },

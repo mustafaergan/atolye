@@ -637,6 +637,13 @@ export function skillPrompt(text, native = [], cwd = '', engine = 'copilot') {
   };
 }
 
+// İki yol aynı klasör mü: gerçek yollar karşılaştırılır (bağlantılar çözülür; klasör yoksa yazıldığı gibi), Windows ve
+// macOS'ta harf büyüklüğüne bakılmaz (C:\Skills\Rapor ile c:\skills\rapor aynı klasördür)
+const realDir = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+const sameDir = (a, b) => (process.platform === 'win32' || process.platform === 'darwin'
+  ? realDir(a).toLowerCase() === realDir(b).toLowerCase()
+  : realDir(a) === realDir(b));
+
 /** Klasördeki skill'i (ya da alt klasörlerindeki skill'leri) ekler; eklenenlerin adlarını döndürür */
 export function addSkill(dir) {
   const d = String(dir || '').trim();
@@ -654,7 +661,9 @@ export function addSkill(dir) {
     const ours = tracked.some((s) => s.name === info.name);
     // Kullanıcının kendi eklediği (Atölye'nin bilmediği) aynı adlı skill'in üzerine yazılmaz
     if (fs.existsSync(dest) && !ours) { if (sources.length === 1) throw fail('exists', { name: info.name }); continue; }
-    if (path.resolve(src) !== path.resolve(dest)) {
+    // Kurulu skill klasörünün kendisi yeniden eklenirse (yol yalnızca harf büyüklüğüyle farklı yazılmış olsa da)
+    // dokunulmaz: hedef silinince kaynak da silinmiş olur ve skill kaybolur
+    if (!sameDir(src, dest)) {
       fs.rmSync(dest, { recursive: true, force: true });
       klasorKopyala(src, dest, { filter: (p) => !/[\\/](node_modules|\.git)([\\/]|$)/.test(p) });
     }

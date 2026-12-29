@@ -33,8 +33,11 @@ $root = $inbox.Parent
 function Find-Folder($name) {
   $n = ([string]$name).Trim()
   if (-not $n) { return $inbox }
-  if ($n -match '^(g[öo]nderil|sent)') { return $ns.GetDefaultFolder(5) }
-  if ($n -match '^(gelen|inbox)$') { return $inbox }
+  # -match Windows'un diline göre harf eşler: Türkçe Windows'ta "Inbox" (büyük I) "inbox" ile eşleşmez. Bu yüzden dilden
+  # bağımsız karşılaştırılır; ı ve İ ayrıca yazılır. "Gelen Kutusu" da kabul edilir (Graph yolundaki gibi).
+  $any = 'IgnoreCase, CultureInvariant'
+  if ([regex]::IsMatch($n, '^(g[öo]nder[iıİ]l|sent)', $any)) { return $ns.GetDefaultFolder(5) }
+  if ([regex]::IsMatch($n, '^(gelen(\s+kutusu)?|[iıİ]nbox)$', $any)) { return $inbox }
   $parts = $n -split '[\\/]' | Where-Object { $_ }
   if ($parts.Count -gt 1) {
     $f = $root

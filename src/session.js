@@ -12,6 +12,9 @@
 import { DB_WRITE_TOOL, EDIT_TOOLS, dbWriteDenyMessage, denyMessage, validWork } from './workmode.js';
 import { localEnv, skillCommands } from './settings.js';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { query } from './motor/index.js';
 import { msg } from './messages.js';
 import * as izinler from './izinler.js';
@@ -32,6 +35,34 @@ function allowanceGroup(toolName) {
   if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(toolName)) return 'edits';
   if (/^(Bash|PowerShell)$/.test(toolName)) return 'shell';
   return toolName;
+}
+
+// Çalışma klasörünün dışındaki yol: grup onayı ("tüm düzenlemelere izin ver") dışarıyı kapsamaz. Dışarıdaki bir yolun
+// kartında "hep izin ver" yalnızca o klasörü (ve altını) kapsar; kayıt aynı kümede "dis|okuma ya da yazma|klasör" olarak
+// durur. Yazma onayı o klasörde okumayı da kapsar, okuma onayı yazmayı kapsamaz.
+const OUTSIDE = 'dis|';
+const outsideKinds = (toolName) => (allowanceGroup(toolName) === 'edits' ? ['yazma'] : ['okuma', 'yazma']);
+const within = (dir, target) => { const rel = path.relative(dir, target); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+/** Yolun bağlantıları (symlink, junction) çözülmüş hâli; henüz olmayan dosyada var olan en yakın üst klasör çözülür */
+function realOf(p) {
+  const abs = path.resolve(String(p));
+  let rest = '';
+  for (let cur = abs; ;) {
+    try { return path.join(fs.realpathSync(cur), rest); } catch { /* yok ya da çözülemiyor: üst klasöre bakılır */ }
+    const up = path.dirname(cur);
+    if (up === cur) return abs;
+    rest = path.join(path.basename(cur), rest);
+    cur = up;
+  }
+}
+/**
+ * Dışarıdaki yol için "bu klasöre hep izin ver" denebilecek klasör: yol klasörse kendisi, dosyaysa içinde durduğu klasör.
+ * Sürücünün kökü, ev klasörü ve onun üstleri için null (onay bütün diski ya da ~/.ssh gibi yerleri de kapsardı).
+ */
+function outsideDir(real) {
+  let dir = path.dirname(real);
+  try { if (fs.statSync(real).isDirectory()) dir = real; } catch { /* henüz yok: dosya sayılır */ }
+  return path.dirname(dir) === dir || within(dir, realOf(os.homedir())) ? null : dir;
 }
 
 // Klasörsüz sohbet: çalışma klasörü boş, ayrı bir klasördür; Claude'un projede dosya aramaya kalkmaması için
@@ -406,12 +437,16 @@ export class AgentSession {
       try { izinler.add(decision.remember); } catch { /* geçersiz kural ya da dolu liste */ }
     }
 
-    if (decision.always && decision.behavior === 'allow' && !NEVER_ALWAYS.has(toolName)) {
+    // Yıkıcı olabilecek komut (guarded) grup onayı vermez; bekleyen böyle bir istek de grup onayıyla kapanmaz. Dışarıdaki
+    // yolun onayı yalnızca o klasör içindir (p.dir); onay sunulmayan klasörde (p.outside ama p.dir yok) kalıcı onay olmaz.
+    if (decision.always && decision.behavior === 'allow' && !NEVER_ALWAYS.has(toolName) && !p.guarded && (!p.outside || p.dir)) {
       const group = allowanceGroup(toolName);
-      this.allowed.add(group);
-      // Aynı gruptan bekleyen diğer istekleri de onayla (paralel araç çağrıları)
+      this.allowed.add(p.dir ? `${OUTSIDE}${outsideKinds(toolName)[0]}|${p.dir}` : group);
+      // Onayın kapsadığı bekleyen diğer istekleri de onayla (paralel araç çağrıları): içeride aynı gruptakiler,
+      // dışarıda aynı klasördekiler
       for (const [otherId, other] of this.pending) {
-        if (allowanceGroup(other.toolName) !== group) continue;
+        if (other.guarded || Boolean(other.outside) !== Boolean(p.dir)) continue;
+        if (p.dir ? !this.#outsideAllowed(other.toolName, other.outside) : allowanceGroup(other.toolName) !== group) continue;
         this.pending.delete(otherId);
         other.resolve({ behavior: 'allow', updatedInput: other.input });
         this.emit({ type: 'permission_resolved', id: otherId, behavior: 'allow', always: true });
@@ -432,11 +467,17 @@ export class AgentSession {
     if (this.work !== 'agent' && EDIT_TOOLS.has(toolName)) return Promise.resolve({ behavior: 'deny', message: denyMessage(this.work) });
     // Veritabanında değişiklik de yalnızca Agent kipinde yapılır
     if (this.work !== 'agent' && DB_WRITE_TOOL.test(toolName)) return Promise.resolve({ behavior: 'deny', message: dbWriteDenyMessage(this.work) });
-    if (!NEVER_ALWAYS.has(toolName) && this.allowed.has(allowanceGroup(toolName)))
+    // Motorun gerekçeyle sorduğu istekler grup onayının ("tüm komutlara / düzenlemelere izin ver") kapsamına girmez:
+    // - Yıkıcı olabilecek komut (guarded): her seferinde sorulur, kartında "hep izin ver" sunulmaz.
+    // - Çalışma klasörünün dışındaki yol: yalnızca daha önce "bu klasöre hep izin ver" denmiş klasörün içi sorulmaz.
+    const guarded = Boolean(decisionReason) && !blockedPath;
+    const outside = blockedPath ? realOf(blockedPath) : null;
+    const dir = outside ? outsideDir(outside) : null;
+    if (!guarded && !NEVER_ALWAYS.has(toolName) && (outside ? this.#outsideAllowed(toolName, outside) : this.allowed.has(allowanceGroup(toolName))))
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     // Kalıcı izin listesi (Ayarlar > İzinler): kullanıcının "hep izin ver" dediği komut başlangıçları sorulmaz
     const shell = allowanceGroup(toolName) === 'shell';
-    if (shell && izinler.allows(input?.command)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    if (shell && !guarded && izinler.allows(input?.command)) return Promise.resolve({ behavior: 'allow', updatedInput: input });
 
     const id = randomUUID();
     return new Promise((resolve) => {
@@ -448,11 +489,14 @@ export class AgentSession {
         title,
         blockedPath,
         decisionReason,
-        canAlways: !NEVER_ALWAYS.has(toolName),
-        alwaysGroup: allowanceGroup(toolName),
-        ...(shell && izinler.suggest(input?.command) ? { rememberHint: izinler.suggest(input.command) } : {}),
+        canAlways: !guarded && !NEVER_ALWAYS.has(toolName) && (!outside || Boolean(dir)),
+        alwaysGroup: outside ? 'outside' : allowanceGroup(toolName),
+        ...(dir ? { alwaysDir: dir } : {}),
+        // Yıkıcı olabilecek komut: kullanıcı başında değilken (zamanlanmış iş) kendiliğinden onaylanmaz; bkz. jobs.js
+        ...(guarded && !NEVER_ALWAYS.has(toolName) ? { danger: true } : {}),
+        ...(shell && !guarded && izinler.suggest(input?.command) ? { rememberHint: izinler.suggest(input.command) } : {}),
       };
-      this.pending.set(id, { resolve, toolName, input, ev });
+      this.pending.set(id, { resolve, toolName, input, guarded, outside, dir, ev });
       signal?.addEventListener('abort', () => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
@@ -461,6 +505,16 @@ export class AgentSession {
       });
       this.emit(ev);
     });
+  }
+
+  /** Dışarıdaki yol (bağlantıları çözülmüş), daha önce "bu klasöre hep izin ver" denmiş bir klasörün içinde mi */
+  #outsideAllowed(toolName, real) {
+    const prefixes = outsideKinds(toolName).map((kind) => `${OUTSIDE}${kind}|`);
+    for (const key of this.allowed) {
+      const prefix = prefixes.find((x) => key.startsWith(x));
+      if (prefix && within(key.slice(prefix.length), real)) return true;
+    }
+    return false;
   }
 
   #cancelPending(message, interrupt = false) {

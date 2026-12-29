@@ -604,3 +604,57 @@ test('tur sürerken kapanan Copilot yeniden başlatılır: tur hatayla biter, ay
   assert.ok(!events.some((e) => e.type === 'session_ended'));
   s.close();
 });
+
+// Sahte ajanın "mcp araçları" turu: türü "other" olan üç araç çağrısı (m1 ve m2 aynı araç, m3 başka araç); seçenekler
+// "hep" olanlar başta sıralanır ve seçilen seçenek aracın sonucuna yazılır
+const chosen = (events) => ['m1', 'm2', 'm3'].map((id) => toolResults(events).find((r) => r.tool_use_id === id)?.content);
+
+test('izin cevabı öncelik sırasıyla seçilir: ajan "hep" seçeneklerini başa yazsa da tek seferlik izin ya da ret kalıcıya dönmez', async () => {
+  const a = run(() => ({ behavior: 'allow' }));
+  a.s.send('mcp araçları');
+  await until(() => sdk(a.events, 'result').length);
+  assert.deepEqual(chosen(a.events), ['seçilen: izin', 'seçilen: izin', 'seçilen: izin'], '"İzin ver" tek seferlik seçenekle cevaplanır');
+  assert.equal(a.events.filter((e) => e.type === 'permission').length, 3, 'tek seferlik izin sonraki işlemi onaylamaz');
+  a.s.close();
+
+  const b = run(() => ({ behavior: 'deny' }));
+  b.s.send('mcp araçları');
+  await until(() => sdk(b.events, 'result').length);
+  assert.deepEqual(chosen(b.events), ['seçilen: red', 'seçilen: red', 'seçilen: red'], '"Reddet" tek seferlik retle cevaplanır');
+  b.s.close();
+});
+
+test('"hep izin ver" türü belli olmayan araçta (MCP) araç başına hatırlanır: aynı araç sorulmaz, başka araç yine sorulur', async () => {
+  const { s, events } = run((e) => ({ behavior: 'allow', always: e.toolName === 'jira_search_issues' }));
+  s.send('mcp araçları');
+  await until(() => sdk(events, 'result').length);
+  assert.deepEqual(events.filter((e) => e.type === 'permission').map((e) => [e.toolName, e.alwaysGroup]),
+    [['jira_search_issues', 'other:jira_search_issues'], ['jira_delete_issue', 'other:jira_delete_issue']], 'aynı araç ikinci kez sorulmaz; silme aracı sorulur');
+  assert.deepEqual(chosen(events), ['seçilen: izin', 'seçilen: izin', 'seçilen: izin']);
+  s.close();
+});
+
+test('kapanmış ajana yazma hatası yakalanır (yakalanmayan akış hatası sunucuyu kapatırdı)', async () => {
+  const { AcpConnection } = await import('../src/copilot.js');
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const child = Object.assign(new EventEmitter(), { pid: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  const conn = new AcpConnection(child, { onRequest: () => ({}), onNotification: () => {} });
+  // Süreç kapandıktan sonra, 'exit' gelmeden yapılan yazma: Windows'ta çoğunlukla EOF, diğerlerinde EPIPE
+  assert.doesNotThrow(() => child.stdin.emit('error', Object.assign(new Error('write EOF'), { code: 'EOF' })));
+  assert.doesNotThrow(() => conn.notify('session/cancel', { sessionId: 'x' }));
+});
+
+test('oturum yüklenirken kapanan Copilot: yerel kopyası olan oturumda da hata ve oturumun bittiği bildirilir', async () => {
+  const events = [];
+  const s = new CopilotSession({ cwd, resume: 'cok-1', skipReplay: true, emit: (e) => events.push(e) });
+  s.start();
+  s.send('merhaba'); // oturum hazır olunca gönderilmek üzere bekleyen mesaj
+  await until(() => events.some((e) => e.type === 'session_ended'));
+  await new Promise((r) => setTimeout(r, 50)); // yüklemenin yarım kalan parçaları sonradan da gelmemeli
+  assert.equal(events.filter((e) => e.type === 'session_ended').length, 1);
+  assert.deepEqual(events.filter((e) => e.type === 'error').map((e) => e.message), ['Copilot CLI beklenmedik şekilde kapandı']);
+  assert.deepEqual(events.filter((e) => e.type === 'busy').map((e) => e.busy), [true, false], 'meşgul göstergesi kalmaz');
+  assert.ok(!events.some((e) => e.type === 'user_prompt' || e.type === 'sdk'), 'yarım yüklenen eski konuşma ekrana gelmez');
+  assert.equal(s.closed, true);
+});

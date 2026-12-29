@@ -669,7 +669,12 @@ update_atolye() {
     printf '{"version":"%s","commit":"%s","tarih":"%s"}\n' "$old_ver" "$before" "$(date '+%Y-%m-%dT%H:%M:%S')" > "$PREV_FILE"
     ok "Güncellendi: ${before:0:7} → ${after:0:7}"
   else
-    update_from_archive || return 1
+    # 2: zaten güncel, hiçbir şey değişmedi. Çalışan Atölye durdurulup yeniden başlatılmaz (açık oturumlar ve süren
+    # işler boş yere kesilmesin)
+    local rc=0
+    update_from_archive || rc=$?
+    [ "$rc" = 2 ] && return 0
+    [ "$rc" = 0 ] || return 1
   fi
   new_ver="$(ver_of "$INSTALL_DIR")"
   install_env
@@ -749,6 +754,7 @@ ver_of() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/
 
 # Arşivle kurulmuşsa: son sürüm geçici klasöre indirilir; uygulama dosyaları yedeklenip yenileriyle değiştirilir,
 # paketler kurulamazsa yedek geri konur. .env, node_modules ve kişisel ayar dosyaları korunur.
+# Dönüş: 0 güncellendi, 2 zaten güncel (çağıran sunucuyu yeniden başlatmaz).
 update_from_archive() {
   local tmp backup current latest item
   current="$(ver_of "$INSTALL_DIR")"
@@ -756,7 +762,7 @@ update_from_archive() {
   step 'Son sürüm indiriliyor…'
   if ! download_archive "$tmp/yeni" || ! is_atolye_dir "$tmp/yeni"; then rm -rf "$tmp"; die "Son sürüm indirilemedi${DL_ERR:+ ($DL_ERR)}. Ağ GitHub'a izin vermiyor olabilir (Ayarlar > Proxy); çalışan sürüme dokunulmadı."; fi
   latest="$(ver_of "$tmp/yeni")"
-  if [ "$latest" = "$current" ] && [ "${ATOLYE_ZORLA:-}" != 1 ]; then rm -rf "$tmp"; ok "Zaten güncel ($current)"; return 0; fi
+  if [ "$latest" = "$current" ] && [ "${ATOLYE_ZORLA:-}" != 1 ]; then rm -rf "$tmp"; ok "Zaten güncel ($current)"; return 2; fi
   touch "$UPDATE_LOCK"
   step "Güncelleniyor: $current → $latest"
   # Eski dosyalar .onceki-surum altında kalır: yeni sürüm açılmazsa ya da "geri-don" ile dönülür (bir sonraki güncellemeye kadar)

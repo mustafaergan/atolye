@@ -23,7 +23,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rawUrl = (branch) => `https://raw.githubusercontent.com/mustafaergan/atolye/${branch}/package.json`;
 const apiUrl = (branch) => `https://api.github.com/repos/mustafaergan/atolye/contents/package.json?ref=${branch}`;
 const CACHE_MS = 24 * 60 * 60 * 1000; // günde bir kez
+// Denetlenemediyse (oturum açılırken ya da uykudan uyanınca ağ henüz yoktur) sonuç yalnızca kısa süre tutulur: bir gün
+// tutulsaydı otomatik güncelleme ve arayüz ertesi sabaha kadar "güncelleme yok" görürdü
+const FAIL_CACHE_MS = 10 * 60 * 1000;
 let cache = null;
+let lastFailLine = ''; // kayda en son yazılan "okunamadı" satırı
 
 const readPkg = (root = ROOT) => JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 
@@ -126,7 +130,7 @@ export async function checkUpdate({ force = false } = {}) {
   const prev = previousVersion();
   const base = { current, latest: null, available: false, how, canApply: canApply(), branch, previous: prev && prev !== current ? prev : null, rolledBack: rolledBackVersion() || null };
   if (process.env.ATOLYE_UPDATE_CHECK === '0' || storeMu()) return base;
-  if (!force && cache && Date.now() - cache.at < CACHE_MS) return { ...base, ...cache.value };
+  if (!force && cache && Date.now() - cache.at < cache.ttl) return { ...base, ...cache.value };
   let value = {};
   try {
     try {
@@ -159,8 +163,13 @@ export async function checkUpdate({ force = false } = {}) {
     // Okunamadıysa nedeni arayüze ve kayıtlara verilir (ör. şirket ağı GitHub'a doğrudan çıkışa izin vermiyor)
     if (!value.latest && errors.length) value = { reason: errors.join(' | ').slice(0, 300) };
   } catch { /* ağ yok / engelli: bildirim gösterilmez */ }
-  cache = { at: Date.now(), value };
-  console.log(`[güncelleme] kurulu ${current}, depodaki ${value.latest || `okunamadı${value.reason ? ` (${value.reason})` : ''}`}${branch !== 'main' ? ` (dal: ${branch})` : ''}`);
+  // Sürüm okunduysa bir gün, okunamadıysa kısa süre geçerli (bkz. FAIL_CACHE_MS)
+  cache = { at: Date.now(), ttl: value.latest ? CACHE_MS : FAIL_CACHE_MS, value };
+  const line = `[güncelleme] kurulu ${current}, depodaki ${value.latest || `okunamadı${value.reason ? ` (${value.reason})` : ''}`}${branch !== 'main' ? ` (dal: ${branch})` : ''}`;
+  // Okunamayan denetim kısa aralıkla yinelenir (ağ GitHub'a hiç izin vermiyorsa gün boyu): aynı satır kayıtları
+  // doldurmasın diye yalnızca neden değişince ya da denetim elle / günlük yapıldığında yazılır
+  if (value.latest || force || line !== lastFailLine) console.log(line);
+  lastFailLine = value.latest ? '' : line;
   return { ...base, ...value };
 }
 /** Testler için: önbelleği boşaltır */

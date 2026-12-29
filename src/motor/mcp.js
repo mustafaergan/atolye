@@ -9,6 +9,7 @@
 // Atölye yerel motoru: MCP istemcisi (Outlook, Teams, Jira, tarayıcı vb. araç sunucuları).
 // Desteklenen bağlantılar: stdio (satır satır JSON-RPC) ve HTTP (streamable: JSON ya da SSE yanıt).
 // Araçlar modele "mcp__<sunucu>__<araç>" adıyla verilir.
+import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { sseEvents } from './model.js';
 
@@ -25,14 +26,40 @@ export function parseMcpToolName(name) {
   return m ? { server: m[1], tool: m[2] } : null;
 }
 
+/** cmd.exe'ye verilen bağımsız değişken: boşluk ya da kabuk özel karakteri içeriyorsa çift tırnağa alınır */
+function winShellArg(arg) {
+  const s = String(arg);
+  if (/^".*"$/.test(s)) return s; // kullanıcı kendi tırnaklamış: dokunulmaz
+  if (s && !/[\s"&|<>^()]/.test(s)) return s;
+  // İçteki tırnak ve tırnaktan önceki ters bölüler, programların değişken ayrıştırma kuralıyla (\") kaçırılır
+  return `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+}
+
+/**
+ * stdio sunucusunun başlatma biçimi: { command, args, shell }. Windows'ta .exe olmayan komutlar (npx.cmd, node, uvx …)
+ * kabukla (cmd.exe) başlar; kabuk değişkenleri tırnaklamadan birleştirir, bu yüzden boşluklu bir yol ("C:\Users\Ali
+ * Veli\sunucu.js") parçalanır ve sunucu açılmadan kapanırdı. Değişkenler burada tırnaklanıp tek komut satırı yapılır.
+ */
+export function stdioCommand(command, args = [], platform = process.platform, exists = fs.existsSync) {
+  if (platform !== 'win32' || typeof command !== 'string' || /\.(exe|com)$/i.test(command)) return { command, args, shell: false };
+  // Boşluklu yol olarak verilmiş komut da (C:\Program Files\nodejs\npx.cmd) tırnaklanır; "npx -y paket" gibi yazılmış
+  // komut satırına dokunulmaz
+  const cmd = /\s/.test(command) && !command.startsWith('"') && exists(command) ? `"${command}"` : command;
+  return { command: [cmd, ...args.map(winShellArg)].join(' '), args: [], shell: true };
+}
+
 class StdioTransport {
   constructor({ command, args = [], env = {}, cwd, baseEnv }) {
-    this.child = spawn(command, args, { cwd, env: { ...(baseEnv || process.env), ...env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' && !/\.(exe|com)$/i.test(command) });
+    const run = stdioCommand(command, args);
+    this.child = spawn(run.command, run.args, { cwd, env: { ...(baseEnv || process.env), ...env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: run.shell });
     this.onMessage = () => {};
     this.onClose = () => {};
     let buf = '';
+    // UTF-8 çözücüyle okunur: parça parça toString() ile iki boru parçasına bölünen çok baytlı karakter JSON'u bozardı
+    this.child.stdout.setEncoding('utf8');
+    this.child.stderr.setEncoding('utf8');
     this.child.stdout.on('data', (d) => {
-      buf += d.toString();
+      buf += d;
       let at;
       while ((at = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, at).trim();

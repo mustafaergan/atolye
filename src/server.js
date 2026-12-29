@@ -44,7 +44,7 @@ import { buildReport, readReport, scheduleReport, writeReport } from './gecis/on
 import * as repo from './repo.js';
 import { recentLog } from './log.js';
 import { oneShot, shortTitle } from './title.js';
-import { attachDir, KEEP_DAYS, saveAttachments } from './attachments.js';
+import { attachDir, KEEP_DAYS, MAX_FILE_BYTES, saveAttachments } from './attachments.js';
 import * as transcript from './transcript.js';
 import { createFolder, userPlaces } from './places.js';
 import { fromCopilotEvents, localSummary, transcriptText } from './handoff.js';
@@ -84,6 +84,14 @@ const GENERAL_DIR = path.join(os.homedir(), '.atolye', 'genel');
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 // Açılışta ve oturum açılırken Windows'un PATH ayarı en çok bu sıklıkta yeniden okunur (bkz. ortam.js)
 const PATH_YENILEME_MS = 30_000;
+// Dosyalar JSON içinde base64 olarak gelir: n baytlık dosya 4/3 katı yer tutar
+const base64Size = (bytes) => Math.ceil(bytes * 4 / 3);
+// Sohbet soketinde kabul edilen en büyük mesaj: bir mesajla en fazla 10 dosya kaydedilir (attachments.js saveAttachments),
+// her biri en fazla MAX_FILE_BYTES; üstüne görseller ve metin için pay. ws'in varsayılanı (100 MiB) bundan küçüktür.
+const MAX_SEND_FILES = 10;
+const WS_MAX_PAYLOAD = base64Size(MAX_SEND_FILES * MAX_FILE_BYTES) + 64 * 1024 * 1024;
+// "Komut öğret" örnek belgeleri (commands.js: en fazla MAX_DOC_FILES dosya, her biri MAX_FILE_BYTES) ve tarif için pay
+const TEACH_BODY_LIMIT = base64Size(commands.MAX_DOC_FILES * MAX_FILE_BYTES) + 1024 * 1024;
 
 let tomcatExitHook = false;
 
@@ -144,7 +152,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       if (!stat?.isDirectory()) return msg(lang, 'Klasör bulunamadı: {dir}', { dir: job.cwd });
       if (job.codeDir && !(await fs.stat(job.codeDir).catch(() => null))?.isDirectory()) return msg(lang, 'Klasör bulunamadı: {dir}', { dir: job.codeDir });
       if (job.engine === 'copilot' && !(await detectCopilot()).available) return 'GitHub Copilot CLI bulunamadı.';
-      if (job.engine === 'yerel' && !settings.localConfig(job.local)) return 'Yerel model artık tanımlı değil (Ayarlar > Yerel LLM).';
+      // localConfig, kimliği bulamazsa ilk modele düşer: silinmiş modele bağlı iş sessizce başka bir modelle çalışıp
+      // komutunu ve verisini oraya göndermesin (akış adımındaki denetimle aynı)
+      if (job.engine === 'yerel' && settings.localConfig(job.local)?.id !== job.local) return 'Yerel model artık tanımlı değil (Ayarlar > Yerel LLM).';
       if (job.engine === 'claude') return 'Bu Atölye sürümünde Claude yok; işi yerel modele ya da Copilot\'a taşıyın.';
       return null;
     },
@@ -254,17 +264,32 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const isAllowedOrigin = (origin) =>
     !origin || origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+  // Tarayıcının başka bir sayfadan (başka site ya da bu bilgisayarda başka bir port) geldiğini bildirdiği istek.
+  // Bu başlıkları taşımayan istekler (curl, başlatıcı betikleri, testler, sunucudan sunucuya çağrılar), Atölye'nin kendi
+  // sayfasından gelenler ("same-origin") ve adres çubuğundan açılanlar ("none") geçer.
+  const fromOtherPage = (req) => !isAllowedOrigin(req.headers.origin) || ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']);
 
   app.use((req, res, next) => {
     if (!allowedHosts.has(req.headers.host)) return res.status(403).send('Forbidden host');
     if (req.method !== 'GET' && !isAllowedOrigin(req.headers.origin))
       return res.status(403).send('Forbidden origin');
+    // GET de yan etki yapar (ör. /api/fs/list?path=\\sunucu\paylaşım Windows'u o sunucuya bağlar): başka bir sayfanın
+    // <img> ya da bağlantıyla tetiklediği /api/ isteği de reddedilir (Express yolu büyük/küçük harf ayırmadan eşler)
+    if (req.path.toLowerCase().startsWith('/api/') && fromOtherPage(req)) return res.status(403).send('Forbidden origin');
+    // İkinci kat: arayüzdeki temizlik atlansa bile sayfa uzak görsel/ses/video yüklemez, form başka yere gönderilmez
+    // (yapay zekânın okuduğu içerik, adresine veri eklenmiş bir görselle bilgi sızdıramasın).
+    // frame-ancestors / X-Frame-Options: arayüz başka bir sayfanın içine gömülemez (izin kartlarına görünmez tıklatma).
+    // VS Code eklentisi arayüzü kendi webview'ındaki <iframe> içinde gösterir (sunucuyu ATOLYE_VSCODE=1 ile başlatır):
+    // yalnızca orada gömülmeye izin verilir.
+    const embedded = process.env.ATOLYE_VSCODE === '1';
+    res.setHeader('Content-Security-Policy', `img-src 'self' data: blob:; media-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'${embedded ? '' : "; frame-ancestors 'none'"}`);
+    if (!embedded) res.setHeader('X-Frame-Options', 'DENY');
     next();
   });
+  // "Komut öğret" örnek belgeleri JSON gövdesinde gelir ve genel sınırı aşar: bu iki uçta sınır belgelere göre geniştir
+  // (genel ayrıştırıcıdan önce kaydedilir; gövdeyi o okur, sonraki atlar)
+  app.use(['/api/commands/compile', '/api/commands/digest'], express.json({ limit: TEACH_BODY_LIMIT }));
   app.use(express.json({ limit: '25mb' }));
-  // Store paketi: sayfa dış adreslerden resim yüklemez, modelin cevabındaki markdown resmi dahil (gizlilik; bkz. dagitim.js).
-  // Arayüz o resimleri bağlantıya çevirir (app.js renderMarkdown); bu başlık kaçanı da engeller.
-  app.use((_req, res, next) => { if (storeMu()) res.setHeader('Content-Security-Policy', "img-src 'self' data: blob:"); next(); });
   // Güncellemeden sonra tarayıcının eski dosyaları göstermemesi için her seferinde doğrulat
   app.use(express.static(path.join(ROOT, 'public'), {
     setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
@@ -633,7 +658,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const out = [];
     for (const dir of dirs) {
       const list = await listSessions({ dir, limit: 300 }).catch(() => []);
-      for (const s of list) out.push({ id: s.sessionId, engine: 'yerel', cwd: s.cwd || dir, dir, lastModified: s.lastModified, size: s.fileSize || 0, title: s.customTitle || shortTitle(s.summary) || shortTitle(s.firstPrompt) || msg(lang, 'Adsız oturum') });
+      // local: oturumun açıldığı yerel model (arama sonucundan açılan oturum kendi modeliyle açılsın; bkz. search.js)
+      for (const s of list) out.push({ id: s.sessionId, engine: 'yerel', local: store.localModelOf(s.sessionId), cwd: s.cwd || dir, dir, lastModified: s.lastModified, size: s.fileSize || 0, title: s.customTitle || shortTitle(s.summary) || shortTitle(s.firstPrompt) || msg(lang, 'Adsız oturum') });
     }
     for (const s of store.get().copilotSessions) out.push({ id: s.id, engine: s.motor ? 'acp' : 'copilot', local: s.motor || null, cwd: s.cwd, lastModified: s.lastModified, size: transcript.size(s.id), title: s.title || msg(lang, 'Adsız oturum') });
     const seen = new Set();
@@ -688,10 +714,14 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (!res.headersSent) res.json({ ok: false, kod: err?.kod || 'hata', ayrinti: err?.kod ? err.ayrinti || '' : String(err?.message || err) });
   });
   const yedekDurumu = async () => { await belgeleriBul(); return { ...yedek.durum(), acilis: acilisKimligi, bosta: isIdle() }; };
-  // Geri yükleme için Atölye'nin kendini yeniden başlatması: oturumlar kapatılır, port bırakılır, yeni süreç başlatılır
+  // Atölye'nin kendini yeniden başlatması (geri yükleme ve kullanıcının "Yeniden başlat" düğmesi): oturumlar kapatılır
+  // (konuşmalar kayıtlı kalır), port bırakılır, yeni süreç ilk ortamla başlatılır (.env yeniden okunur)
   const yenidenBaslatilabilir = () => !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_YENIDEN_BASLAT !== '0';
-  const yenidenBaslat = () => {
-    console.log('[yedek] geri yükleme için Atölye yeniden başlatılıyor');
+  let yenidenBasliyor = false; // art arda iki istek iki yeni süreç başlatmasın
+  const yenidenBaslat = (kayit = '[yedek] geri yükleme için Atölye yeniden başlatılıyor') => {
+    if (yenidenBasliyor) return;
+    yenidenBasliyor = true;
+    console.log(kayit);
     kapanisBasliyor('yeniden-baslat');
     try { scheduler.stop(); } catch { /* kapanırken önemsiz */ }
     for (const e of [...manager.entries.values()]) { try { manager.close(e); } catch { /* kapanırken önemsiz */ } }
@@ -732,8 +762,20 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (!isIdle()) throw yedekKodu('calisan-var');
     yedek.onayla();
     const otomatik = yenidenBaslatilabilir();
-    if (otomatik) setTimeout(yenidenBaslat, 500); // önce bu cevap gitsin
+    if (otomatik) setTimeout(() => yenidenBaslat(), 500); // önce bu cevap gitsin
     return { ok: true, yenidenBasliyor: otomatik, acilis: acilisKimligi };
+  }));
+
+  // Kullanıcının "Yeniden başlat" düğmesi (alttaki satır, Ayarlar > Uygulama, "Atölye'yi yeniden başlatın" diyen iletiler).
+  // GET: bu sürecin kimliği (arayüz yeni süreci bununla anlar) ve çalışan iş var mı. POST: süren tur, onay bekleyen soru
+  // ya da çalışan iş varken yalnızca kullanıcı "yine de" derse (zorla) yeniden başlatılır.
+  const yenidenBaslatDurumu = () => ({ ok: true, acilis: acilisKimligi, bosta: isIdle(), olabilir: yenidenBaslatilabilir() });
+  app.get('/api/yeniden-baslat', wrap(async (_req, res) => res.json(yenidenBaslatDurumu())));
+  app.post('/api/yeniden-baslat', wrap(async (req, res) => {
+    if (!yenidenBaslatilabilir()) return res.json({ ok: false, kod: 'kapali', acilis: acilisKimligi });
+    if (!isIdle() && req.body?.zorla !== true) return res.json({ ok: false, kod: 'calisan-var', acilis: acilisKimligi });
+    setTimeout(() => yenidenBaslat('[atölye] kullanıcının isteğiyle yeniden başlatılıyor'), 500); // önce bu cevap gitsin
+    res.json({ ok: true, acilis: acilisKimligi });
   }));
   app.post('/api/yedek/klasor-ac', yedekUc(async (req) => {
     await belgeleriBul();
@@ -984,7 +1026,15 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   app.get('/api/tomcat/profiles/:id/logs', wrap(async (req, res) => {
     try { res.json(tomcat.readLogs(req.params.id, { source: String(req.query.source || 'konsol'), lines: Number(req.query.lines) || 300, filter: String(req.query.filter || '') })); } catch (err) { tomcatFail(res, err); }
   }));
+  // İç kapılar (/ic/…): araç listesi oturum açılırken verilir; bağlantı sonradan kapatılırsa açık oturumun (ya da süren
+  // işin) elindeki araç yine buraya gelir. Kapatılmış bağlantının araçları çalışmaz; yapay zekâ nedenini okur.
+  const linkClosed = (service, res) => {
+    if (integrations.status().services[service]?.connected) return false;
+    res.json({ error: 'Bu bağlantı kullanıcı tarafından kapatılmış (Ayarlar > Bağlantılar). Araç kullanılamaz; kullanıcıya bağlantıyı yeniden açması gerektiğini söyle.' });
+    return true;
+  };
   app.post('/ic/tomcat', wrap(async (req, res) => {
+    if (linkClosed('tomcat', res)) return;
     const r = await tomcat.gateRequest(req.headers.authorization, req.body);
     if (r.status === 200) console.log(`[tomcat] araç ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : 'tamam'}`);
     res.status(r.status).json(r.body);
@@ -1042,6 +1092,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json(st);
   }));
   app.post('/ic/outlook', wrap(async (req, res) => {
+    if (linkClosed('outlook', res)) return;
     const r = await outlookGraph.gateRequest(req.headers.authorization, req.body);
     if (r.status === 200) console.log(`[bağlantı] outlook ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : `tamam (${r.body.text.length} karakter)`}`);
     res.status(r.status).json(r.body);
@@ -1079,6 +1130,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json(st);
   }));
   app.post('/ic/teams', wrap(async (req, res) => {
+    if (linkClosed('teams', res)) return;
     const r = await teams.gateRequest(req.headers.authorization, req.body);
     if (r.status === 200) console.log(`[bağlantı] teams ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : `tamam (${r.body.text.length} karakter)`}`);
     res.status(r.status).json(r.body);
@@ -1097,6 +1149,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json({ ok: Boolean(opener), dir: CHROME_DIR });
   }));
   app.post('/ic/chrome', wrap(async (req, res) => {
+    if (linkClosed('chrome', res)) return;
     const r = await chrome.gateRequest(req.headers.authorization, req.body);
     if (r.status === 200) console.log(`[bağlantı] chrome ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : `tamam (${r.body.text.length} karakter${r.body.image ? ', görsel' : ''})`}`);
     res.status(r.status).json(r.body);
@@ -1456,8 +1509,21 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json(await findFiles(root, q, 30));
   }));
 
+  // Gövde ayrıştırıcının hataları (çok büyük ya da bozuk JSON) ve uçlarda yakalanmamış hatalar: /api/ altında Express'in
+  // HTML hata sayfası yerine JSON döner (arayüz yanıtı JSON diye okur; HTML gelirse "Unexpected token '<'" gösterir).
+  // Express, hata işleyicisini dört parametresinden tanır; bütün uçlardan sonra kaydedilir.
+  app.use((err, req, res, next) => {
+    if (res.headersSent || !req.path.toLowerCase().startsWith('/api/')) return next(err);
+    const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+    const error = err?.type === 'entity.too.large'
+      ? msg(req.query.lang, 'Gönderilen veri çok büyük (en fazla {limit} MB). Daha az ya da daha küçük dosya ekleyip yeniden deneyin.', { limit: Math.floor((Number(err.limit) || 0) / (1024 * 1024)) })
+      : String(err?.message || err);
+    console.error(`[istek] ${req.method} ${req.path}: ${status} ${err?.message || err}`);
+    res.status(status).json({ error });
+  });
+
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
 
   const chromeWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   chromeWss.on('connection', (ws) => chrome.attach(ws));
@@ -1480,6 +1546,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     let entry = null;
     let unsubscribe = null;
     let lang = 'tr'; // arayüzün dili; "open" mesajıyla gelir
+    // Soket hatası (sınırı aşan mesaj, bozuk çerçeve) dinlenmezse yakalanmamış hata olur ve sunucu, çalışan bütün
+    // oturum, iş ve akışlarla birlikte kapanır (bkz. cli.js): kayda yazılır, bu bağlantı kendiliğinden kapanır
+    ws.on('error', (err) => console.warn(`[ws] bağlantı hatası: ${String(err?.message || err).slice(0, 200)}`));
     const emit = (event) => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
     };
@@ -1574,7 +1643,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       // Orkestrasyonla açılan yeni oturum ve daha önce orkestrasyonla açılmış kayıtlı oturum master olarak çalışır
       orchestrator.isaretle(next, Boolean(m.new && m.orkestra));
       entry = next;
-      unsubscribe = manager.subscribe(entry, emit, history);
+      unsubscribe = manager.subscribe(entry, emit, history, { ui: true });
     };
 
     const handle = async (m) => {
@@ -1686,6 +1755,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       } catch {
         return;
       }
+      // Geçerli JSON ama nesne değil (ör. null): alanı okunurken fırlayan hata sunucuyu kapatmasın
+      if (!m || typeof m !== 'object') return;
       const onError = (err) => emit({ type: 'error', message: String(err?.message || err), ...(err?.install ? { install: err.install } : {}) });
       if (m.type === 'send') chain = chain.then(() => handle(m)).catch(onError);
       else handle(m).catch(onError);
