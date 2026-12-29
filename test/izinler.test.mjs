@@ -58,3 +58,22 @@ test('izinler: ekleme, yineleme, silme ve geçersiz kural', () => {
   fs.writeFileSync(process.env.ATOLYE_IZIN_FILE, '{bozuk');
   assert.deepEqual(izinler.list(), []);
 });
+
+test('izinler: ekleme ve silme aynı dosyadaki allow / deny kurallarını ve öteki alanları korur', () => {
+  const f = process.env.ATOLYE_IZIN_FILE;
+  const elle = { allow: ['Bash(npm test:*)'], deny: ['Bash(rm -rf:*)'], not: 'elle yazıldı' };
+  fs.writeFileSync(f, JSON.stringify(elle));
+  izinler.add('git status');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { ...elle, komutlar: ['git status'] });
+  izinler.remove('git status');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { ...elle, komutlar: [] });
+});
+
+test('izinler: okunamayan dosyanın üstüne yazmadan önce yedeği alınır', () => {
+  const f = process.env.ATOLYE_IZIN_FILE;
+  const bozuk = '{ "deny": ["Bash(rm -rf:*)"], }';
+  fs.writeFileSync(f, bozuk);
+  assert.deepEqual(izinler.add('ls'), ['ls']);
+  assert.equal(fs.readFileSync(`${f}.bozuk`, 'utf8'), bozuk);
+  assert.deepEqual(izinler.list(), ['ls']);
+});

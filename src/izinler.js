@@ -37,9 +37,24 @@ export function list() {
   } catch { return []; }
 }
 
+/**
+ * Dosyanın bütünü. Aynı dosyada yerel motorun allow / deny kuralları da durur (bkz. motor/sistem.js permissionRules);
+ * yazarken korunurlar. Dosya var ama okunamıyorsa (elle düzenlerken bozulmuşsa) üstüne yazılmadan önce yedeği alınır.
+ */
+function readAll() {
+  let text;
+  try { text = fs.readFileSync(file(), 'utf8'); } catch (err) { if (err.code === 'ENOENT') return {}; throw err; }
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+  } catch { /* bozuk: aşağıda yedeklenir */ }
+  if (text.trim()) fs.copyFileSync(file(), `${file()}.bozuk`);
+  return {};
+}
+
 function save(rules) {
   fs.mkdirSync(path.dirname(file()), { recursive: true });
-  fs.writeFileSync(file(), `${JSON.stringify({ komutlar: rules }, null, 2)}\n`);
+  fs.writeFileSync(file(), `${JSON.stringify({ ...readAll(), komutlar: rules }, null, 2)}\n`);
   return rules;
 }
 

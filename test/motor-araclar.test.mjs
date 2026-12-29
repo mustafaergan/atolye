@@ -157,3 +157,17 @@ test('Glob ve Grep git deposunda .gitignore\'a uyar', { skip: spawnSync('git', [
   assert.match(r, /kaynak\.js/);
   assert.doesNotMatch(r, /cikti\.js/);
 });
+
+test('PowerShell kabuğu komutun çıkış kodunu olduğu gibi verir', { skip: process.platform !== 'win32' }, () => {
+  const shell = pickShell({ ProgramFiles: 'C:\\yok' }, () => false);
+  const kod = (c) => spawnSync(shell.file, shell.args(c), { windowsHide: true, stdio: 'ignore' }).status;
+  const node = (n) => `node -e "process.exit(${n})"`;
+  assert.equal(kod(node(2)), 2);
+  assert.equal(kod(`${node(2)} # açıklama`), 2);
+  assert.equal(kod(node(0)), 0);
+  assert.equal(kod('exit 2'), 2);
+  assert.equal(kod('Write-Output tamam'), 0);
+  assert.equal(kod('Get-Item C:\\boyle-bir-dosya-yok'), 1);
+  // Son komut başarılıysa önceki komutun kodu sonucu bozmaz
+  assert.equal(kod(`${node(3)}; Write-Output tamam`), 0);
+});

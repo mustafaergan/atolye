@@ -80,7 +80,10 @@ export function pickShell(env = process.env, exists = fs.existsSync) {
   if (bash) return { kind: 'bash', file: bash, args: (c) => ['-c', c] };
   // Çıktı UTF-8 olsun (yoksa Türkçe karakterler sistem kod sayfasında bozulur)
   const utf8 = '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; ';
-  return { kind: 'powershell', file: 'powershell.exe', args: (c) => ['-NoProfile', '-NonInteractive', '-Command', utf8 + c] };
+  // -Command, çalıştırılan programın 0 dışındaki her çıkış kodunu 1'e çevirir; oysa kancalarda 2 "engelle" demektir.
+  // Son komut başarısızsa programın kendi kodu verilir. Yeni satır: komutun sonundaki açıklama (#) bu eki yutmasın
+  const kod = '\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }';
+  return { kind: 'powershell', file: 'powershell.exe', args: (c) => ['-NoProfile', '-NonInteractive', '-Command', utf8 + c + kod] };
 }
 
 export function toolDefinitions(shell = pickShell(), { search = false } = {}) {
