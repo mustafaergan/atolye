@@ -33,6 +33,16 @@ const tomcat = await import('../src/tomcat.js');
 after(() => { tomcat._reset(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); });
 
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+/** Klasörü siler. Windows silmeyi hemen bitirmeyebilir; o sırada aynı adla açmak EPERM verir, açılabilene kadar denenir */
+function bosKlasor(dir) {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  for (let i = 1; ; i++) {
+    try { fs.mkdirSync(dir, { recursive: true }); return; } catch (err) {
+      if (i > 20 || err.code !== 'EPERM') throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
 const fwd = (p) => p.replace(/\\/g, '/');
 
 // Sahte Tomcat (yalnızca okuyucunun aradığı dosyalar) ve sahte JDK
@@ -46,7 +56,7 @@ const project = path.join(tmp, 'proje');
 
 /** IntelliJ projesi: Tomcat çalıştırma ayarı, Maven modülü, artifact, proje JDK'sı */
 function makeProject({ tomcatHome = fakeTomcat, webapp = 'ok' } = {}) {
-  fs.rmSync(project, { recursive: true, force: true });
+  bosKlasor(project);
   write(path.join(project, 'pom.xml'), `<project><modelVersion>4.0.0</modelVersion><groupId>ornek</groupId><artifactId>ust</artifactId><packaging>pom</packaging>
   <modules><module>web</module></modules></project>`);
   write(path.join(project, 'web', 'pom.xml'), `<project><parent><groupId>ornek</groupId><artifactId>ust</artifactId></parent>

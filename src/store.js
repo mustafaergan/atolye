@@ -26,6 +26,20 @@ const FLOW_KEY = 'akis:';
 const SPLIT_KEY = 'bolme:';
 const MAX_ARCHIVED = 5000;
 
+/**
+ * Geçici dosyayı yerine taşır. Windows'ta hedefi o an başka bir program (virüs taraması, yedekleme) açık tutuyorsa taşıma
+ * EPERM / EBUSY / EACCES verir; kilit çoğunlukla hemen kalkar, bu yüzden en çok ~0,3 sn yeniden denenir. Denenmezse kaydı
+ * yapan iş yarıda kalırdı (ör. orkestrasyonda sıradaki alt görev hiç başlamazdı).
+ */
+function yerineTasi(tmp, file) {
+  for (let i = 1; ; i++) {
+    try { fs.renameSync(tmp, file); return; } catch (err) {
+      if (i > 7 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, i * 10);
+    }
+  }
+}
+
 const key = (p) => {
   const r = path.resolve(p).replace(/[\\/]+$/, '');
   return process.platform === 'win32' ? r.toLowerCase() : r;
@@ -194,7 +208,7 @@ export class StateStore {
     // Önce geçici dosyaya yaz, sonra yerine taşı: yazarken kapanırsa dosya bozulmasın
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-    fs.renameSync(tmp, this.file);
+    yerineTasi(tmp, this.file);
     if (broadcast) for (const fn of this.listeners) fn(this.data);
   }
 

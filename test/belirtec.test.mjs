@@ -83,3 +83,10 @@ test('belirteç: ajan yönerge dosyaları lisansı ve kopyalamama kuralını sö
   // Claude Code AGENTS.md'yi kendiliğinden okumaz; CLAUDE.md onu içeri alır
   assert.match(fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf8'), /^@AGENTS\.md$/m);
 });
+
+test('npm test listesi: test klasöründeki her test dosyası koşulur', () => {
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const liste = scripts.test.split(' ');
+  const eksik = fs.readdirSync(path.join(ROOT, 'test')).filter((f) => f.endsWith('.test.mjs') && !liste.includes(`test/${f}`));
+  assert.deepEqual(eksik, [], 'Bu test dosyaları package.json "test" listesinde yok');
+});

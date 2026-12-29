@@ -215,3 +215,24 @@ test('son oturum kaydı yerel modelin kimliğini de tutar', () => {
   new StateStore(file).remember({ open: { liveId: 'L', sessionId: 'S', cwd: 'C:\\p', engine: 'yerel', local: 'm1' } });
   assert.equal(new StateStore(file).get().open.local, 'm1');
 });
+
+test('kayıt: dosya kısa süre kilitliyse taşıma yeniden denenir; kalıcı ya da başka hata bildirilir', () => {
+  const file = tmpFile();
+  const s = new StateStore(file);
+  const asil = fs.renameSync;
+  let kalan = 3;
+  let kod = 'EPERM';
+  let deneme = 0;
+  fs.renameSync = (...a) => { deneme++; if (kalan-- > 0) throw Object.assign(new Error(kod), { code: kod }); return asil(...a); };
+  try {
+    s.addProject('/p/a');
+    assert.equal(deneme, 4);
+    assert.deepEqual(new StateStore(file).get().projects, ['/p/a']);
+    kalan = Infinity;
+    assert.throws(() => s.addProject('/p/b'), { code: 'EPERM' });
+    kod = 'ENOSPC';
+    deneme = 0;
+    assert.throws(() => s.addProject('/p/c'), { code: 'ENOSPC' });
+    assert.equal(deneme, 1, 'kilit dışındaki hatada beklenmez');
+  } finally { fs.renameSync = asil; }
+});
