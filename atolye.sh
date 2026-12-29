@@ -349,6 +349,13 @@ install_from_package() {
   date '+%Y-%m-%dT%H:%M:%S' > "$INSTALL_DIR/.kurulu"
   is_atolye_dir "$INSTALL_DIR" || die 'Paketten kurulamadı: kurulum klasöründe Atölye bulunamadı.'
   ok "Paketten kuruldu (sürüm $(ver_of "$INSTALL_DIR"))"
+  # Paketin kendi Node'u kullanılıyorsa kurulan kopyasına geçilir: paketin klasörü sonradan silinir (.pkg'de kurulum biter bitmez)
+  case "$NODE" in
+    "$SCRIPT_DIR"/runtime-mac/*)
+      item="$(dirname "$NODE"):"
+      PATH=${PATH#"$item"}
+      require_node ;;
+  esac
 }
 
 install_files() {

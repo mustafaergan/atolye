@@ -54,6 +54,12 @@ Node.js, Git ya da npm erişimi gerekmez; paket kendi Node.js'ini ve kütüphane
 |---|---|---|
 | Windows | [Atolye-tam-windows.zip](https://github.com/mustafaergan/atolye/releases/latest/download/Atolye-tam-windows.zip) | Zip'i çıkarın, `Kur.bat`'a çift tıklayın |
 | macOS (Apple işlemci ve Intel) | [Atolye-tam-mac.zip](https://github.com/mustafaergan/atolye/releases/latest/download/Atolye-tam-mac.zip) | Zip'i çıkarın; Terminal'de `bash ` yazıp `Kur.command`'ı pencereye sürükleyin, Enter'a basın |
+| macOS, kurulum paketiyle (13.5 ve üstü) | [Atolye-tam-mac.pkg](https://github.com/mustafaergan/atolye/releases/latest/download/Atolye-tam-mac.pkg) | Çift tıklayın: Devam > Kabul Et > Yükle |
+
+Mac'te iki yol da aynı dosyaları aynı yere kurar; birini seçmek yeter. `.pkg` yönetici parolası istemeden yalnızca
+oturumdaki kullanıcıya kurar. Paket henüz Apple imzalı olmadığından macOS ilk açılışta "doğrulanamadı" der: uyarıyı
+kapatın, **Sistem Ayarları > Gizlilik ve Güvenlik** sayfasının altındaki **Yine de Aç**'a basın (burada macOS yönetici
+parolası isteyebilir). Şirket Mac'inde bu düğme kapatılmışsa zip yolunu kullanın.
 
 Bağlantılar her zaman en son sürümü indirir; sürümlerin listesi [Releases](https://github.com/mustafaergan/atolye/releases)
 sayfasındadır. Kurulu Atölye kendini günceller, yani paket yalnızca ilk kurulum için gerekir. Ayrıntılı adımlar zip'in
@@ -101,6 +107,10 @@ bağlantılarını yazar. Dosyalar Release'e sürüm numarası olmadan yüklenir
 yukarıdaki "Hazır paket" bağlantıları bu yüzden her sürümde aynı kalır. Paketler o sürümden değilse, ikisi aynı commit'ten
 üretilmemişse ya da o commit henüz yayın dalına gönderilmemişse yayınlamaz. Release zaten varsa `npm run yayin -- --yenile`
 paketleri yeniden yükler.
+
+Mac kurulum paketini (`Atolye-tam-mac.pkg`) elle hazırlamak gerekmez: Release yayınlanınca GitHub Actions
+(`.github/workflows/mac-paket.yml`) onu Release'teki Mac zip'inden üretir, Node.js'i olmayan gerçek bir Mac'te kurup sınar
+ve birkaç dakika içinde aynı Release'e ekler. Elinizde Mac varsa: `bash scripts/mac-paket.sh <tam-mac.zip> <çıktı.pkg>`.
 
 Kullanıcı zip'i çıkarıp **`Kur.bat`**'a çift tıklar: Atölye `%LOCALAPPDATA%\Atolye` klasörüne kurulur, masaüstü
 kısayolu ve Windows açılışında başlatma eklenir (Node.js kurulu olmalıdır; Git gerekmez). Güncellemek için yeni

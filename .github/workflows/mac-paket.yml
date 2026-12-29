@@ -1,0 +1,106 @@
+# Mac kurulum paketi (.pkg): tam Mac zip'inden üretilir, gerçek bir Mac'te kurulup sınanır.
+# Release yayınlanınca ("npm run yayin") o Release'teki Atolye-tam-mac.zip'ten üretilen paket aynı Release'e eklenir.
+name: Mac kurulum paketi
+on:
+  push:
+    paths: ['atolye.sh', 'scripts/mac-paket.sh', 'scripts/paket.mjs', '.github/workflows/mac-paket.yml']
+  release:
+    # edited: "npm run yayin -- --yenile" zip'leri değiştirip açıklamayı yeniler; .pkg de yeni zip'ten üretilsin
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      etiket:
+        description: 'Paketin ekleneceği Release (ör. v1.0.54). Boşsa yalnızca üretilip sınanır.'
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-paket-${{ github.event.release.tag_name || inputs.etiket || github.ref }}
+  cancel-in-progress: true
+
+env:
+  ETIKET: ${{ github.event.release.tag_name || inputs.etiket }}
+
+jobs:
+  uret:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Tam Mac zip'i (Release'ten ya da bu commit'ten)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          if [ -n "$ETIKET" ]; then
+            gh release download "$ETIKET" --repo "$GITHUB_REPOSITORY" --pattern Atolye-tam-mac.zip --dir dist
+          else
+            npm ci --no-audit --no-fund --loglevel=error
+            npm run paket:tam
+            mv dist/Atolye-*-tam-mac.zip dist/Atolye-tam-mac.zip
+          fi
+
+      - name: Kurulum paketi
+        run: bash scripts/mac-paket.sh dist/Atolye-tam-mac.zip dist/Atolye-tam-mac.pkg
+
+      - name: Node.js kurulu olmayan Mac'te kurulum, başlatma, üstüne kurulum, kaldırma
+        run: |
+          # Bilgisayardaki Node'lar kenara alınır: paket kendi Node'uyla çalışmalı
+          for n in $(which -a node | sort -u) /opt/homebrew/bin/node /usr/local/bin/node; do
+            if [ -e "$n" ] || [ -L "$n" ]; then sudo mv "$n" "$n.kenarda"; fi
+          done
+          rm -rf "$HOME/.nvm" "$HOME/.volta"
+          hash -r
+          if command -v node; then echo 'Node hâlâ bulunuyor'; exit 1; fi
+          KLASOR="$HOME/Library/Application Support/Atolye"
+          for tur in ilk ustune; do
+            echo "== $tur kurulum"
+            installer -pkg dist/Atolye-tam-mac.pkg -target CurrentUserHomeDirectory -verboseR
+            curl -fsS http://127.0.0.1:3210/api/config | head -c 200; echo
+            test -f "$KLASOR/.kurulu"
+            test "$(stat -f %Su "$KLASOR/package.json")" = "$(id -un)"
+            test -x "$HOME/Applications/Atölye.app/Contents/MacOS/Atolye"
+            test -f "$HOME/Library/LaunchAgents/io.github.mustafaergan.atolye.plist"
+            # Sunucu, kurulan klasördeki Node ile çalışmalı (Yükleyici'nin silinen geçici klasöründeki değil)
+            ps -o command= -p "$(lsof -nP -iTCP:3210 -sTCP:LISTEN -t | head -1)" | tee /dev/stderr | grep -qF "$KLASOR/runtime-mac/"
+            if grep PKInstallSandbox "$KLASOR/.ortam"; then exit 1; fi
+          done
+          bash "$KLASOR/atolye.sh" kaldir --evet
+          test ! -e "$KLASOR"
+          test ! -e "$HOME/Applications/Atölye.app"
+          if curl -fsS -m 2 http://127.0.0.1:3210/api/config; then exit 1; fi
+
+      - name: Kayıtlar
+        if: always()
+        run: |
+          for f in "$HOME/Library/Logs/Atolye-kurulum.log" "$HOME/Library/Application Support/Atolye/atolye.log"; do
+            [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }
+          done
+          tail -40 /var/log/install.log || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Atolye-tam-mac.pkg
+          path: dist/Atolye-tam-mac.pkg
+          retention-days: 7
+
+  # Yazma izni yalnızca bu işte: depodaki kodu çalıştırmaz, sınanmış paketi Release'e koyar
+  yukle:
+    needs: uret
+    if: github.event_name == 'release' || inputs.etiket
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Atolye-tam-mac.pkg
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$ETIKET" Atolye-tam-mac.pkg --repo "$GITHUB_REPOSITORY" --clobber

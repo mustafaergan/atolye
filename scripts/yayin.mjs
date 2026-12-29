@@ -33,12 +33,16 @@ export const ASSETS = [
   { hedef: 'mac', sistem: 'macOS (Apple işlemci ve Intel)', kaynak: (v) => `Atolye-${v}-tam-mac.zip`, ad: 'Atolye-tam-mac.zip' },
 ];
 
+/** Mac kurulum paketi: burada yüklenmez; Release yayınlanınca GitHub Actions Mac zip'inden üretip ekler (mac-paket.yml) */
+export const MAC_PKG = 'Atolye-tam-mac.pkg';
+
 export const tagOf = (version) => `v${version}`;
 
-/** Her sürümde aynı kalan bağlantılar: { sayfa, windows, mac } */
+/** Her sürümde aynı kalan bağlantılar: { sayfa, windows, mac, macPkg } */
 export function links(repo = REPO) {
   const base = `https://github.com/${repo}/releases`;
-  return { sayfa: `${base}/latest`, ...Object.fromEntries(ASSETS.map((a) => [a.hedef, `${base}/latest/download/${a.ad}`])) };
+  const indir = (ad) => `${base}/latest/download/${ad}`;
+  return { sayfa: `${base}/latest`, ...Object.fromEntries(ASSETS.map((a) => [a.hedef, indir(a.ad)])), macPkg: indir(MAC_PKG) };
 }
 
 /** Zip'in içindeki Atolye/.paket kaydı (paket.mjs yazar): { version, commit, tam, tarih }. Okunamazsa null. */
@@ -104,6 +108,7 @@ export function notes({ version, konu = '', files }) {
     `Atölye ${version} tam paketi. Node.js, Git ya da npm erişimi gerekmez: paket kendi Node.js'ini ve kütüphanelerini içinde getirir.`,
     '',
     ...files.map((f) => `- **${f.sistem}:** \`${f.ad}\` dosyasını indirin, ${kurulum[f.hedef]}`),
+    `- **macOS, kurulum paketiyle:** \`${MAC_PKG}\` dosyasını indirip çift tıklayın (Devam > Kabul Et > Yükle; macOS 13.5 ve üstü). macOS "doğrulanamadı" derse Sistem Ayarları > Gizlilik ve Güvenlik > "Yine de Aç". Bu dosya, Release yayınlandıktan birkaç dakika sonra eklenir.`,
     '',
     'Ayrıntılı adımlar zip\'in içindeki `KURULUM.txt` dosyasındadır. Aşağıdaki "Source code" dosyaları kurulum paketi değildir.',
     '',
@@ -225,5 +230,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   console.log('Her zaman en son sürümü indiren bağlantılar:');
   console.log(`  Windows: ${l.windows}`);
   console.log(`  Mac:     ${l.mac}`);
+  console.log(`  Mac pkg: ${l.macPkg} (GitHub Actions birkaç dakika içinde ekler)`);
   console.log(`  Sayfa:   ${l.sayfa}`);
 }

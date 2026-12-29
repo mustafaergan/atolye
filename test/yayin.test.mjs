@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ASSETS, REPO, tagOf, links, readPaket, checkPackages, notes } from '../scripts/yayin.mjs';
+import { ASSETS, MAC_PKG, REPO, tagOf, links, readPaket, checkPackages, notes } from '../scripts/yayin.mjs';
 import { makeZip } from '../scripts/eklenti-paketi.mjs';
 
 const paketZip = (kayit, extra = []) => makeZip([
@@ -33,10 +33,17 @@ test('bağlantılar sürümden bağımsızdır ve README aynı bağlantıları v
   assert.equal(l.sayfa, `https://github.com/${REPO}/releases/latest`);
   assert.equal(l.windows, `https://github.com/${REPO}/releases/latest/download/Atolye-tam-windows.zip`);
   assert.equal(l.mac, `https://github.com/${REPO}/releases/latest/download/Atolye-tam-mac.zip`);
+  assert.equal(l.macPkg, `https://github.com/${REPO}/releases/latest/download/Atolye-tam-mac.pkg`);
   assert.equal(tagOf('1.0.25'), 'v1.0.25');
   // README'deki indirme bağlantıları betiğin yüklediği dosya adlarıyla aynı olmalı; ad değişirse bağlantı kırılır
   const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  for (const url of [l.windows, l.mac]) assert.ok(readme.includes(url), `README'de yok: ${url}`);
+  for (const url of [l.windows, l.mac, l.macPkg]) assert.ok(readme.includes(url), `README'de yok: ${url}`);
+});
+
+test('Mac kurulum paketini üreten iş akışı, betiğin bağlantı verdiği dosya adını yükler', () => {
+  const yml = fs.readFileSync(new URL('../.github/workflows/mac-paket.yml', import.meta.url), 'utf8');
+  assert.ok(yml.includes(`gh release upload "$ETIKET" ${MAC_PKG} `));
+  assert.ok(yml.includes(`--pattern ${ASSETS.find((a) => a.hedef === 'mac').ad} `));
 });
 
 test('zip içindeki sürüm kaydı okunur; yoksa ya da zip değilse null döner', () => {
@@ -100,6 +107,7 @@ test('açıklama: iki dosyayı, kurulum adımlarını, özetleri ve sürümün k
   assert.ok(body.includes("**Bu sürümde:** yeni kurulumda karşılama penceresi çıkmaz, İlk repom'da indirme takılmış görünmez"));
   assert.ok(body.includes(`- \`Atolye-tam-windows.zip\`: \`${'0'.repeat(64)}\``));
   assert.ok(body.includes(`- \`Atolye-tam-mac.zip\`: \`${'1'.repeat(64)}\``));
+  assert.match(body, /`Atolye-tam-mac\.pkg` dosyasını indirip çift tıklayın/);
   assert.ok(!/undefined|null|\[object/.test(body));
 
   // Konu sürümle başlamıyorsa olduğu gibi yazılır; konu yoksa satır hiç çıkmaz

@@ -86,6 +86,16 @@ test('Mac kurulum betiği (atolye.sh) bash ile ayrıştırılabilir ve LF satır
   execFileSync(bash, ['-n', file]);
 });
 
+test('Mac kurulum paketi betiği (mac-paket.sh) ve içindeki postinstall ayrıştırılabilir', { skip: !bash && 'bash yok' }, () => {
+  const file = path.join(ROOT, 'scripts', 'mac-paket.sh');
+  const src = fs.readFileSync(file, 'utf8');
+  assert.ok(!src.includes('\r'), 'CRLF satır sonu: macOS bash çalıştıramaz');
+  execFileSync(bash, ['-n', file]);
+  const post = /<<'POST'\n([\s\S]*?)\nPOST\n/.exec(src)?.[1];
+  assert.ok(post?.startsWith('#!/bin/bash'));
+  execFileSync(bash, ['-n'], { input: post });
+});
+
 test('Mac ve Windows betiklerinin komutları aynı (Atölye ikisini de aynı adlarla çağırır)', () => {
   const ps = fs.readFileSync(path.join(ROOT, 'atolye.ps1'), 'utf8');
   const sh = fs.readFileSync(path.join(ROOT, 'atolye.sh'), 'utf8');
