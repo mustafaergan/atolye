@@ -918,6 +918,7 @@ function applyOpened(ev) {
   if (state.handoff && !state.handoff.liveId && !ev.sessionId && !(ev.history || []).length) state.handoff.liveId = ev.liveId;
   if (state.handoff && state.handoff.liveId === ev.liveId) renderHandoffCard();
   if (!ev.busy && yaridaKaldi(ev.sessionId)) renderYaridaCard(ev.sessionId);
+  repoCard(); // yarıda kalmış depo indirmesi varsa (bkz. İlk repom)
 
   const s = sessionsOf(state.cwd).find((x) => x.id === state.sessionId);
   dom.sessionTitle.textContent = s?.title || ev.title || T(state.sessionId ? 'Oturum' : 'Yeni oturum');
@@ -6533,6 +6534,9 @@ function renderLinks() {
 $('#linksBtn').onclick = async () => {
   await loadLinks();
   repoUi.info = null; // Git ve Bitbucket durumu her açılışta yeniden okunur
+  // Yarıda kalmış depo indirmesi varsa pencere ilk açılışta o sekmede açılır: "Devam et" hemen görünür
+  if (!repoUi.pointed && repoInterrupted()) links.tab = 'repo';
+  repoUi.pointed = true;
   $('#linksFilter').value = '';
   links.filter = '';
   links.open.clear();
@@ -6609,53 +6613,182 @@ const askErrorButton = (what, error) => el('button', { class: 'btn ghost', type:
   onclick: () => askAi(T('{what} sırasında şu hatayı aldım, teknik biri değilim. Sebebi ne olabilir ve nasıl düzeltirim? Adım adım anlat.\n\nHata: {error}', { what, error })) });
 
 // ---------- İlk repom: depo indirme ----------
-const repoUi = { info: null, repos: null, result: null, busy: false, progress: null, els: null, timer: null };
+// İndirme sırasını sunucu yürütür (bkz. src/repo-kuyruk.js); bu sayfa başlatır ve durumu gösterir. Eskiden sıra bu
+// sayfadaydı: sayfa yenilenince ya da Atölye kapanıp açılınca kalan depolar unutuluyor, yarım kalan depo "klasör zaten
+// var" diye yeniden denenemiyordu. Artık pencere, sekme ya da Atölye kapanıp açılsa da iş ve sonucu sunucudan okunur.
+const repoUi = { info: null, repos: null, note: null, is: null, els: null, timer: null, asking: false, seen: new Set(), handled: '', watched: '', fresh: false, pointed: false, drawn: {} };
 
-// Süren indirmenin durumu repoUi.progress'te durur ve sekmenin O ANKİ öğelerine yazılır. Eskiden indirmeyi başlatan
-// tıklama kendi düğmesini ve kutusunu güncelliyordu: sekme yeniden çizilince (soldan başka bağlantıya bakıp dönmek,
-// pencereyi kapatıp açmak) ilerleme satırı kayboluyor, düğme "İndiriliyor…"da takılmış gibi kalıyordu.
-const repoStageText = (asama) => ({ hazirlik: T('Sunucu hazırlıyor'), aliniyor: T('Dosyalar alınıyor'), isleniyor: T('İşleniyor'), yaziliyor: T('Dosyalar yazılıyor'), suruyor: T('Sürüyor') })[asama] || '';
-function drawRepoProgress() {
-  const p = repoUi.progress;
-  const { cloneBtn, result } = repoUi.els || {};
-  if (!p || !cloneBtn?.isConnected) return;
-  cloneBtn.disabled = true;
-  cloneBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor… ({i}/{n})', p) }));
-  const live = p.live;
-  const stage = repoStageText(live?.asama) && `${repoStageText(live.asama)}${live.yuzde == null ? '' : ` ${T('%{p}', { p: live.yuzde })}`}`;
-  const elapsed = Date.now() - p.start;
-  // Bağlı Bitbucket'ın anahtarı kullanılmıyorsa Git kendi giriş penceresini açabilir; pencere Atölye'nin arkasında kalabilir
-  const waitingLogin = live && !live.girisli && !live.asama && elapsed > 20_000;
-  result.hidden = false;
-  result.className = 'links-result';
-  result.replaceChildren(
-    el('div', {}, el('span', { class: 'btn-spin' }), el('span', { text: [T('İndiriliyor ({i}/{n}): {name}', p), stage, fmtDuration(elapsed)].filter(Boolean).join(' · ') })),
-    el('div', { text: waitingLogin
-      ? T('Henüz ilerleme yok. Git bir giriş penceresi açmış olabilir (Atölye\'nin arkasında kalmış olabilir); açıldıysa orada giriş yapın.')
-      : T('Büyük depolarda birkaç dakika sürebilir. Bu pencereyi kapatabilirsiniz: indirme arkada sürer, biten depolar solda proje olarak belirir.') }));
-}
-// Saniyede bir süre yenilenir, iki saniyede bir sunucudan git'in ilerlemesi sorulur
-async function repoTick() {
-  const p = repoUi.progress;
-  if (!p) return;
-  p.ticks = (p.ticks || 0) + 1;
-  if (p.ticks % 2 === 0) {
-    const d = await fetch('/api/repo/indirmeler').then((r) => r.json()).catch(() => null);
-    if (repoUi.progress !== p) return; // bu arada sıradaki depoya geçildi
-    if (d) p.live = (d.indirmeler || []).find((x) => x.name === p.name) || d.indirmeler?.[0] || p.live;
+const repoStageText = (asama) => ({ hazirlik: T('Sunucu hazırlıyor'), aliniyor: T('Dosyalar alınıyor'), isleniyor: T('İşleniyor'), yaziliyor: T('Dosyalar yazılıyor'), suruyor: T('Sürüyor'), onariliyor: T('Yarım kalan indirme tamamlanıyor'), bekliyor: T('Birazdan yeniden denenecek') })[asama] || '';
+const repoBusy = () => repoUi.is?.durum === 'suruyor';
+const repoDone = (o) => o.durum === 'tamam' || o.durum === 'vardi';
+const repoLeft = () => (repoUi.is?.ogeler || []).filter((o) => !repoDone(o));
+const repoLines = (text) => [...new Set(String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean))];
+// Yarıda kalmış iş: kullanıcı durdurmadı, Atölye kapandı ya da sıra bir engele (disk, klasör, Git) takıldı
+const repoInterrupted = () => repoUi.is?.durum === 'durdu' && repoUi.is.neden !== 'iptal' && repoLeft().length > 0;
+
+// Sunucudan gelen iş durumu. Bu sayfa açıkken inen depolar soldaki listeye eklenir; sayfa açılırken zaten inmiş olanlar
+// eklenmez (sunucu onları proje listesine yazmıştır; kullanıcı sonradan listeden kaldırdıysa geri gelmesin).
+function repoTake(d, { first = false } = {}) {
+  if (!d?.is) return;
+  const is = d.is.var ? d.is : null;
+  repoUi.is = is;
+  for (const dir of is ? [...is.ogeler.filter(repoDone).map((o) => o.dir), is.kok] : []) {
+    if (!dir || repoUi.seen.has(pathKey(dir))) continue;
+    repoUi.seen.add(pathKey(dir));
+    if (first) continue;
+    setCollapsed(pathKey(dir), false);
+    if (addProject(dir)) renderSessions();
   }
-  drawRepoProgress();
+  // İş bitti ya da durdu: inenler adres kutusundan düşer, olmayanlar yeniden denenebilsin diye kalır
+  const mark = is && !repoBusy() ? `${is.basladi}:${is.durum}:${is.neden}:${is.bitti}` : '';
+  const changed = Boolean(mark) && repoUi.handled !== mark;
+  repoUi.handled = mark;
+  if (changed) {
+    const inen = new Set(is.ogeler.filter(repoDone).map((o) => o.url));
+    repoUi.url = [...new Set([...repoLines(repoUi.url).filter((u) => !inen.has(u)), ...repoLeft().map((o) => o.url)])].join('\n');
+    repoUi.fresh = !first;
+    // İş, kullanıcı sekmeye bakarken durduysa nedeni zaten gördü: bu sayfada ayrıca kart çıkmaz (bkz. repoCard)
+    const watching = !first && links.tab === 'repo' && linksDlg.open;
+    if (watching) { repoUi.watched = mark; renderRepoTab(); }
+  }
+  // Olmayan ya da bekleyen depo varsa Bağlantılar düğmesinde işaret: kullanıcı nereden süreceğini görsün
+  $('#linksBtn').classList.toggle('needs-look', Boolean(is) && !repoBusy() && repoLeft().length > 0);
+  repoCard();
 }
-// İndirme bitti: sonuç pencerede kalır, oturum kullanıcı isteyince açılır (eskiden pencere habersiz kapanıyordu)
-function openDownloaded(res) {
-  repoUi.result = null;
+async function repoPoll(opts) {
+  if (repoUi.asking) return;
+  repoUi.asking = true;
+  const d = await fetch(`/api/repo/is?lang=${getLang()}`).then((r) => r.json()).catch(() => null);
+  repoUi.asking = false;
+  repoTake(d, opts);
+  repoWatch();
+  drawRepoJob();
+}
+// İş sürerken saniyede bir sorulur (pencere kapalıyken de: biten depolar solda belirsin)
+function repoWatch() {
+  if (repoBusy() && !repoUi.timer) repoUi.timer = setInterval(repoPoll, 1000);
+  else if (!repoBusy() && repoUi.timer) { clearInterval(repoUi.timer); repoUi.timer = null; }
+}
+async function repoAct(path, body = {}) {
+  const d = await api(`${path}?lang=${getLang()}`, body).catch(() => null);
+  repoTake(d);
+  repoWatch();
+  drawRepoJob();
+  return d;
+}
+// Bağlantılar penceresini İlk repom sekmesinde açar
+function repoShow() {
+  links.tab = 'repo';
+  if (linksDlg.open) renderLinks(); else $('#linksBtn').click();
+}
+// Yarıda kalmış indirme, oturum açılınca kart olarak da görünür (bkz. renderYaridaCard): kullanıcı Bağlantılar'a bakmasa
+// da kaldığı yerden sürdürebilir. Hiçbir şey kendiliğinden sürmez. Kart boş ekranın önerilerini gizlemez.
+const REPO_CARD_OFF = 'atolye:depoKartiKapali';
+function repoCard() {
+  const is = repoUi.is;
+  const old = $('.repo-card', dom.messages);
+  if (!repoInterrupted() || repoUi.watched === repoUi.handled || store.get(REPO_CARD_OFF, '') === String(is.basladi)) { old?.remove(); return; }
+  if (old) return;
+  const resume = is.neden === 'kesildi'; // engele takıldıysa (disk, klasör, Git) önce nedeni görmeli
+  const card = el('div', { class: 'notice info yarida-card repo-card' },
+    el('span', { text: T('Depo indirme yarıda kaldı: {n} depo bekliyor. İnen depolar yerinde duruyor; yeniden indirilmez.', { n: repoLeft().length }) }),
+    el('span', { class: 'yarida-actions' },
+      el('button', { class: 'btn', type: 'button', text: resume ? T('Kaldığı yerden devam et') : T('İndirmeye bak'), onclick: () => {
+        card.remove();
+        if (resume) repoAct('/api/repo/is/devam');
+        repoShow();
+      } }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Şimdi değil'), onclick: () => { store.set(REPO_CARD_OFF, String(is.basladi)); card.remove(); } })));
+  dom.messages.append(card);
+  scrollDown();
+}
+// İnen depolarla yeni oturum: depoyu tanıtan hazır soru yazılır (eskiden pencere habersiz kapanıp oturum açıyordu)
+function repoOpenSession() {
+  const is = repoUi.is;
+  const done = (is?.ogeler || []).filter(repoDone);
+  if (!done.length) return;
+  const multi = Boolean(is.kok) && done.length > 1;
+  if (!repoLeft().length) repoAct('/api/repo/is/temizle'); // hepsi indi: sonuç listesi görevini tamamladı
   linksDlg.close();
-  newSession(res.open);
-  dom.input.value = res.multi
-    ? T('Bu klasöre birden fazla depo indirdim ({names}) ve teknik biri değilim. Her birinin ne işe yaradığını ve birbirleriyle ilişkisini sade bir dille özetle.', { names: res.done.map((d) => d.name).join(', ') })
+  newSession(multi ? is.kok : done[0].dir);
+  dom.input.value = multi
+    ? T('Bu klasöre birden fazla depo indirdim ({names}) ve teknik biri değilim. Her birinin ne işe yaradığını ve birbirleriyle ilişkisini sade bir dille özetle.', { names: done.map((d) => d.ad).join(', ') })
     : T('Bu depoyu yeni indirdim ve teknik biri değilim. Ne işe yaradığını, klasör yapısını ve nereden başlamam gerektiğini sade bir dille özetle.');
   autoGrow();
   updateSendBtn();
+}
+
+// İşin kutusu: özet satırı, depo depo durum ve düğmeler. Sekmenin O ANKİ öğelerine yazılır (sekme yeniden çizilince
+// ilerleme kaybolmasın). Düğmeler yalnızca seçenekler değişince yenilenir: saniyede bir yenilense tıklama kaçardı.
+function drawRepoJob() {
+  const { cloneBtn, job } = repoUi.els || {};
+  if (!job?.isConnected) return;
+  const is = repoUi.is;
+  const busy = repoBusy();
+  const items = is?.ogeler || [];
+  const n = items.length;
+  const i = Math.min(n, items.filter((o) => o.durum !== 'bekliyor' && o.durum !== 'iniyor').length + 1);
+  cloneBtn.disabled = busy;
+  cloneBtn.replaceChildren(...(busy ? [el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor… ({i}/{n})', { i, n }) })] : [T('Depoları indir')]));
+  job.hidden = !is;
+  if (!is) { repoUi.drawn = {}; return; }
+  const [head, list, actions] = job.children;
+  const cur = items.find((o) => o.durum === 'iniyor');
+  const live = is.canli;
+  const stage = (l) => { const s = repoStageText(l?.asama); return s && `${s}${l.yuzde == null ? '' : ` ${T('%{p}', { p: l.yuzde })}`}`; };
+  const left = repoLeft();
+  const done = items.filter(repoDone);
+  const failed = items.filter((o) => o.durum === 'hata');
+
+  if (busy) {
+    const elapsed = cur ? Date.now() - cur.basladi : 0;
+    // Bağlı Bitbucket'ın anahtarı kullanılmıyorsa Git kendi giriş penceresini açabilir; pencere Atölye'nin arkasında kalabilir
+    const waitingLogin = live && !live.girisli && !live.asama && elapsed > 20_000;
+    head.replaceChildren(
+      el('div', {}, el('span', { class: 'btn-spin' }), el('span', { text: [T('İndiriliyor ({i}/{n}): {name}', { i, n, name: cur?.ad || '' }), stage(live), cur ? fmtDuration(elapsed) : ''].filter(Boolean).join(' · ') })),
+      el('div', { text: waitingLogin
+        ? T('Henüz ilerleme yok. Git bir giriş penceresi açmış olabilir (Atölye\'nin arkasında kalmış olabilir); açıldıysa orada giriş yapın.')
+        : T('Büyük depolarda birkaç dakika sürebilir. Bu pencereyi kapatabilirsiniz: indirme arkada sürer, biten depolar solda proje olarak belirir.') }));
+  } else {
+    const text = is.durum === 'bitti'
+      ? (left.length ? T('{ok} depo hazır, {bad} depo indirilemedi. "Yeniden dene" yalnızca indirilemeyenleri dener.', { ok: done.length, bad: left.length }) : T('{n} depo hazır.', { n: done.length }))
+      : is.neden === 'kesildi' ? T('İndirme yarıda kaldı: Atölye bu sırada kapanmış ya da yeniden başlamış. {n} depo bekliyor. "Devam et" kaldığı yerden sürdürür; inen depolar yeniden indirilmez.', { n: left.length })
+        : is.neden === 'iptal' ? T('İndirme durduruldu. {n} depo bekliyor; "Devam et" kaldığı yerden sürdürür.', { n: left.length })
+          : T('İndirme durdu: sıradaki depolar da aynı nedenle inemeyecekti. Aşağıdaki nedeni giderip "Devam et" deyin; {n} depo bekliyor.', { n: left.length });
+    head.replaceChildren(el('div', { class: left.length ? 'repo-job-warn' : 'repo-ok', text }),
+      ...(done.length ? [el('div', { text: T('İndirilen depolar solda proje olarak eklendi. Yeni oturum açarsanız depoyu tanıtan hazır bir soru yazılır; göndermeden önce düzenleyebilirsiniz.') })] : []));
+  }
+
+  // Depo depo durum: yalnızca değiştiyse yeniden çizilir
+  const listKey = JSON.stringify([items, live]);
+  if (repoUi.drawn.list !== listKey || !list.children.length) {
+    repoUi.drawn.list = listKey;
+    list.replaceChildren(...items.map((o) => {
+      const kind = repoDone(o) ? 'ok' : o.durum === 'hata' ? 'err' : o.durum === 'iniyor' ? 'run' : 'wait';
+      const state = o.durum === 'iniyor'
+        ? [live?.deneme > 1 ? T('{n}. deneme', { n: live.deneme }) : '', stage(live) || T('İndiriliyor…')].filter(Boolean).join(' · ')
+        : { tamam: T('İndirildi'), vardi: T('Zaten vardı'), hata: T('Olmadı'), yarim: T('Yarıda kaldı'), bekliyor: T('Sırada') }[o.durum] || '';
+      const details = [repoDone(o) ? o.dir : '', ...(repoDone(o) ? o.notlar || [] : []), o.metin || ''].filter(Boolean);
+      return el('div', { class: `repo-job-row ${kind}` },
+        kind === 'run' ? el('span', { class: 'btn-spin' }) : el('span', { class: 'repo-job-mark', text: { ok: '✓', err: '✕', wait: '•' }[kind] }),
+        el('span', { class: 'repo-job-name', text: o.ad }),
+        el('span', { class: 'repo-job-state', text: state }),
+        ...details.map((t) => el('div', { class: 'repo-job-detail', text: t })));
+    }));
+  }
+
+  const actKey = [busy, is.durum, left.length > 0, done.length > 0, failed[0]?.metin || ''].join('|');
+  if (repoUi.drawn.act !== actKey || !actions.children.length) {
+    repoUi.drawn.act = actKey;
+    actions.replaceChildren(...(busy
+      ? [el('button', { class: 'btn', type: 'button', text: T('Durdur'), title: T('İnen depolar kalır; kalanlar "Devam et" ile sürer'), onclick: (e) => { e.currentTarget.disabled = true; repoAct('/api/repo/is/durdur'); } })]
+      : [
+        left.length ? el('button', { class: 'btn primary', type: 'button', text: is.durum === 'bitti' ? T('Yeniden dene') : T('Devam et'), onclick: (e) => { e.currentTarget.disabled = true; repoAct('/api/repo/is/devam', { parent: repoUi.els?.parent?.value || '' }); } }) : null,
+        done.length ? el('button', { class: `btn${left.length ? '' : ' primary'}`, type: 'button', text: T('Yeni oturum aç'), onclick: repoOpenSession }) : null,
+        failed.length ? askErrorButton(T('Depo indirme'), failed[0].metin) : null,
+        el('button', { class: 'btn ghost', type: 'button', text: T('Listeyi temizle'), title: T('Yalnızca bu listeyi kaldırır; indirilen depolara dokunulmaz'), onclick: () => repoAct('/api/repo/is/temizle') }),
+      ].filter(Boolean)));
+  }
 }
 
 async function renderRepoTab() {
@@ -6669,12 +6802,11 @@ async function renderRepoTab() {
   // Birden fazla depo: her satıra bir adres. Listeden işaretlenenler de buraya eklenir.
   const urls = el('textarea', { rows: '3', placeholder: 'https://bitbucket.sirket.com/scm/abc/depo-adi.git', spellcheck: 'false', autocomplete: 'off' });
   urls.value = repoUi.url || '';
-  const lines = () => [...new Set(urls.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))];
+  const lines = () => repoLines(urls.value);
   urls.oninput = () => { repoUi.url = urls.value; syncChecks(); };
-  const parent = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', value: repoUi.parent || info.defaultParent || '' });
+  // Klasör: bu sayfada yazılan, yoksa süren ya da son işin klasörü (sayfa yenilenince de aynı yer görünsün), yoksa varsayılan
+  const parent = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', value: repoUi.parent || repoUi.is?.parent || info.defaultParent || '' });
   parent.oninput = () => { repoUi.parent = parent.value; };
-  const result = el('div', { class: 'links-result' });
-  result.hidden = true;
   let syncChecks = () => {};
 
   // Bitbucket bağlıysa depolar listeden işaretlenir (birden fazla seçilebilir)
@@ -6705,7 +6837,7 @@ async function renderRepoTab() {
       listBtn.disabled = true;
       listBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('Yükleniyor…') }));
       const r = await fetch(`/api/repo/list?project=${encodeURIComponent(project.value.trim())}`).then((x) => x.json()).catch((e) => ({ error: e.message }));
-      if (r.error) { repoUi.repos = null; repoUi.result = { failed: [{ name: T('Depo listesini alma'), error: r.error }] }; } else { repoUi.repos = r.repos; repoUi.result = null; }
+      if (r.error) { repoUi.repos = null; repoUi.note = { name: T('Depo listesini alma'), error: r.error }; } else { repoUi.repos = r.repos; repoUi.note = null; }
       if (links.tab === 'repo') renderRepoTab();
     } });
     drawList();
@@ -6719,52 +6851,24 @@ async function renderRepoTab() {
     el('span', { text: `${T('Git bu bilgisayarda bulunamadı. Depo indirmek için gerekir; şu adresten kurun, sonra "Depoları indir" düğmesine yeniden basın:')} ` }),
     el('a', { href: 'https://git-scm.com/download/win', target: '_blank', rel: 'noopener noreferrer', text: 'https://git-scm.com/download/win' }),
     info.asked ? el('div', { text: T('Yeniden bakıldı: Git hâlâ bulunamıyor. Kurulum yeni bittiyse birkaç saniye sonra yeniden deneyin.') }) : null);
-  const cloneBtn = el('button', { class: 'btn primary', type: 'button', disabled: repoUi.busy, onclick: async () => {
+  const cloneBtn = el('button', { class: 'btn primary', type: 'button', disabled: repoBusy(), onclick: async () => {
     const todo = lines();
-    if (!todo.length) { repoUi.result = { failed: [{ name: T('Depo indirme'), error: T('Önce en az bir depo adresi girin ya da listeden seçin.') }] }; return renderRepoTab(); }
+    if (!todo.length) { repoUi.note = { name: T('Depo indirme'), error: T('Önce en az bir depo adresi girin ya da listeden seçin.') }; return renderRepoTab(); }
     if (!repoUi.info.git) {
       cloneBtn.disabled = true;
       cloneBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('Git aranıyor…') }));
       const fresh = await fetch('/api/repo/info').then((r) => r.json()).catch(() => null);
       if (fresh) repoUi.info = fresh;
-      if (!repoUi.info.git) { repoUi.info.asked = true; repoUi.result = null; if (links.tab === 'repo') renderRepoTab(); return; }
+      if (!repoUi.info.git) { repoUi.info.asked = true; repoUi.note = null; if (links.tab === 'repo') renderRepoTab(); return; }
       gitNote?.remove();
     }
-    const target = parent.value; // indirme başlarkenki klasör: alan sonradan değişse de bu indirme oraya iner
-    repoUi.busy = true;
-    repoUi.result = null;
-    const done = [];
-    const failed = [];
-    clearInterval(repoUi.timer);
-    repoUi.timer = setInterval(repoTick, 1000);
-    for (const [i, url] of todo.entries()) {
-      const name = url.replace(/[\\/]+$/, '').split(/[\\/:]/).pop().replace(/\.git$/i, '');
-      // İlerleme hem düğmede (her zaman görünür) hem altındaki kutuda gösterilir
-      repoUi.progress = { i: i + 1, n: todo.length, name, start: Date.now(), live: null };
-      drawRepoProgress();
-      repoUi.els?.result.scrollIntoView({ block: 'nearest' });
-      const r = await fetch(`/api/repo/clone?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, parent: target }) })
-        .then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-      if (r.ok) done.push({ name, dir: r.dir, url }); else failed.push({ name, error: r.error, url });
-    }
-    clearInterval(repoUi.timer);
-    repoUi.timer = null;
-    repoUi.busy = false;
-    repoUi.progress = null;
-    for (const d of done) { setCollapsed(pathKey(d.dir), false); addProject(d.dir); }
-    // Aynı klasörde birden fazla depo varsa o kök klasör de proje olarak eklenir: depoların tümü hakkında
-    // (birbirleriyle ilişkisi, ortak arama vb.) oradan soru sorulabilir.
-    const parentOf = (d) => d.replace(/[\\/]+[^\\/]+[\\/]*$/, '');
-    const root = done.length ? parentOf(done[0].dir) : '';
-    const inRoot = root ? state.projects.filter((p) => samePath(parentOf(p), root)).length : 0;
-    const addRoot = Boolean(root) && inRoot >= 2;
-    if (addRoot) { setCollapsed(pathKey(root), false); addProject(root); }
-    // İndirilenler listeden düşer; olmayanlar yeniden denenebilsin diye kalır
-    repoUi.url = failed.map((f) => f.url).join('\n');
-    // Sonuç pencerede kalır ("İndirildi: …" ve yeni oturum düğmesi); pencere bu arada kapatıldıysa yeniden açılınca görünür
-    const multi = addRoot && done.length > 1;
-    repoUi.result = { done, failed, open: done.length ? (multi ? root : done[0].dir) : '', multi, fresh: true };
-    if (links.tab === 'repo') renderRepoTab();
+    // Sıra sunucuya verilir: bu pencere, sekme ya da Atölye penceresi kapansa da indirme sürer
+    cloneBtn.disabled = true;
+    repoUi.note = null;
+    repoUi.els?.note?.replaceChildren();
+    const d = await repoAct('/api/repo/is', { urls: todo, parent: parent.value });
+    if (!d?.is) { repoUi.note = { name: T('Depo indirme'), error: T('Atölye sunucusuna ulaşılamadı; birkaç saniye sonra yeniden deneyin.') }; if (links.tab === 'repo') renderRepoTab(); return; }
+    repoUi.els?.job.scrollIntoView({ block: 'nearest' });
   } }, T('Depoları indir'));
 
   const steps = el('ol', { class: 'links-steps' },
@@ -6774,39 +6878,34 @@ async function renderRepoTab() {
       : T('Depo sayfasındaki "Clone" (Kopyala) düğmesinden HTTPS adresini kopyalayıp aşağıya yapıştırın; birden fazla depo için her satıra bir adres yazın. Bitbucket sekmesinden bağlantı kurarsanız depolar burada listelenir ve giriş otomatik yapılır.') }),
     el('li', { text: T('"Depoları indir" deyin: depolar aşağıdaki klasöre iner ve solda proje olarak eklenir. Bitince sonuç burada görünür; tek tıkla, depoyu tanıtan hazır bir soruyla yeni oturum açabilirsiniz.') }));
 
+  // Yerel uyarı (boş liste, depo listesi alınamadı) ve indirme işinin kutusu (özet, depo depo durum, düğmeler)
+  const note = el('div', {}, ...(repoUi.note ? [el('div', { class: 'links-result err', text: T('Olmadı ({name}): {error}', repoUi.note) })] : []));
+  const job = el('div', { class: 'links-result repo-job' }, el('div', { class: 'repo-job-head' }), el('div', { class: 'repo-job-list' }), el('div', { class: 'links-actions' }));
+  job.hidden = true;
+
   body.replaceChildren(...[
     steps,
     picker,
     el('label', { class: 'links-field' }, el('span', { text: T('Depo adresleri (her satıra bir tane)') }), urls),
-    el('label', { class: 'links-field' }, el('span', { text: T('İndirileceği klasör') }), parent, el('small', { text: T('Her depo bu klasörün içinde kendi adıyla bir alt klasöre iner.') })),
+    el('label', { class: 'links-field' }, el('span', { text: T('İndirileceği klasör') }), parent, el('small', { text: T('Her depo bu klasörün içinde kendi adıyla bir alt klasöre iner. Daha önce indirilmiş depolara dokunulmaz; yarım kalmış indirme kaldığı yerden tamamlanır.') })),
     gitNote,
     el('div', { class: 'links-actions' }, cloneBtn, helpButton('repo')),
-    result,
+    note,
+    job,
   ].filter(Boolean));
   if (info.asked && gitNote) cloneBtn.scrollIntoView({ block: 'nearest' }); // açıklama düğmenin hemen üstünde: ikisi de görünür
-  repoUi.els = { cloneBtn, result };
-  const res = repoUi.result;
-  if (repoUi.busy) {
-    drawRepoProgress();
-  } else if (res) {
-    result.hidden = false;
-    result.className = `links-result ${res.failed?.length ? 'err' : 'ok'}`;
-    result.replaceChildren(...[
-      ...(res.done || []).map((d) => el('div', { class: 'repo-ok', text: T('İndirildi: {name} → {dir}', d) })),
-      ...(res.failed || []).map((f) => el('div', { text: T('Olmadı ({name}): {error}', f) })),
-      res.open ? el('div', { text: T('İndirilen depolar solda proje olarak eklendi. Yeni oturum açarsanız depoyu tanıtan hazır bir soru yazılır; göndermeden önce düzenleyebilirsiniz.') }) : null,
-      (res.open || res.failed?.length) ? el('div', { class: 'links-actions' },
-        res.open ? el('button', { class: 'btn primary', type: 'button', text: T('Yeni oturum aç'), onclick: () => openDownloaded(res) }) : null,
-        res.failed?.length ? askErrorButton(T('Depo indirme'), res.failed[0].error) : null) : null,
-    ].filter(Boolean));
+  repoUi.els = { cloneBtn, job, note, parent };
+  repoUi.drawn = {};
+  drawRepoJob();
+  // Süren iş ya da yeni biten sonuç görünür olsun (sekme seçilince liste başa sarılır; ondan sonra kaydırılır)
+  if (repoBusy() || repoUi.fresh) {
+    if (linksDlg.open) repoUi.fresh = false; // pencere kapalıyken bittiyse ilk açılışta gösterilir
+    requestAnimationFrame(() => { if (job.isConnected) job.scrollIntoView({ block: 'nearest' }); });
   }
-  // Süren indirme ya da yeni biten sonuç görünür olsun (sekme seçilince liste başa sarılır; ondan sonra kaydırılır)
-  if (repoUi.busy || res?.fresh) {
-    if (res && linksDlg.open) res.fresh = false; // pencere kapalıyken bittiyse ilk açılışta gösterilir
-    requestAnimationFrame(() => { if (result.isConnected) result.scrollIntoView({ block: 'nearest' }); });
-  }
+  repoPoll(); // sekme açılırken sunucudaki güncel durum
   $('#linksNote').textContent = T('İndirme, bilgisayarınızdaki Git ile yapılır. Bitbucket bağlıysa kayıtlı API anahtarı yalnızca bu indirme için kullanılır; sonraki çekme/gönderme işlemlerinde Git kendi giriş penceresini açabilir.');
 }
+repoPoll({ first: true }); // Atölye açılırken: süren ya da yarıda kalmış indirme var mı?
 
 // ---------- Konuşmayı başka bir motora aktarma ----------
 // Konuşma sürerken motor değiştirilirse iki yol sunulur: yeni oturum ya da "bu konuşmayla devam et". Devamda o anki motor
@@ -9693,12 +9792,13 @@ function renderTestTab() {
   cloneBtn.onclick = busy(cloneBtn, T('İndiriliyor…'), async () => {
     const info = await fetch('/api/repo/info').then((x) => x.json()).catch(() => ({}));
     const r = await api(`/api/repo/clone?lang=${getLang()}`, { url: d.repoUrl.trim(), parent: info.defaultParent }).catch((e) => ({ ok: false, error: e.message }));
-    // Depo daha önce indirilmişse o klasör kullanılır
-    if (!r.ok && r.code !== 'exists') return show({ ok: false, text: r.error || '?' });
+    // Depo daha önce indirilmişse sunucu dokunmadan o klasörü döndürür (ok + vardi); aynı adda başka bir klasör varsa
+    // (exists) o klasör bu depo değildir, kullanılmaz
+    if (!r.ok) return show({ ok: false, text: r.error || '?' });
     d.dir = r.dir; dir.value = r.dir;
-    if (r.ok) addProject(r.dir);
+    addProject(r.dir);
     await detect();
-    if (r.ok) show({ ok: true, text: `${T('Depo indirildi: {dir}', { dir: r.dir })} ${testUi.result?.ok ? testUi.result.text : ''}`.trim() });
+    show({ ok: true, text: [r.vardi ? '' : T('Depo indirildi: {dir}', { dir: r.dir }), ...(r.notlar || []), testUi.result?.ok ? testUi.result.text : ''].filter(Boolean).join(' ') });
   });
   const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet') });
   saveBtn.onclick = busy(saveBtn, T('Kaydet'), async () => {

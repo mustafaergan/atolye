@@ -14,8 +14,10 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
-import { execFileSync } from 'node:child_process';
-import { activeClones, authHeaderFor, cloneRepo, gitDirs, gitVersion, parseProgress, repoName, validRepoUrl } from '../src/repo.js';
+import { execFile, execFileSync } from 'node:child_process';
+import { activeClones, authHeaderFor, ayniDepo, cloneRepo, depoKimligi, gitDirs, gitVersion, hataSinifi, klasorDurumu, parseProgress, repoName, validRepoUrl, yedekAd } from '../src/repo.js';
+
+const HIZLI = { bekleMs: [0, 0] }; // yeniden denemeler arasında beklenmez
 
 test('depo adresi denetimi ve klasör adı', () => {
   assert.equal(repoName('https://bitbucket.ornek.com/scm/abc/depo-adi.git'), 'depo-adi');
@@ -59,8 +61,8 @@ test('Git, Atölye\'nin PATH\'i eskiyse de bulunur (Atölye açıkken kurulmuş 
     assert.ok(process.env[key].split(';').some((d) => fs.existsSync(path.join(d, 'git.exe'))), 'Git\'in klasörü PATH\'e eklenir');
     // İndirme de aynı yoldan Git'i bulur: hata "Git yok" değil, Git'in kendi hatasıdır
     process.env[key] = before.split(';').filter((d) => d && !fs.existsSync(path.join(d, 'git.exe'))).join(';');
-    const r = await cloneRepo({ url: 'https://127.0.0.1:9/yok/ornek-depo.git', parent: fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-')) });
-    assert.equal(r.code, 'git');
+    const r = await cloneRepo({ url: 'https://127.0.0.1:9/yok/ornek-depo.git', parent: fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-')), ...HIZLI });
+    assert.equal(r.code, 'ag');
   } finally {
     process.env[key] = before;
   }
@@ -70,19 +72,55 @@ test('hatalı adres indirilmez', async () => {
   assert.deepEqual(await cloneRepo({ url: '--upload-pack=x', parent: os.tmpdir() }), { ok: false, code: 'bad-url' });
 });
 
-test('git hatası anlaşılır döner ve yarım klasör bırakmaz; var olan klasörün üzerine indirilmez', async (t) => {
+test('ulaşılamayan sunucu: kendiliğinden yeniden denenir, anlaşılır kodla döner ve yarım klasör bırakmaz', async (t) => {
   if (!(await gitVersion())) return t.skip('git kurulu değil');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
   const parent = path.join(tmp, 'hedef');
-  const bad = await cloneRepo({ url: 'https://127.0.0.1:9/yok/ornek-depo.git', parent });
+  const bad = await cloneRepo({ url: 'https://127.0.0.1:9/yok/ornek-depo.git', parent, ...HIZLI });
   assert.equal(bad.ok, false);
-  assert.equal(bad.code, 'git');
+  assert.equal(bad.code, 'ag');
+  assert.equal(bad.ulasilamadi, true, 'kuyruk aynı sunucudaki diğer depoları boşuna denemez');
+  assert.ok(bad.denenen.includes('http1'), 'en az bir çare denendi');
   assert.ok(bad.error.length > 0);
   assert.equal(fs.existsSync(path.join(parent, 'ornek-depo')), false);
+});
 
-  fs.mkdirSync(path.join(parent, 'ornek-depo'), { recursive: true });
-  const again = await cloneRepo({ url: 'https://127.0.0.1:9/yok/ornek-depo.git', parent });
-  assert.equal(again.code, 'exists');
+test('git hata satırları sınıflanır: kök neden genel ağ hatasından önce gelir', () => {
+  const sinif = (...l) => hataSinifi(l);
+  assert.equal(sinif("fatal: cannot create directory at 'a/b/c': Filename too long", 'warning: Clone succeeded, but checkout failed.'), 'uzun-yol');
+  assert.equal(sinif("error: unable to create file a/b.txt: File name too long"), 'uzun-yol');
+  assert.equal(sinif("error: invalid path 'belge/a:b.txt'", 'fatal: unable to checkout working tree'), 'gecersiz-ad');
+  assert.equal(sinif('fatal: write error: No space left on device', 'fatal: index-pack failed'), 'disk');
+  assert.equal(sinif('error: RPC failed; curl 18 transfer closed with outstanding read data remaining', 'fatal: early EOF', 'fatal: index-pack failed'), 'ag');
+  assert.equal(sinif('error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)'), 'ag');
+  assert.equal(sinif("fatal: unable to access 'https://ornek-sunucu.example.com/scm/abc/depo.git/': Could not resolve host: ornek-sunucu.example.com"), 'ag');
+  assert.equal(sinif("fatal: unable to access 'https://ornek-sunucu.example.com/scm/abc/depo.git/': The requested URL returned error: 503"), 'ag');
+  assert.equal(sinif("fatal: unable to access 'https://ornek-sunucu.example.com/scm/abc/depo.git/': The requested URL returned error: 404"), 'bulunamadi');
+  assert.equal(sinif("fatal: repository 'https://ornek-sunucu.example.com/scm/abc/yok.git/' not found"), 'bulunamadi');
+  assert.equal(sinif("fatal: unable to access 'https://ornek-sunucu.example.com/x.git/': SSL certificate problem: unable to get local issuer certificate"), 'sertifika');
+  assert.equal(sinif("fatal: unable to access 'https://ornek-sunucu.example.com/x.git/': Received HTTP code 407 from proxy after CONNECT"), 'proxy');
+  assert.equal(sinif("fatal: Authentication failed for 'https://ornek-sunucu.example.com/scm/abc/depo.git/'"), 'giris');
+  assert.equal(sinif('git@ornek-sunucu.example.com: Permission denied (publickey).', 'fatal: Could not read from remote repository.'), 'ssh');
+  assert.equal(sinif('Host key verification failed.', 'fatal: Could not read from remote repository.'), 'ssh');
+  assert.equal(sinif("fatal: could not create work tree dir 'depo': Permission denied"), 'izin');
+  assert.equal(sinif("error: unable to unlink old 'a.txt': Invalid argument"), 'izin');
+  assert.equal(sinif('fatal: Out of memory, malloc failed (tried to allocate 524288000 bytes)', 'fatal: index-pack failed'), 'bellek');
+  assert.equal(sinif("error: external filter 'git-lfs filter-process' failed", 'fatal: buyuk.bin: smudge filter lfs failed'), 'lfs');
+  assert.equal(sinif('fatal: beklenmeyen bir şey'), 'diger');
+  // Depo adında geçen sözcükler sınıfı değiştirmez
+  assert.equal(sinif("fatal: unable to access 'https://ornek-sunucu.example.com/scm/abc/proxy-git-lfs.git/': Could not resolve host: ornek-sunucu.example.com"), 'ag');
+});
+
+test('aynı depo mu: adres biçimi, giriş bilgisi, port ve ".git" fark etmez; yedek klasör adı önceki yol parçasından gelir', () => {
+  assert.equal(depoKimligi('https://ali:gizli@Ornek-Sunucu.example.com:8443/scm/ABC/Depo.git/'), 'ornek-sunucu.example.com/abc/depo');
+  assert.ok(ayniDepo('https://ornek-sunucu.example.com/scm/abc/depo.git', 'ssh://git@ornek-sunucu.example.com:7999/abc/depo.git'));
+  assert.ok(ayniDepo('git@bitbucket.org:alan/proje.git', 'https://bitbucket.org/alan/proje'));
+  assert.equal(ayniDepo('https://ornek-sunucu.example.com/scm/abc/depo.git', 'https://ornek-sunucu.example.com/scm/xyz/depo.git'), false);
+  assert.equal(ayniDepo('', ''), false);
+  assert.equal(yedekAd('https://ornek-sunucu.example.com/scm/abc/depo-adi.git'), 'abc-depo-adi');
+  assert.equal(yedekAd('git@bitbucket.org:alan/proje.git'), 'alan-proje');
+  assert.equal(yedekAd('https://ornek-sunucu.example.com/scm/~ayse/deneme.git'), 'ayse-deneme');
+  assert.equal(yedekAd('https://ornek-sunucu.example.com/depo.git'), '', 'öne eklenecek parça yoksa yedek ad da yok');
 });
 
 test('git ilerleme satırları: aşama ve yüzde okunur, diğer satırlar ilerleme sayılmaz', () => {
@@ -190,4 +228,214 @@ test('indirme: kayıtlı anahtar reddedilirse giriş penceresi beklenmez, hemen 
   const r2 = await cloneRepo({ url, parent });
   assert.equal(r2.code, 'auth');
   assert.equal(r2.keyUsed, false);
+});
+
+// ---------- Kendini toparlayan indirme: yerel "sunucu"daki depolarla ----------
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Deneme', '-c', 'user.email=deneme@example.com', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd, stdio: 'pipe' });
+// Bu süreçteki sunucudan indiren git eşzamansız çalıştırılır (eşzamanlı çağrı sunucuyu da durdurur). { code, stderr }
+const gitBekle = (cwd, ...args) => new Promise((resolve) => {
+  execFile('git', args, { cwd, windowsHide: true }, (err, _out, stderr) => resolve({ code: err ? (err.code ?? -1) : 0, stderr: String(stderr || '') }));
+});
+const UZUN = `${'k'.repeat(60)}/`.repeat(5); // 300 karakteri aşan klasör yolu (Windows'un 260 sınırının üstü)
+
+/**
+ * Depoları http://127.0.0.1:port/scm/<proje>/<ad>.git adresinden sunar (git'in düz dosya protokolü).
+ * engel(req, res, kacinci) true dönerse isteği kendisi yanıtlamıştır (hata benzetimi).
+ */
+async function sunucu(t, tmp, { engel } = {}) {
+  const kok = path.join(tmp, 'sunucu');
+  const s = { istekler: [] };
+  const srv = http.createServer((req, res) => {
+    s.istekler.push(req.url);
+    if (engel?.(req, res, s.istekler.length)) return;
+    const file = path.join(kok, decodeURIComponent(req.url.split('?')[0].replace(/^\/scm\//, '')));
+    if (!file.startsWith(kok) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end(fs.readFileSync(file));
+  });
+  const port = await listen(srv);
+  t.after(() => srv.close());
+  s.url = (proje, ad) => `http://127.0.0.1:${port}/scm/${proje}/${ad}.git`;
+  /** Kaynak depoyu oluşturur ve sunucuya koyar; hazirla(src) ilk kayıttan önce, sonra(bare) sunucudaki kopyada çalışır */
+  s.depo = (proje, ad, { hazirla, sonra } = {}) => {
+    const src = path.join(tmp, 'kaynak', proje, ad);
+    fs.mkdirSync(src, { recursive: true });
+    git(src, 'init', '-q');
+    fs.writeFileSync(path.join(src, 'BENIOKU.md'), `${proje}/${ad}\n`);
+    git(src, 'add', '.');
+    hazirla?.(src);
+    git(src, 'commit', '-q', '-m', 'ilk');
+    const bare = path.join(kok, proje, `${ad}.git`);
+    fs.mkdirSync(path.dirname(bare), { recursive: true });
+    git(tmp, 'clone', '-q', '--bare', src, bare);
+    sonra?.(bare);
+    git(bare, 'update-server-info');
+    return s.url(proje, ad);
+  };
+  return s;
+}
+// Dosyayı diske yazmadan depoya ekler: kaynak depo Windows'ta da uzun yollu dosya içerebilsin
+function uzunDosyaEkle(src) {
+  const sha = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: src, input: 'uzun yol\n' }).toString().trim();
+  git(src, 'update-index', '--add', '--cacheinfo', `100644,${sha},${UZUN}dosya.txt`);
+}
+const oku = (...p) => fs.readFileSync(path.join(...p), 'utf8').trim();
+
+test('uzun dosya yolu: Windows\'ta "Filename too long" ile kesilmez, dosyalar yazılır ve ayar depoya kaydedilir', async (t) => {
+  if (process.platform !== 'win32') return t.skip('yalnızca Windows');
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const s = await sunucu(t, tmp);
+  const url = s.depo('abc', 'uzun', { hazirla: uzunDosyaEkle });
+  const parent = path.join(tmp, 'hedef');
+  assert.deepEqual(await cloneRepo({ url, parent }), { ok: true, dir: path.join(parent, 'uzun') });
+  assert.equal(oku(parent, 'uzun', ...UZUN.split('/'), 'dosya.txt'), 'uzun yol');
+  assert.equal(git(path.join(parent, 'uzun'), 'config', 'core.longpaths').toString().trim(), 'true', 'sonraki çekmelerde de geçerli');
+});
+
+test('yarım kalmış indirme: klasör "zaten var" diye takılmaz, yeniden indirmeden tamamlanır', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const s = await sunucu(t, tmp);
+  const parent = path.join(tmp, 'hedef');
+  fs.mkdirSync(parent, { recursive: true });
+  // Depo inmiş ama dosyaları yazılmamış (git'in "Clone succeeded, but checkout failed" bıraktığı durum)
+  const url = s.depo('abc', 'yarim');
+  assert.equal((await gitBekle(parent, 'clone', '-q', '--no-checkout', url, 'yarim')).code, 0);
+  assert.equal(await klasorDurumu(path.join(parent, 'yarim'), url), 'yarim');
+  const once = s.istekler.length;
+  assert.deepEqual(await cloneRepo({ url, parent }), { ok: true, dir: path.join(parent, 'yarim'), onarildi: true });
+  assert.equal(oku(parent, 'yarim', 'BENIOKU.md'), 'abc/yarim');
+  assert.equal(s.istekler.length, once, 'sunucudan yeniden indirilmedi');
+  assert.equal(await klasorDurumu(path.join(parent, 'yarim'), url), 'saglam');
+
+  // Asıl olay: eski sürümün (uzun yol ayarı olmadan) yarıda bıraktığı indirme
+  if (process.platform !== 'win32') return;
+  const uzun = s.depo('abc', 'uzun', { hazirla: uzunDosyaEkle });
+  assert.match((await gitBekle(parent, 'clone', '-q', uzun, 'uzun')).stderr, /Filename too long/);
+  assert.equal(await klasorDurumu(path.join(parent, 'uzun'), uzun), 'yarim');
+  assert.deepEqual(await cloneRepo({ url: uzun, parent }), { ok: true, dir: path.join(parent, 'uzun'), onarildi: true });
+  assert.equal(oku(parent, 'uzun', ...UZUN.split('/'), 'dosya.txt'), 'uzun yol');
+});
+
+test('daha önce indirilmiş depo: dokunulmaz, içindeki değişiklikler kalır, sunucuya gidilmez', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const s = await sunucu(t, tmp);
+  const url = s.depo('abc', 'ornek');
+  const parent = path.join(tmp, 'hedef');
+  const dir = path.join(parent, 'ornek');
+  assert.deepEqual(await cloneRepo({ url, parent }), { ok: true, dir });
+  fs.writeFileSync(path.join(dir, 'BENIOKU.md'), 'benim değişikliğim\n');
+  fs.writeFileSync(path.join(dir, 'notlarim.txt'), 'kayıtsız dosya\n');
+  const once = s.istekler.length;
+  assert.deepEqual(await cloneRepo({ url, parent }), { ok: true, dir, vardi: true });
+  assert.equal(oku(dir, 'BENIOKU.md'), 'benim değişikliğim');
+  assert.equal(oku(dir, 'notlarim.txt'), 'kayıtsız dosya');
+  assert.equal(s.istekler.length, once);
+});
+
+test('aynı adda başka klasör: ona dokunulmaz, depo "proje-ad" klasörüne iner; o da doluysa anlaşılır kodla döner', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const s = await sunucu(t, tmp);
+  const parent = path.join(tmp, 'hedef');
+  // Aynı adda iki ayrı depo (farklı projeler): ikisi de iner
+  assert.deepEqual(await cloneRepo({ url: s.depo('abc', 'ayar'), parent }), { ok: true, dir: path.join(parent, 'ayar') });
+  assert.deepEqual(await cloneRepo({ url: s.depo('xyz', 'ayar'), parent }), { ok: true, dir: path.join(parent, 'xyz-ayar'), notlar: [{ kod: 'yedek-ad', ad: 'ayar' }] });
+  assert.equal(oku(parent, 'ayar', 'BENIOKU.md'), 'abc/ayar');
+  assert.equal(oku(parent, 'xyz-ayar', 'BENIOKU.md'), 'xyz/ayar');
+  // Yeniden istenirse ikisi de "zaten var"
+  assert.deepEqual(await cloneRepo({ url: s.url('xyz', 'ayar'), parent }), { ok: true, dir: path.join(parent, 'xyz-ayar'), vardi: true, notlar: [{ kod: 'yedek-ad', ad: 'ayar' }] });
+
+  // Depo olmayan dolu klasör: içindeki dosya yerinde kalır
+  fs.mkdirSync(path.join(parent, 'belge'), { recursive: true });
+  fs.writeFileSync(path.join(parent, 'belge', 'onemli.txt'), 'silinmemeli\n');
+  assert.equal((await cloneRepo({ url: s.depo('abc', 'belge'), parent })).dir, path.join(parent, 'abc-belge'));
+  assert.equal(oku(parent, 'belge', 'onemli.txt'), 'silinmemeli');
+  // Yedek ad da başkasına aitse indirilmez; iki klasör de olduğu gibi kalır
+  fs.mkdirSync(path.join(parent, 'qqq-belge'), { recursive: true });
+  fs.writeFileSync(path.join(parent, 'qqq-belge', 'baska.txt'), 'bu da\n');
+  assert.deepEqual(await cloneRepo({ url: s.depo('qqq', 'belge'), parent }), { ok: false, code: 'exists', dir: path.join(parent, 'belge') });
+  assert.equal(oku(parent, 'qqq-belge', 'baska.txt'), 'bu da');
+});
+
+test('yarıda kesilmiş indirmenin boş kabuğu: silinip yeniden indirilir; içinde kullanıcının dosyası varsa silinmez', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const s = await sunucu(t, tmp);
+  const parent = path.join(tmp, 'hedef');
+  const kabuk = (ad, url) => { // git'in indirme başında oluşturduğu klasör: adres yazılmış, hiçbir kayıt inmemiş
+    const dir = path.join(parent, ad);
+    fs.mkdirSync(dir, { recursive: true });
+    git(dir, 'init', '-q');
+    git(dir, 'remote', 'add', 'origin', url);
+    return dir;
+  };
+  const url = s.depo('abc', 'kesik');
+  const dir = kabuk('kesik', url);
+  assert.equal(await klasorDurumu(dir, url), 'kalinti');
+  assert.deepEqual(await cloneRepo({ url, parent }), { ok: true, dir });
+  assert.equal(oku(dir, 'BENIOKU.md'), 'abc/kesik');
+
+  const url2 = s.depo('abc', 'dolu');
+  const dir2 = kabuk('dolu', url2);
+  fs.writeFileSync(path.join(dir2, 'benim.txt'), 'silinmemeli\n');
+  assert.equal(await klasorDurumu(dir2, url2), 'baska');
+  assert.equal((await cloneRepo({ url: url2, parent })).dir, path.join(parent, 'abc-dolu'));
+  assert.equal(oku(dir2, 'benim.txt'), 'silinmemeli');
+});
+
+test('geçici sunucu hatası: ayar değiştirilip kendiliğinden yeniden denenir ve iner', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  // İlk istek 503 alır (yük altındaki sunucu), sonrakiler geçer
+  const s = await sunucu(t, tmp, { engel: (_req, res, kacinci) => { if (kacinci > 1) return false; res.writeHead(503); res.end(); return true; } });
+  const url = s.depo('abc', 'nazli');
+  const parent = path.join(tmp, 'hedef');
+  assert.deepEqual(await cloneRepo({ url, parent, ...HIZLI }), { ok: true, dir: path.join(parent, 'nazli'), denenen: ['http1'] });
+  assert.equal(oku(parent, 'nazli', 'BENIOKU.md'), 'abc/nazli');
+});
+
+test('varsayılan dalı olmayan depo: bilinen ana dallardan biri açılır, dosyalar görünür', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const s = await sunucu(t, tmp);
+  const url = s.depo('abc', 'dalsiz', {
+    hazirla: (src) => git(src, 'checkout', '-q', '-b', 'develop'),
+    sonra: (bare) => git(bare, 'symbolic-ref', 'HEAD', 'refs/heads/silinmis-dal'),
+  });
+  const parent = path.join(tmp, 'hedef');
+  assert.deepEqual(await cloneRepo({ url, parent }), { ok: true, dir: path.join(parent, 'dalsiz'), notlar: [{ kod: 'dal', dal: 'develop' }] });
+  assert.equal(oku(parent, 'dalsiz', 'BENIOKU.md'), 'abc/dalsiz');
+});
+
+test('durdurma: süren indirme hemen durur, yarım klasör kalmaz', async (t) => {
+  if (!(await gitVersion())) return t.skip('git kurulu değil');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-repo-'));
+  isolatedGit(t, tmp);
+  const sockets = new Set();
+  const srv = net.createServer((sk) => { sockets.add(sk); sk.on('error', () => {}); }); // bağlantıyı kabul eder, hiçbir şey yazmaz
+  const port = await listen(srv);
+  t.after(() => { for (const sk of sockets) sk.destroy(); srv.close(); });
+  const parent = path.join(tmp, 'hedef');
+  const kontrol = {};
+  const is = cloneRepo({ url: `http://127.0.0.1:${port}/scm/abc/yavas.git`, parent, kontrol });
+  for (let i = 0; i < 200 && !kontrol.durdur; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(typeof kontrol.durdur, 'function', 'indirme başladı');
+  assert.equal(kontrol.canli.name, 'yavas');
+  const t0 = Date.now();
+  kontrol.iptal = true;
+  kontrol.durdur();
+  assert.deepEqual(await is, { ok: false, code: 'iptal' });
+  assert.ok(Date.now() - t0 < 15_000, 'kısa sürede döner');
+  assert.equal(fs.existsSync(path.join(parent, 'yavas')), false);
+  assert.equal(activeClones().length, 0);
 });
