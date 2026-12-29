@@ -164,7 +164,7 @@ test('store: ~/.claude okunmaz (Anthropic ayarı, yedekteki erişim bilgisi)', (
   assert.equal(claudeSettingsAccess({ env: store, home, file })?.key, 'atolyedeki');
 });
 
-test('store: 0.5x geçişi ve hazırlık raporu çalışmaz, harcama göstergesi yok', async () => {
+test('store: 0.5x geçişi çalışmaz, harcama göstergesi yok', async () => {
   const g = gecisGerekmez();
   assert.equal(g.onStart({ fromVersion: '0.51.0' }), null);
   assert.equal(g.retry(), null);
@@ -176,7 +176,6 @@ test('store: 0.5x geçişi ve hazırlık raporu çalışmaz, harcama göstergesi
   await storeIle(() => createServer({ port: p, defaultCwd: tmp }));
   const gecis = await (await fetch(`http://127.0.0.1:${p}/api/gecis`)).json();
   assert.deepEqual([gecis.durum, gecis.yeniKurulum, gecis.kutlama], ['tamam', true, false]);
-  assert.deepEqual(await (await fetch(`http://127.0.0.1:${p}/api/gecis/on-rapor`, { method: 'POST', headers: { origin: `http://127.0.0.1:${p}` } })).json(), { rapor: null });
 });
 
 test('sayfa dış adreslerden resim yüklemez (CSP): Store paketinde de olağan kurulumda da', async () => {

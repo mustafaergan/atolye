@@ -289,7 +289,7 @@ git_usable() {
   return 0
 }
 # Güncelleme dalı: kurulu sürümün package.json'ındaki "guncelleme.dal" (yoksa main). Basamaklı güncelleme için:
-# ör. 0.52 "surum-1" dalını izler, 1.0'a ancak 0.52'den geçilir. ATOLYE_UPDATE_BRANCH ile değiştirilebilir.
+# ör. 1.0.x "surum-1.0" dalını izler. ATOLYE_UPDATE_BRANCH ile değiştirilebilir.
 update_branch() {
   local b="${ATOLYE_UPDATE_BRANCH:-}"
   [ -z "$b" ] && b="$(tr -d '\n' < "$INSTALL_DIR/package.json" 2>/dev/null | sed -n 's/.*"guncelleme" *: *{[^}]*"dal" *: *"\([A-Za-z0-9._-]*\)".*/\1/p')"

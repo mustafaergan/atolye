@@ -37,10 +37,9 @@ import { cozumle, createOrchestrator, SORUN_METNI } from './orkestra.js';
 import { LOCAL_ONLY_SERVICES } from './atlassian.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
-import { applyUpdate, checkUpdate, clearRolledBack, compareVersions, previousVersion } from './update.js';
+import { applyUpdate, checkUpdate, clearRolledBack, previousVersion } from './update.js';
 import { createMigration, gecisGerekmez } from './gecis/gecis.js';
 import { createAutoUpdater, createJourney, updateLogReason, updateLogStep } from './guncelleme-yolu.js';
-import { buildReport, readReport, scheduleReport, writeReport } from './gecis/onrapor.js';
 import * as repo from './repo.js';
 import { recentLog } from './log.js';
 import { oneShot, shortTitle } from './title.js';
@@ -236,18 +235,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   const yedek = yedekYonetici({ surum: journey.state.sonSurum, bosta: isIdle, belgeler: () => belgelerYolu });
   if (!process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_YEDEK !== '0') yedek.zamanla();
 
-  // 1.0 geçişine hazırlık raporu (kuru çalıştırma; bkz. gecis/onrapor.js): diske rapor dışında hiçbir şey yazmaz
-  const gecisRaporu = () => buildReport({
-    root: ROOT,
-    dirs: [...new Set([...store.get().projects, GENERAL_DIR, defaultCwd].filter(Boolean))],
-    jobs: store.jobs(),
-    version: journey.state.sonSurum,
-  });
-  const surum1 = compareVersions(journey.state.sonSurum, '1.0.0') >= 0;
-  // Store paketi 1.0 ile başladı: taşınacak 0.5x verisi yoktur ve ~/.claude'a dokunulmaz (bkz. dagitim.js). Geçiş ve
-  // hazırlık raporu hiç çalışmaz.
+  // Store paketi 1.0 ile başladı: taşınacak 0.5x verisi yoktur ve ~/.claude'a dokunulmaz (bkz. dagitim.js). Geçiş
+  // hiç çalışmaz.
   const gecisYok = storeMu();
-  if (!gecisYok && !surum1 && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS_RAPORU !== '0') scheduleReport({ build: gecisRaporu, version: journey.state.sonSurum });
 
   // Atölye 1.0 geçişi (bkz. gecis/gecis.js): 0.5x verileri kendi motorumuza taşınır. Açılıştan birkaç saniye sonra arka
   // planda başlar; Atölye bu sırada kullanılabilir. Kesilirse bir sonraki açılışta kaldığı yerden sürer.
@@ -256,7 +246,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     dirs: () => [...new Set([...store.get().projects, GENERAL_DIR, defaultCwd].filter(Boolean))],
     version: journey.state.sonSurum,
   });
-  if (!gecisYok && surum1 && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS !== '0') {
+  if (!gecisYok && !process.env.NODE_TEST_CONTEXT && process.env.ATOLYE_GECIS !== '0') {
     setTimeout(() => { migration.onStart({ fromVersion: journey.view().sonBasari?.from || null }); }, 3000).unref?.();
     // Durmuş geçiş (ör. diskte yer yoktu) 15 dakikada bir kendiliğinden yeniden denenir; arayüzde "Yeniden dene" de var
     setInterval(() => { migration.retry(); }, 15 * 60_000).unref?.();
@@ -903,21 +893,12 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json({ ok: true, ...journey.view() });
   }));
   app.post('/api/guncelleme/kapat', wrap(async (_req, res) => { journey.dismissSuccess(); res.json({ ok: true }); }));
-  // 1.0 geçişine hazırlık raporu: son hazırlanan (yoksa null) ya da şimdi yeniden hazırlanan
-  app.get('/api/gecis/on-rapor', wrap(async (_req, res) => res.json({ rapor: readReport() })));
   // 1.0 geçişinin durumu (ilerleme, kutlama ekranı, yedek) ve işlemleri
   app.get('/api/gecis', wrap(async (_req, res) => res.json({ surum: journey.state.sonSurum, ...migration.view() })));
   app.get('/api/gecis/rapor', wrap(async (_req, res) => res.json({ rapor: migration.report() })));
   app.post('/api/gecis/yeniden-dene', wrap(async (_req, res) => { migration.retry(); res.json({ ok: true, ...migration.view() }); }));
   app.post('/api/gecis/kutlama', wrap(async (_req, res) => { migration.markCelebrated(); res.json({ ok: true }); }));
   app.post('/api/gecis/yedek-sil', wrap(async (_req, res) => res.json({ ok: migration.deleteBackup('elle'), ...migration.view() })));
-  app.post('/api/gecis/on-rapor', wrap(async (_req, res) => {
-    if (gecisYok) return res.json({ rapor: null });
-    const rapor = await gecisRaporu();
-    writeReport(rapor);
-    console.log(`[geçiş] hazırlık raporu elle hazırlandı: ${rapor.oturumlar.toplam} oturum, ${rapor.sureMs} ms`);
-    res.json({ rapor });
-  }));
 
   // Jira / Confluence / Bitbucket bağlantıları (bkz. integrations.js). API anahtarı arayüze geri gönderilmez.
   const integrationError = (lang, err) => {
