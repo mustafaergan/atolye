@@ -4111,6 +4111,49 @@ function settingsMotorlar() {
   return out;
 }
 
+// MCP sunucusuna OAuth girişi (bkz. src/mcp-oauth.js): hizmetin sayfası kullanıcının tarayıcısında açılır, onaydan sonra
+// Atölye'ye döner; burada sonucu sorulur. settingsUi.mcpLogin: süren giriş { name, scope, state, url } ya da istemci
+// kimliği isteyen hizmette { name, scope, needClient }.
+async function mcpSignIn(s, client = {}) {
+  setNote(T('Giriş hazırlanıyor…'));
+  const r = await sCall('/api/settings/mcp-sunuculari/giris', { name: s.name, scope: s.scope, ...client });
+  if (!r.ok) {
+    settingsUi.mcpLogin = r.needClient ? { name: s.name, scope: s.scope, needClient: true, clientId: client.clientId || s.oauth?.clientId || '' } : null;
+    return setNote(r.error, 'err');
+  }
+  const login = settingsUi.mcpLogin = { name: s.name, scope: s.scope, state: r.state, url: r.url };
+  window.open(r.url, '_blank', 'noopener');
+  setNote('');
+  while (settingsUi.mcpLogin === login) {
+    await new Promise((ok) => setTimeout(ok, 1500));
+    const p = await sCall(`/api/settings/mcp-sunuculari/giris?state=${encodeURIComponent(login.state)}`, null, 'GET');
+    if (settingsUi.mcpLogin !== login) return;
+    if (!p.done && p.ok) continue;
+    settingsUi.mcpLogin = null;
+    if (p.status && settingsUi.mcp) settingsUi.mcp.list = p.status.servers;
+    settingsUi.note = { text: p.ok ? T('{name} sunucusuna giriş yapıldı. Yeni oturumlarda kullanılır.', { name: s.name }) : p.error, kind: p.ok ? 'ok' : 'err' };
+    if (!settingsUi.mcpDraft) renderSettings(); // açık formda yazılanlar silinmesin
+  }
+}
+async function mcpSignOut(s) {
+  const r = await sCall('/api/settings/mcp-sunuculari/cikis', { name: s.name, scope: s.scope });
+  if (r.status) settingsUi.mcp.list = r.status.servers;
+  setNote(r.ok ? T('{name} girişi bu bilgisayardan silindi.', { name: s.name }) : r.error, r.ok ? 'ok' : 'err');
+}
+function mcpLoginBox(s, login) {
+  const cancel = el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => { settingsUi.mcpLogin = null; setNote(''); } });
+  if (!login.needClient) {
+    return el('div', { class: 'mcp-login' },
+      el('p', { text: T('Giriş sayfası tarayıcınızda açıldı; orada onay verince burası kendiliğinden güncellenir.') }),
+      el('div', { class: 'links-actions' }, el('a', { class: 'btn', href: login.url, target: '_blank', rel: 'noopener noreferrer', text: T('Sayfa açılmadıysa buradan açın') }), cancel));
+  }
+  const id = sInput(login.clientId);
+  const secret = sInput('', { type: 'password', autocomplete: 'new-password' });
+  return el('div', { class: 'mcp-login' },
+    sField(T('İstemci kimliği (Client ID)'), id),
+    sField(T('İstemci gizli anahtarı (isteğe bağlı)'), secret, T('Yalnızca hizmet verdiyse yazın. Bu bilgisayarda saklanır, ekrana geri gelmez.')),
+    el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('Giriş yap'), onclick: () => mcpSignIn(s, { clientId: id.value.trim(), clientSecret: secret.value.trim() }) }), cancel));
+}
 // Kullanıcının eklediği MCP sunucuları (bkz. src/mcp-sunuculari.js). Kayıt ~/.atolye/baglantilar.json'a gider; ortam
 // değişkeni ve başlık değerleri sunucudan geri gelmez (yalnızca adları). Kapsam: tüm klasörler ya da tek bir klasör.
 function settingsMcp() {
@@ -4143,12 +4186,16 @@ function settingsMcp() {
         setNote(r.ok ? (on.checked ? T('{name} açıldı. Yeni oturumlarda kullanılır.', { name: s.name }) : T('{name} kapatıldı.', { name: s.name })) : r.error, r.ok ? 'ok' : 'err');
       };
       const secrets = s.type === 'stdio' ? s.env : s.headers;
+      const login = settingsUi.mcpLogin?.name === s.name && settingsUi.mcpLogin?.scope === s.scope ? settingsUi.mcpLogin : null;
       return el('div', { class: 'command-row' },
         el('label', { class: 'settings-toggle', title: T('Açık') }, on),
         el('div', { class: 'c-main' },
           el('div', { class: 'c-name plain', text: s.name }),
-          el('div', { class: 'c-prompt', text: `${scopeText(s)} · ${s.type} · ${s.type === 'stdio' ? s.command : s.url}${secrets.length ? ` · ${s.type === 'stdio' ? T('ortam') : T('başlıklar')}: ${secrets.join(', ')}` : ''}` })),
+          el('div', { class: 'c-prompt', text: `${scopeText(s)} · ${s.type} · ${s.type === 'stdio' ? s.command : s.url}${secrets.length ? ` · ${s.type === 'stdio' ? T('ortam') : T('başlıklar')}: ${secrets.join(', ')}` : ''}` }),
+          s.oauth?.signedIn ? el('div', { class: 'mcp-signed', text: T('Giriş yapıldı') }) : null,
+          login ? mcpLoginBox(s, login) : null),
         el('div', { class: 'c-actions' },
+          s.oauth && !login ? el('button', { type: 'button', class: 'btn ghost', text: s.oauth.signedIn ? T('Çıkış yap') : T('Giriş yap'), title: T('Hizmetin kendi sayfasında giriş yapılır (OAuth); parolanız Atölye\'ye gelmez'), onclick: () => (s.oauth.signedIn ? mcpSignOut(s) : mcpSignIn(s)) }) : null,
           el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.mcpDraft = { original: { name: s.name, scope: s.scope }, name: s.name, type: s.type === 'stdio' ? 'stdio' : 'http', command: s.command, url: s.url, secrets: '', secretNames: secrets, originalType: s.type === 'stdio' ? 'stdio' : 'http', scope: s.scope, enabled: s.enabled }; setNote(''); } }),
           el('button', { type: 'button', class: 'btn ghost', text: T('Kaldır'), onclick: async () => {
             const r = await sCall('/api/settings/mcp-sunuculari/remove', { name: s.name, scope: s.scope });
@@ -5378,8 +5425,8 @@ const LINKS = {
   },
 };
 LINKS.graylog = {
-  name: 'Graylog Test',
-  urlHint: 'https://graylog-test.sirket.com',
+  name: 'Graylog',
+  urlHint: 'https://graylog.sirket.com',
   noEmail: true,
   steps: () => [
     T("Graylog'u tarayıcıda açın ve ana adresi kopyalayın (ör. https://graylog.sirket.com)."),
@@ -5388,14 +5435,6 @@ LINKS.graylog = {
     SAVE_STEP(),
   ],
   examples: () => T('Örnek: "Graylog\'da son 30 dakikada uygulama-adi için hata kayıtlarını bul ve sebebini özetle".'),
-};
-// Canlı (prod) ortam: aynı adımlar, ayrı adres ve belirteç; araçları graylog_prod_*
-LINKS.graylogprod = {
-  ...LINKS.graylog,
-  name: 'Graylog Prod',
-  urlHint: 'https://graylog.sirket.com',
-  steps: () => [T('Bu, CANLI (prod) ortamın Graylog bağlantısıdır; test ortamı için "Graylog Test" sekmesini kullanın. Yapay zekâ canlı kayıtlara yalnızca okumak için ve siz canlı ortamı sorduğunuzda bakar.'), T('Canlı ortam kayıtları müşteri ya da kişisel bilgi içerebilir ve okunan kayıtlar yapay zekâ hizmetine gönderilir. Kuruluşunuzun bu konudaki kurallarına uyun; mümkünse yalnızca okuma yetkisi olan bir kullanıcının belirtecini kullanın.'), ...LINKS.graylog.steps()],
-  examples: () => T('Örnek: "Graylog prod\'da son 15 dakikada uygulama-adi için hata var mı? Varsa test ortamındakiyle karşılaştır".'),
 };
 // Veritabanları: yalnızca okuma ve yalnızca yerel LLM oturumlarında (bkz. LOCAL_ONLY_TABS); kullanıcı adı ve parola ayrı alanlarda
 LINKS.postgres = {
@@ -5483,7 +5522,139 @@ LINKS.weblogic = {
   ],
   examples: () => T('Örnek: "WebLogic sunucularının durumunu ve sağlıksız uygulama var mı kontrol et".'),
 };
-const links = { status: null, tab: 'jira', result: {} };
+const DB_READ_ONLY = () => T('Atölye yalnızca okuma yapar. Yine de en güvenlisi yalnızca okuma yetkisi olan bir kullanıcıdır; yönetici hesabı kullanmayın. İçerik kişisel bilgi taşıyabileceği için bu bağlantı yalnızca yerel LLM oturumlarında kullanılır.');
+const READ_USER = () => T('Mümkünse yalnızca okuma yetkisi olan bir kullanıcı kullanın; giriş istemeyen kurulumda boş bırakın.');
+LINKS.mongodb = {
+  name: 'MongoDB',
+  urlHint: 'mongodb://db.sirket.com:27017/veritabani',
+  tokenOptional: true,
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: READ_USER,
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('Adresi mongodb://sunucu:27017/veritabani ya da (Atlas) mongodb+srv://kume.xxxx.mongodb.net/veritabani biçiminde yazın. Kullanıcı adı ve parolayı adrese değil aşağıdaki alanlara yazın.'),
+    T('Kullanıcı başka bir veritabanında tanımlıysa adresin sonuna ?authSource=admin, TLS gerekiyorsa ?tls=true ekleyin.'),
+    DB_READ_ONLY(),
+  ],
+  examples: () => T('Örnek: "MongoDB\'de siparisler koleksiyonunun alanlarını göster ve duruma göre kayıt sayısını çıkar".'),
+};
+LINKS.redis = {
+  name: 'Redis',
+  urlHint: 'redis://redis.sirket.com:6379/0',
+  tokenOptional: true,
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: () => T('Redis 6 ve üstünde ACL kullanıcısı; yalnızca parola varsa boş bırakın.'),
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('Adresi redis://sunucu:6379/0 biçiminde yazın; sondaki sayı veritabanı numarasıdır. TLS kullanan sunucuda rediss:// yazın.'),
+    T('Atölye yalnızca anahtar listeleme, okuma ve sunucu durumu komutlarını gönderir. Oturum anahtarları gibi gizli değerler görünebilir; bu yüzden yalnızca yerel LLM oturumlarında kullanılır.'),
+  ],
+  examples: () => T('Örnek: "Redis\'te oturum: ile başlayan kaç anahtar var, bellek kullanımı ne durumda?".'),
+};
+LINKS.kafka = {
+  name: 'Kafka',
+  urlHint: 'kafka1.sirket.com:9092,kafka2.sirket.com:9092',
+  tokenOptional: true,
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: () => T('SASL kullanıcısı; giriş istemeyen kümede boş bırakın.'),
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('Sunucuları virgülle ayırarak yazın: kafka1.sirket.com:9092,kafka2.sirket.com:9092. TLS gerekiyorsa başına kafkas:// ekleyin.'),
+    T('Giriş SCRAM ile yapılıyorsa sonuna ?mechanism=scram-sha-512 (ya da scram-sha-256) ekleyin; yazılmazsa PLAIN kullanılır.'),
+    T('Atölye yalnızca okur: ileti yazmaz, konum (offset) kaydetmez, gerçek tüketici gruplarını etkilemez. İletiler kişisel bilgi taşıyabileceği için yalnızca yerel LLM oturumlarında kullanılır.'),
+  ],
+  examples: () => T('Örnek: "Kafka\'da siparis-olaylari konusunun son 10 iletisini göster ve odeme-servisi grubu geride mi bak".'),
+};
+LINKS.couchbase = {
+  name: 'Couchbase',
+  urlHint: 'http://couchbase.sirket.com:8091',
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: () => T('Mümkünse yalnızca sorgu okuma (Query Select) yetkisi olan bir kullanıcı kullanın.'),
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('Couchbase yönetim adresini yazın (ör. http://couchbase.sirket.com:8091). Atölye sorgu hizmetinin portunu (8093, https için 18093) kendisi bulur; bu port bilgisayarınızdan erişilebilir olmalıdır.'),
+    DB_READ_ONLY(),
+  ],
+  examples: () => T('Örnek: "Couchbase\'de hangi bucket\'lar var? musteri koleksiyonundan 5 örnek kayıt getir".'),
+};
+LINKS.sap = {
+  name: 'SAP',
+  urlHint: 'https://sap.sirket.com:44300?sap-client=100',
+  userLabel: () => T('SAP kullanıcı adı'),
+  userHint: () => T('Yalnızca görüntüleme yetkisi olan bir kullanıcı yeterlidir.'),
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('SAP Gateway (Fiori) adresini yazın: tarayıcıda açtığınız SAP adresinin /sap öncesindeki kısmı. Sistem numarası (client) gerekiyorsa sonuna ?sap-client=100 ekleyin.'),
+    T('SAP tarafında OData hizmetlerinin açık olması ve kullanıcınızın bunları görme yetkisi gerekir; hangi hizmetlerin açık olduğunu SAP yöneticinizden öğrenebilirsiniz.'),
+    DB_READ_ONLY(),
+  ],
+  examples: () => T('Örnek: "SAP\'de satış siparişi hizmetini bul ve bu hafta açılan siparişleri müşteriye göre özetle".'),
+};
+LINKS.xray = {
+  name: 'Xray',
+  urlHint: 'https://xray.cloud.getxray.app',
+  defaultUrl: 'https://xray.cloud.getxray.app',
+  userLabel: () => T('İstemci kimliği (Client ID)'),
+  userHint: () => T('Yalnızca Xray Cloud için; şirket içi Jira kurulumunda boş bırakın.'),
+  tokenLabel: () => T('Gizli anahtar (Client Secret) ya da Jira erişim belirteci'),
+  steps: () => [
+    T('Xray Cloud: adresi olduğu gibi bırakın. Jira → Apps → Xray → API Keys bölümünden bir anahtar oluşturun; istemci kimliğini ve gizli anahtarı aşağıya yazın.'),
+    T('Şirket içi Jira (Data Center): adres yerine Jira adresinizi yazın, istemci kimliğini boş bırakın ve Jira kişisel erişim belirtecinizi yapıştırın.'),
+    SAVE_STEP(),
+  ],
+  examples: () => T('Örnek: "ABC-250 test koşusunda hangi testler kaldı? Hatalarını ve adımlarını özetle".'),
+};
+LINKS.zephyr = {
+  name: 'Zephyr Scale',
+  urlHint: 'https://api.zephyrscale.smartbear.com',
+  defaultUrl: 'https://api.zephyrscale.smartbear.com',
+  noEmail: true,
+  steps: () => [
+    T('Zephyr Scale Cloud: adresi olduğu gibi bırakın. Jira\'da profil resminiz → "Zephyr API keys" sayfasından bir anahtar oluşturun.'),
+    T('Şirket içi Jira (Data Center): adres yerine Jira adresinizi yazın ve Jira kişisel erişim belirtecinizi yapıştırın.'),
+    SAVE_STEP(),
+  ],
+  examples: () => T('Örnek: "ABC projesindeki son test döngüsünde kaç senaryo geçti, kaçı kaldı?".'),
+};
+LINKS.testrail = {
+  name: 'TestRail',
+  urlHint: 'https://sirket.testrail.io',
+  userLabel: () => T('E-posta'),
+  userHint: () => T('TestRail hesabınızın e-postası.'),
+  steps: () => [
+    T('TestRail adresinizi yazın (ör. https://sirket.testrail.io). Yöneticinizin "Administration" → "Site Settings" → "API" bölümünde API erişimini açmış olması gerekir.'),
+    T('Sağ üstteki adınız → "My Settings" → "API Keys" → "Add Key" ile bir anahtar oluşturun ve sayfayı kaydedin.'),
+    SAVE_STEP(),
+  ],
+  examples: () => T('Örnek: "TestRail\'de R45 koşusunda kalan testleri listele ve ilk üçünün adımlarını göster".'),
+};
+LINKS.postman = {
+  name: 'Postman',
+  urlHint: 'https://api.getpostman.com',
+  defaultUrl: 'https://api.getpostman.com',
+  noEmail: true,
+  steps: () => [
+    T('Adresi olduğu gibi bırakın. Postman\'da sağ üstteki profil resmi → "Settings" → "API Keys" → "Generate API Key" deyin.'),
+    T('Atölye koleksiyonlardaki istekleri ve monitör sonuçlarını okur; ortam değişkenlerinin değerlerini, başlık değerlerini ve kimlik bilgilerini göstermez.'),
+    SAVE_STEP(),
+  ],
+  examples: () => T('Örnek: "Postman\'daki Ödeme API koleksiyonunda hangi istekler var, hangilerinin testi yok?".'),
+};
+LINKS.browserstack = {
+  name: 'BrowserStack',
+  urlHint: 'https://api.browserstack.com',
+  defaultUrl: 'https://api.browserstack.com',
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: () => T('BrowserStack "Access Key" bölümünde görünen kullanıcı adı (e-posta değil).'),
+  tokenLabel: () => T('Erişim anahtarı (Access Key)'),
+  steps: () => [
+    T('Adresi olduğu gibi bırakın. BrowserStack\'te Automate sayfasını açın; "Access Key" bölümündeki kullanıcı adını ve erişim anahtarını kopyalayın.'),
+    T('"Kaydet ve sına" deyin.'),
+  ],
+  examples: () => T('Örnek: "BrowserStack\'teki son koşuda hangi cihazlarda test kaldı ve sebebi ne?".'),
+};
+const NEW_LINK = '+'; // açık form yeni kayıt için (kayıt kimlikleri harf ve rakamdan oluşur)
+const links = { status: null, tab: 'jira', result: {}, edit: null };
 // Kayıtlı parola/anahtar alanda nokta nokta görünür; gerçek değer tarayıcıya hiç gelmez. Alan değiştirilmeden
 // bırakılırsa sunucuya boş gönderilir ve kayıtlı değer korunur.
 const SAVED_SECRET = '\u2022'.repeat(12);
@@ -5508,14 +5679,14 @@ const ROLES = {
   analist: {
     name: () => T('Analist'),
     work: 'ask',
-    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 's3', 'tarayici', 'chrome', 'fikirhane', 'repo'],
+    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'reportportal', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'testotomasyon', 's3', 'tarayici', 'chrome', 'fikirhane', 'repo'],
     emptyProject: 'analistProject',
     emptyGeneral: 'analistGeneral',
   },
   gelistirici: {
     name: () => T('Geliştirici'),
     work: 'agent',
-    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 'jenkins', 'fortify', 'sonarqube', 'weblogic', 's3', 'tarayici', 'chrome', 'fikirhane', 'tomcat', 'repo'],
+    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'reportportal', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'testotomasyon', 'jenkins', 'fortify', 'sonarqube', 'weblogic', 's3', 'tarayici', 'chrome', 'fikirhane', 'tomcat', 'repo'],
     emptyProject: 'project',
     emptyGeneral: 'general',
   },
@@ -5528,10 +5699,10 @@ ROLES.sahip = { ...ROLES.analist, name: () => T('Proje Sahibi') };
 ROLES.test = { ...ROLES.analist, name: () => T('Test') };
 state.role = 'analist';
 function currentRole() { return ROLES[state.role] || ROLES.analist; }
-// Outlook, Teams, Tempo ve veritabanları (Oracle, PostgreSQL) her modda ama yalnızca yerel LLM oturumunda vardır
+// Outlook, Teams, Tempo, veritabanları ve veri kaynakları (Oracle, PostgreSQL, MongoDB, Redis, Kafka, Couchbase) ve SAP her modda ama yalnızca yerel LLM oturumunda vardır
 // (e-postalar, mesajlar, iş kayıtları ve sorgu sonuçları yalnızca yerel modele okutulur). Tempo Jira'nın hemen arkasında
 // listelenir; diğerleri tarayıcıdan önce.
-const LOCAL_ONLY_TABS = ['outlook', 'teams', 'oracle', 'postgres'];
+const LOCAL_ONLY_TABS = ['outlook', 'teams', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap'];
 const withJiraTempo = (tabs) => { const at = tabs.indexOf('jira'); return at < 0 ? [...tabs, 'tempo'] : [...tabs.slice(0, at + 1), 'tempo', ...tabs.slice(at + 1)]; };
 const withOutlook = (tabs) => { const at = tabs.indexOf('tarayici'); return at < 0 ? [...tabs, ...LOCAL_ONLY_TABS] : [...tabs.slice(0, at), ...LOCAL_ONLY_TABS, ...tabs.slice(at)]; };
 const roleTabs = () => (currentEngine() === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs);
@@ -5596,11 +5767,20 @@ const LINK_TOOLS = {
   confluence: 'confluence_search, confluence_get_page, confluence_list_attachments, confluence_get_attachment, confluence_create_page, confluence_update_page, confluence_copy_page',
   bitbucket: 'bitbucket_list_repos, bitbucket_my_review_prs, bitbucket_list_pull_requests, bitbucket_get_pull_request, bitbucket_pr_build_status, bitbucket_get_file, bitbucket_list_branches, bitbucket_create_branch, bitbucket_delete_branch',
   graylog: 'graylog_search, graylog_list_streams',
-  graylogprod: 'graylog_prod_search, graylog_prod_list_streams',
   jenkins: 'jenkins_list_jobs, jenkins_get_build, jenkins_get_console, jenkins_trigger_build',
   fortify: 'fortify_list_versions, fortify_list_issues, fortify_get_issue',
   oracle: 'oracle_list_tables, oracle_describe_table, oracle_query',
   postgres: 'postgres_list_tables, postgres_describe_table, postgres_query',
+  mongodb: 'mongodb_list_collections, mongodb_describe, mongodb_find, mongodb_aggregate',
+  redis: 'redis_scan, redis_get, redis_info',
+  kafka: 'kafka_list_topics, kafka_describe_topic, kafka_read_messages, kafka_list_groups, kafka_group_lag',
+  couchbase: 'couchbase_list_keyspaces, couchbase_query',
+  sap: 'sap_list_services, sap_describe_service, sap_query',
+  xray: 'xray_get_test, xray_execution_results, xray_plan_tests',
+  zephyr: 'zephyr_list_cases, zephyr_get_case, zephyr_list_cycles, zephyr_cycle_results',
+  testrail: 'testrail_list_projects, testrail_list_cases, testrail_get_case, testrail_list_runs, testrail_run_tests',
+  postman: 'postman_list_collections, postman_get_collection, postman_list_environments, postman_list_monitors, postman_get_monitor',
+  browserstack: 'browserstack_list_builds, browserstack_list_sessions, browserstack_get_session',
   outlook: 'outlook_search_mail, outlook_get_mail, outlook_list_folders, outlook_list_events',
   reportportal: 'reportportal_list_projects, reportportal_list_launches, reportportal_get_launch, reportportal_list_items, reportportal_get_logs',
   sonarqube: 'sonarqube_list_projects, sonarqube_quality_gate, sonarqube_measures, sonarqube_list_issues, sonarqube_list_hotspots',
@@ -5676,6 +5856,12 @@ function withLinkHint(text) {
   // Birden fazla bağlantı: her birinin notu eklenir ve yapay zekâdan sonuçları birleştirmesi istenir
   return `${text}\n\n${T('(Bu soruda {n} bağlantı birlikte seçili: {names}. Gerekiyorsa hepsinden veri topla, sonuçları bağlantılar arasında ilişkilendir ve tek bir özet hâlinde sun.)', { n: activeLinks.length, names: linkNames(activeLinks) })}\n${activeLinks.map((id) => withOneLinkHint('', id).trim()).join('\n')}`;
 }
+// Türün birden çok bağlantısı varsa yapay zekâya adları ve hangisinin canlı olduğu söylenir (araçlar "baglanti" alanı ister)
+function recordsHint(id) {
+  const list = (links.status?.services?.[id]?.items || []).filter((r) => r.connected);
+  if (list.length < 2) return '';
+  return ` ${T('(Kayıtlı bağlantılar: {list}. Hangisi olduğu sorudan anlaşılmıyorsa tahmin etme, sor; canlı ortama yalnızca açıkça istendiyse bak.)', { list: list.map((r) => (r.prod ? T('{name} [canlı]', { name: r.name }) : r.name)).join(', ') })}`;
+}
 /**
  * engine ve all: notun yazıldığı oturumun motoru ve birlikte seçili bağlantılar. Verilmezse açık oturumunki geçerlidir;
  * iş ve akış adımı kaydedilirken o işin/adımın kendi motoru ve bağlantıları verilir (bkz. jobLinkHint).
@@ -5698,7 +5884,7 @@ function withOneLinkHint(text, activeLink, { engine = currentEngine(), all = act
     return `${text}\n\n${T('(Tarayıcı araçları (browser_navigate vb.) bu oturumda varsa onları kullan. Yoksa yeni bir kütüphane KURMA: Playwright bu bilgisayarda kurulu. Bir Node.js betiği yazıp çalıştır; kütüphane: require("{library}"), tarayıcı: chromium.launch({ channel: "{channel}", headless: {headless} }). Ekran görüntülerini çalışma klasörüne kaydet ve ne gördüğünü anlat.)', { library: br.library.replace(/\\/g, '/'), channel: br.browser, headless: String(Boolean(br.headless)) })}${fk}`;
   }
   const tc = activeLink === 'tomcat' ? ` ${tomcatHint()}` : activeLink === 'tempo' ? ` ${tempoHint()}` : '';
-  return `${text}\n\n${T('({name} bağlantısını kullan; araçlar: {tools})', { name: LINKS[activeLink].name, tools: LINK_TOOLS[activeLink] })}${tc}${fk}`;
+  return `${text}\n\n${T('({name} bağlantısını kullan; araçlar: {tools})', { name: LINKS[activeLink].name, tools: LINK_TOOLS[activeLink] })}${recordsHint(activeLink)}${tc}${fk}`;
 }
 const linksDlg = $('#linksDialog');
 
@@ -5706,6 +5892,9 @@ async function loadLinks() {
   links.status = await fetch('/api/integrations').then((r) => r.json()).catch(() => null);
   renderLinksBadge();
   renderLinkSelect();
+  // Kayıt eklenip silinince araçların alanları ("baglanti") değişir: işlem listesi yeniden okunur
+  for (const id of Object.keys(fetchTools)) delete fetchTools[id];
+  activeLinks.forEach(loadFetchTools);
 }
 // Üst çubuktaki sayı: bu modda görünen bağlantılardan kaçının kurulu olduğu
 function renderLinksBadge() {
@@ -5718,24 +5907,35 @@ function renderLinksBadge() {
 // ---------- Solda gruplu liste: Bağlantılar ve Ayarlar pencerelerinin ortak parçası ----------
 // Gruplu, aranabilir ve ok tuşlarıyla gezilen liste, dar ekrandaki açılır kutu ve sağdaki bölüm başlığı iki pencerede
 // aynıdır. groups: [[grup adı, [kimlik…]]…]. state(id): true / false = durum noktası, null = noktasız satır (yeri
-// korunur); state hiç verilmezse listede nokta olmaz.
-function drawRail({ nav, jump, groups, filter, current, name, state, select, empty }) {
+// korunur); state hiç verilmezse listede nokta olmaz. open (Set) verilirse grup başlıkları açılıp kapanan düğme olur:
+// kapalı grubun satırları çizilmez, arama yapılırken eşleşen gruplar açık görünür.
+function drawRail({ nav, jump, groups, filter, current, name, state, select, empty, open = null }) {
   const q = filter.trim().toLocaleLowerCase('tr');
   const hit = (s) => s.toLocaleLowerCase('tr').includes(q);
   // Arama satır adında ve grup adında yapılır ("veri" yazınca Oracle ve PostgreSQL çıkar)
   const shown = groups.map(([group, ids]) => [group, !q || hit(group) ? ids : ids.filter((id) => hit(name(id)))]).filter(([, ids]) => ids.length);
   // Liste her çizimde yenilenir: kaydırma yeri ve klavye odağı korunur
   const top = nav.scrollTop;
-  const focused = nav.contains(document.activeElement) ? document.activeElement.dataset.link : null;
+  const active = nav.contains(document.activeElement) ? document.activeElement.dataset : {};
+  const groupToggle = (group, ids) => {
+    const expanded = Boolean(q) || open.has(group);
+    const stateful = state ? ids.filter((id) => state(id) !== null) : [];
+    const n = stateful.filter(state).length;
+    return el('button', { class: 'links-group-name links-group-toggle', type: 'button', 'data-group': group, 'aria-expanded': String(expanded), disabled: Boolean(q),
+      onclick: () => { if (open.has(group)) open.delete(group); else open.add(group); drawRail({ nav, jump, groups, filter, current, name, state, select, empty, open }); } },
+    el('span', { class: 'links-chevron', 'aria-hidden': 'true' }), el('span', { class: 'links-item-name', text: group }),
+    n ? el('span', { class: 'links-group-count', text: String(n), title: T('{n} kurulu', { n }) }) : null);
+  };
   nav.replaceChildren(...(shown.length ? shown.map(([group, ids]) => el('div', { class: 'links-group', role: 'group', 'aria-label': group },
-    el('div', { class: 'links-group-name', text: group }),
-    ...ids.map((id) => {
+    open ? groupToggle(group, ids) : el('div', { class: 'links-group-name', text: group }),
+    ...(open && !q && !open.has(group) ? [] : ids).map((id) => {
       const on = state ? state(id) : null;
       return el('button', { class: 'links-item', type: 'button', 'data-link': id, 'aria-current': id === current ? 'true' : null, title: on === null ? null : `${name(id)}: ${on ? T('Kurulu') : T('Kurulmadı')}`, onclick: () => select(id) },
         state ? el('span', { class: `links-dot${on ? ' on' : on === null ? ' none' : ''}` }) : null, el('span', { class: 'links-item-name', text: name(id) }));
     }))) : [el('div', { class: 'links-empty', text: empty })]));
   nav.scrollTop = top;
-  if (focused) nav.querySelector(`[data-link="${focused}"]`)?.focus();
+  const again = active.link ? [...nav.querySelectorAll('[data-link]')].find((x) => x.dataset.link === active.link) : active.group ? [...nav.querySelectorAll('[data-group]')].find((x) => x.dataset.group === active.group) : null;
+  again?.focus();
   // Dar ekranda liste yerine açılır kutu
   jump.replaceChildren(...groups.map(([group, ids]) => el('optgroup', { label: group }, ...ids.map((id) => {
     const on = state ? state(id) : null;
@@ -5750,20 +5950,24 @@ function drawRailHead(head, { group, title, state = null }) {
     state === null ? null : el('span', { class: `links-pill${state ? ' on' : ''}`, text: state ? T('Kurulu') : T('Kurulmadı') }),
   ].filter(Boolean));
 }
+const ROWS = '.links-item, .links-group-toggle:not(:disabled)'; // ok tuşlarıyla gezilen satırlar
 // Arama kutusu, liste ve açılır kutunun olayları. draw yalnızca listeyi yeniden çizer; select bölümü açar.
 function wireRail({ filter, nav, jump, setFilter, draw, select }) {
   filter.addEventListener('input', () => { setFilter(filter.value); draw(); });
   filter.addEventListener('keydown', (e) => {
     const first = nav.querySelector('.links-item');
     if (e.key === 'Escape' && filter.value) { e.preventDefault(); filter.value = ''; setFilter(''); draw(); }
-    else if (e.key === 'ArrowDown' && first) { e.preventDefault(); first.focus(); }
+    else if (e.key === 'ArrowDown' && nav.querySelector(ROWS)) { e.preventDefault(); nav.querySelector(ROWS).focus(); }
     else if (e.key === 'Enter' && first) { e.preventDefault(); select(first.dataset.link); }
   });
   // Listede ok tuşlarıyla gezilir; Enter ya da boşluk seçer
   nav.addEventListener('keydown', (e) => {
-    const items = [...nav.querySelectorAll('.links-item')];
+    const items = [...nav.querySelectorAll(ROWS)];
     const at = items.indexOf(document.activeElement);
     if (at < 0) return;
+    // Grup başlığında sağ ok açar, sol ok kapatır
+    const expanded = items[at].getAttribute('aria-expanded');
+    if ((e.key === 'ArrowRight' && expanded === 'false') || (e.key === 'ArrowLeft' && expanded === 'true')) { e.preventDefault(); items[at].click(); return; }
     const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null;
     if (to === null) return;
     e.preventDefault();
@@ -5780,14 +5984,16 @@ function wireRail({ filter, nav, jump, setFilter, draw, select }) {
 const LINK_GROUPS = [
   [() => T('İş ve doküman'), ['jira', 'tempo', 'confluence']],
   [() => T('Kod ve kalite'), ['bitbucket', 'jenkins', 'fortify', 'sonarqube']],
-  [() => T('Kayıt ve sunucu'), ['graylog', 'graylogprod', 'weblogic', 'tomcat']],
-  [() => T('Veritabanı'), ['oracle', 'postgres']],
+  [() => T('Kayıt ve sunucu'), ['graylog', 'weblogic', 'tomcat']],
+  [() => T('Veritabanı ve veri akışı'), ['oracle', 'postgres', 'mongodb', 'couchbase', 'redis', 'kafka']],
+  [() => T('ERP ve CRM'), ['sap']],
   [() => T('Dosya depolama'), ['s3']],
-  [() => T('Test'), ['reportportal', 'testotomasyon', 'tarayici', 'chrome', 'fikirhane']],
+  [() => T('Test'), ['xray', 'zephyr', 'testrail', 'reportportal', 'postman', 'browserstack', 'testotomasyon', 'tarayici', 'chrome', 'fikirhane']],
   [() => T('İletişim'), ['outlook', 'teams']],
   [() => T('Bu bilgisayar'), ['repo']],
 ];
 links.filter = '';
+links.open = new Set(); // açık grup başlıkları; pencere her açıldığında hepsi kapalı başlar
 const linkName = (id) => (id === 'repo' ? T('İlk repom') : LINKS[id].name);
 // Kurulu mu? "İlk repom" bir bağlantı değil, işlemdir: durumu yoktur (null)
 function linkState(id) {
@@ -5804,6 +6010,7 @@ function linkGroups() {
   return groups.filter(([, ids]) => ids.length);
 }
 function selectLink(id) {
+  if (links.tab !== id) links.edit = null;
   links.tab = id;
   renderLinks();
   $('#linksBody').scrollTop = 0;
@@ -5812,7 +6019,7 @@ function selectLink(id) {
 function renderLinksNav() {
   const groups = linkGroups();
   drawRail({ nav: $('#linksTabs'), jump: $('#linksJump'), groups, filter: links.filter, current: links.tab,
-    name: linkName, state: linkState, select: selectLink, empty: T('Eşleşen bağlantı yok.') });
+    name: linkName, state: linkState, select: selectLink, empty: T('Eşleşen bağlantı yok.'), open: links.open });
   const stateful = groups.flatMap(([, ids]) => ids).filter((id) => linkState(id) !== null);
   $('#linksSummary').textContent = T('{n} / {total} kurulu', { n: stateful.filter(linkState).length, total: stateful.length });
 }
@@ -5840,70 +6047,118 @@ function renderLinks() {
 
   const id = links.tab;
   const def = LINKS[id];
-  const cur = services[id] || {};
-  const url = el('input', { type: 'url', value: cur.url || '', placeholder: def.urlHint, spellcheck: 'false', autocomplete: 'off' });
-  const email = el('input', { type: def.userLabel ? 'text' : 'email', value: cur.email || '', placeholder: def.userLabel ? '' : T('yalnızca Cloud (atlassian.net / bitbucket.org) için'), autocomplete: 'off', spellcheck: 'false' });
-  const token = secretInput(cur.hasToken, T('API anahtarını yapıştırın'));
-  // Oracle: değişiklik yapan ifadelere izin (oracle_execute); kapalıyken bağlantı yalnızca okur
-  const dbWrite = id === 'oracle' ? el('input', { type: 'checkbox', checked: Boolean(cur.write) }) : null;
-  const result = el('div', { class: 'links-result' });
-  const show = (r) => {
-    links.result[id] = r;
-    result.hidden = !r;
-    if (!r) return;
-    result.className = `links-result ${r.ok ? 'ok' : r.pending ? '' : 'err'}`;
-    result.textContent = r.pending ? T('Bağlantı sınanıyor…')
+  // Aynı türden birden çok bağlantı eklenebilir (bkz. src/ornekler.js): üstte kayıtların listesi, altta "+ Yeni ekle".
+  // links.edit: açık formun kaydı (kimliği ya da NEW_LINK); hiç kayıt yoksa form kendiliğinden açıktır.
+  const items = services[id]?.items || [];
+  let editing = links.edit?.service === id ? links.edit.id : null;
+  if (editing !== null && editing !== NEW_LINK && !items.some((r) => r.id === editing)) editing = null;
+  if (editing === null && !items.length) editing = NEW_LINK;
+  const resultKey = (rec) => `${id}|${rec}`;
+  const open = (rec) => { links.edit = rec === null ? null : { service: id, id: rec }; renderLinks(); };
+  const resultBox = (rec) => {
+    const r = links.result[resultKey(rec)];
+    const box = el('div', { class: `links-result ${r?.ok ? 'ok' : r?.pending ? '' : 'err'}` });
+    box.hidden = !r;
+    if (!r) return box;
+    box.textContent = r.pending ? T('Bağlantı sınanıyor…')
       : r.ok ? T('Bağlantı başarılı: {user} olarak giriş yapıldı.', { user: r.user })
         : T('Bağlanılamadı: {error}', { error: r.error });
-    if (!r.ok && !r.pending) result.append(el('div', {}, askErrorButton(T('{name} bağlantısını kurma', { name: def.name }), r.error)));
+    if (!r.ok && !r.pending) box.append(el('div', {}, askErrorButton(T('{name} bağlantısını kurma', { name: def.name }), r.error)));
+    return box;
   };
-  const runTest = async () => {
-    show({ pending: true });
-    const r = await fetch(`/api/integrations/${id}/test?lang=${getLang()}`, { method: 'POST' }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-    links.result[id] = r;
-    if (links.tab === id) renderLinks(); // nokta ve düğmeler güncellensin
+  const runTest = async (rec) => {
+    links.result[resultKey(rec)] = { pending: true };
+    if (links.tab === id) renderLinks();
+    const r = await fetch(`/api/integrations/${id}/test?id=${encodeURIComponent(rec)}&lang=${getLang()}`, { method: 'POST' }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
+    links.result[resultKey(rec)] = r;
+    // Sınama sürerken kullanıcı başka bir form açtıysa yazdıkları silinmesin
+    if (links.tab === id && links.edit?.service !== id) renderLinks();
+    return r;
   };
-  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet ve sına'), onclick: async () => {
-    saveBtn.disabled = true;
-    try {
-      const res = await fetch(`/api/integrations/${id}?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: url.value, email: email.value, token: secretValue(token), ...(dbWrite ? { write: dbWrite.checked } : {}) }) });
-      const data = await res.json();
-      if (!res.ok) return show({ ok: false, error: data.error });
-      await loadLinks();
-      await runTest();
-    } catch (e) { show({ ok: false, error: e.message }); // sunucuya ulaşılamadı: sessizce geçilmesin
-    } finally { saveBtn.disabled = false; }
-  } });
-  const removeBtn = el('button', { class: 'btn ghost', type: 'button', text: T('Bağlantıyı kaldır'), onclick: async () => {
-    if (!confirm(T('{name} bağlantısı ve kayıtlı API anahtarı silinsin mi?', { name: def.name }))) return;
-    await fetch(`/api/integrations/${id}`, { method: 'DELETE' });
-    links.result[id] = null;
+  const removeRecord = async (r) => {
+    if (!confirm(T('{name} bağlantısı ve kayıtlı API anahtarı silinsin mi?', { name: `${def.name} ${r.name}` }))) return;
+    await fetch(`/api/integrations/${id}?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+    delete links.result[resultKey(r.id)];
+    links.edit = null;
     await loadLinks();
     renderLinks();
-  } });
+  };
+  const list = items.length ? el('div', { class: 'link-records' }, ...items.map((r) => el('div', { class: `link-record${editing === r.id ? ' editing' : ''}` },
+    el('div', { class: 'link-record-main' },
+      el('div', { class: 'link-record-name' }, el('span', { class: `links-dot${r.connected ? ' on' : ''}` }), el('strong', { text: r.name }), r.prod ? el('span', { class: 'link-prod', text: T('CANLI') }) : null),
+      el('div', { class: 'link-record-url', text: r.url || '—', title: r.url })),
+    // Form açıkken satır düğmeleri gizlenir: yazılanlar yeniden çizimde kaybolmasın
+    editing === null ? el('div', { class: 'link-record-actions' },
+      r.connected ? el('button', { class: 'btn ghost', type: 'button', text: T('Sına'), disabled: Boolean(links.result[resultKey(r.id)]?.pending), 'aria-label': `${T('Sına')}: ${r.name}`, onclick: () => runTest(r.id) }) : null,
+      el('button', { class: 'btn ghost', type: 'button', text: T('Düzenle'), 'aria-label': `${T('Düzenle')}: ${r.name}`, onclick: () => open(r.id) }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Kaldır'), 'aria-label': `${T('Kaldır')}: ${r.name}`, onclick: () => removeRecord(r) })) : null,
+    editing === null ? resultBox(r.id) : null))) : null;
 
-  const steps = el('ol', { class: 'links-steps' }, ...def.steps().map((s) => (Array.isArray(s)
-    ? el('li', {}, el('span', { text: `${s[0]} ` }), el('a', { href: s[1], target: '_blank', rel: 'noopener noreferrer', text: s[1] }))
-    : el('li', { text: s }))));
-  $('#linksBody').replaceChildren(...[
-    steps,
-    el('label', { class: 'links-field' }, el('span', { text: T('Adres') }), url),
-    def.noEmail ? null : el('label', { class: 'links-field' }, el('span', { text: def.userLabel ? def.userLabel() : T('E-posta') }), email, el('small', { text: def.userHint ? def.userHint() : T('Şirket içi kurulumda (kişisel erişim belirteci) boş bırakın.') })),
-    el('label', { class: 'links-field' }, el('span', { text: def.tokenLabel ? def.tokenLabel() : T('API anahtarı') }), token,
-      links.status?.files ? savedWhere(T('Kayıt yeri: {claude} ve {copilot}', links.status.files)) : null),
-    dbWrite ? el('label', { class: 'links-field' },
-      el('span', {}, dbWrite, el('span', { text: ` ${T('Değişiklik yapan ifadelere izin ver')}` })),
-      el('small', { text: T('Açıkken yapay zekâ INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, FLASHBACK gibi ifadeleri ve PL/SQL bloklarını da çalıştırabilir. Her ifade çalışmadan önce size gösterilir ve onayınız istenir ("hep izin ver" yoktur; izinleri atlama kipinde de sorulur); yalnızca Agent kipinde çalışır, zamanlanmış işlerde çalışmaz. Onayladığınız ifade kalıcıdır (commit edilir), geri alınamaz. Canlı (üretim) veritabanında açmayın. Seçenek "Kaydet ve sına" ile kaydedilir.') })) : null,
-    el('div', { class: 'links-actions' }, saveBtn,
-      cur.connected ? el('button', { class: 'btn', type: 'button', text: T('Bağlantıyı sına'), onclick: runTest }) : null,
-      cur.hasToken || cur.url ? removeBtn : null,
-      helpButton(id)),
-    result,
+  const needsClient = id === 'oracle' && (oracleClientUi.active || Object.entries(links.result).some(([k, r]) => k.startsWith('oracle|') && r?.needsClient));
+  const retest = () => { const failed = items.find((r) => links.result[resultKey(r.id)]?.needsClient) || items[0]; if (failed) runTest(failed.id); };
+  const body = [list];
+  if (editing === null) {
+    body.push(
+      el('div', { class: 'links-actions' }, el('button', { class: 'btn', type: 'button', text: T('+ Yeni ekle'), onclick: () => open(NEW_LINK) }), helpButton(id)),
+      items.length > 1 ? el('p', { class: 'links-intro', text: T('Sorunuzda bağlantının adını geçirin (ör. "{name}"); hangisi olduğu belli değilse yapay zekâ size sorar.', { name: items[1].name }) }) : null,
+    );
+  } else {
+    const cur = items.find((r) => r.id === editing) || {};
+    const isNew = editing === NEW_LINK;
+    const name = el('input', { type: 'text', value: cur.name || '', placeholder: T('ör. Test, Prod, Raporlama'), maxlength: '40', spellcheck: 'false', autocomplete: 'off' });
+    const prod = el('input', { type: 'checkbox', checked: Boolean(cur.prod) });
+    const url = el('input', { type: 'text', inputmode: 'url', value: cur.url || (isNew ? def.defaultUrl || '' : ''), placeholder: def.urlHint, spellcheck: 'false', autocomplete: 'off' });
+    const email = el('input', { type: def.userLabel ? 'text' : 'email', value: cur.email || '', placeholder: def.userLabel ? '' : T('yalnızca Cloud (atlassian.net / bitbucket.org) için'), autocomplete: 'off', spellcheck: 'false' });
+    const token = secretInput(cur.hasToken, def.tokenOptional ? T('Gerekmiyorsa boş bırakın') : T('API anahtarını yapıştırın'));
+    // Oracle: değişiklik yapan ifadelere izin (oracle_execute); kapalıyken bağlantı yalnızca okur
+    const dbWrite = id === 'oracle' ? el('input', { type: 'checkbox', checked: Boolean(cur.write) }) : null;
+    const result = el('div');
+    const showError = (error) => { links.result[resultKey(editing)] = { ok: false, error }; result.replaceChildren(resultBox(editing)); };
+    const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet ve sına'), onclick: async () => {
+      saveBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/integrations/${id}?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+          ...(isNew ? { create: true } : { id: editing }), name: name.value, prod: prod.checked, url: url.value, email: email.value, token: secretValue(token),
+          ...(def.tokenOptional && !token.value ? { clearToken: true } : {}), ...(dbWrite ? { write: dbWrite.checked } : {}) }) });
+        const data = await res.json();
+        if (!res.ok) return showError(data.error);
+        delete links.result[resultKey(NEW_LINK)];
+        links.edit = null;
+        await loadLinks();
+        await runTest(data.saved);
+      } catch (e) { showError(e.message); // sunucuya ulaşılamadı: sessizce geçilmesin
+      } finally { saveBtn.disabled = false; }
+    } });
+    const steps = el('ol', { class: 'links-steps' }, ...def.steps().map((s) => (Array.isArray(s)
+      ? el('li', {}, el('span', { text: `${s[0]} ` }), el('a', { href: s[1], target: '_blank', rel: 'noopener noreferrer', text: s[1] }))
+      : el('li', { text: s }))));
+    if (links.result[resultKey(editing)]) result.append(resultBox(editing));
+    body.push(
+      items.length ? el('div', { class: 'command-head', text: isNew ? T('Yeni {name} bağlantısı', { name: def.name }) : T('{name} düzenleniyor', { name: cur.name }) }) : null,
+      steps,
+      el('label', { class: 'links-field' }, el('span', { text: T('Bağlantının adı') }), name, el('small', { text: items.length ? T('Aynı türdeki bağlantıları birbirinden ayırır; sorularınızda bu adı kullanın.') : T('İsteğe bağlı. Bu türden birden çok bağlantı ekleyecekseniz (ör. test ve canlı ortam) ayırt edici bir ad yazın.') })),
+      el('label', { class: 'links-field' }, el('span', { text: T('Adres') }), url),
+      def.noEmail ? null : el('label', { class: 'links-field' }, el('span', { text: def.userLabel ? def.userLabel() : T('E-posta') }), email, el('small', { text: def.userHint ? def.userHint() : T('Şirket içi kurulumda (kişisel erişim belirteci) boş bırakın.') })),
+      el('label', { class: 'links-field' }, el('span', { text: def.tokenLabel ? def.tokenLabel() : T('API anahtarı') }), token,
+        links.status?.files ? savedWhere(T('Kayıt yeri: {claude} ve {copilot}', links.status.files)) : null),
+      el('label', { class: 'links-field' },
+        el('span', {}, prod, el('span', { text: ` ${T('Canlı (prod) ortam')}` })),
+        el('small', { text: T('İşaretlerseniz yapay zekâya bunun canlı ortam olduğu ve buraya yalnızca siz açıkça istediğinizde bakması gerektiği söylenir.') })),
+      dbWrite ? el('label', { class: 'links-field' },
+        el('span', {}, dbWrite, el('span', { text: ` ${T('Değişiklik yapan ifadelere izin ver')}` })),
+        el('small', { text: T('Açıkken yapay zekâ INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, FLASHBACK gibi ifadeleri ve PL/SQL bloklarını da çalıştırabilir. Her ifade çalışmadan önce size gösterilir ve onayınız istenir ("hep izin ver" yoktur; izinleri atlama kipinde de sorulur); yalnızca Agent kipinde çalışır, zamanlanmış işlerde çalışmaz. Onayladığınız ifade kalıcıdır (commit edilir), geri alınamaz. Canlı (üretim) veritabanında açmayın. Seçenek "Kaydet ve sına" ile kaydedilir.') })) : null,
+      el('div', { class: 'links-actions' }, saveBtn,
+        items.length ? el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { delete links.result[resultKey(NEW_LINK)]; open(null); } }) : null,
+        helpButton(id)),
+      result,
+    );
+  }
+  body.push(
     // Oracle istemcisi kutusu: yalnızca bağlantı istemci gerektiren bir hata verdiyse ya da indirme başlatıldıysa
-    id === 'oracle' && (links.result[id]?.needsClient || oracleClientUi.active) ? oracleClientBox(runTest) : null,
+    needsClient ? oracleClientBox(retest) : null,
     el('p', { class: 'links-intro', text: def.examples() }),
-  ].filter(Boolean));
-  show(links.result[id] || null);
+  );
+  $('#linksBody').replaceChildren(...body.filter(Boolean));
   const f = links.status?.files;
   $('#linksNote').textContent = f
     ? T('Bilgiler yalnızca bu bilgisayarda, Atölye ve Copilot CLI ayar dosyalarında saklanır: {claude} ve {copilot}. API anahtarı bu dosyalarda düz metin olarak durur; anahtara gereğinden geniş izin vermeyin.', f) + ' ' + T('Not: şirketinizin Copilot politikası üçüncü taraf MCP sunucularını kapatmışsa bu araçlar yalnızca yerel LLM oturumlarında kullanılabilir.')
@@ -5915,6 +6170,8 @@ $('#linksBtn').onclick = async () => {
   repoUi.info = null; // Git ve Bitbucket durumu her açılışta yeniden okunur
   $('#linksFilter').value = '';
   links.filter = '';
+  links.open.clear();
+  links.edit = null;
   renderLinks();
   linksDlg.showModal();
   $('#linksTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
@@ -5930,7 +6187,6 @@ const HELP_PROMPTS = {
   bitbucket: () => T('Bitbucket bağlantısını kurmak istiyorum ama teknik biri değilim. Bitbucket adresimi nereden bulurum ve HTTP erişim belirtecini (API anahtarı) nasıl oluştururum? Adım adım, sade bir dille anlat; takıldığım yerde soracağım.'),
   oracle: () => T('Veritabanı bağlantısını (Oracle / PostgreSQL) kurmak istiyorum. Bağlantı adresini (sunucu, port, servis ya da veritabanı adı) nereden öğrenirim, yalnızca okuma yetkisi olan bir kullanıcıyı nasıl isterim ve bağlanamazsam neleri kontrol etmeliyim? Adım adım anlat.'),
   postgres: () => T('Veritabanı bağlantısını (Oracle / PostgreSQL) kurmak istiyorum. Bağlantı adresini (sunucu, port, servis ya da veritabanı adı) nereden öğrenirim, yalnızca okuma yetkisi olan bir kullanıcıyı nasıl isterim ve bağlanamazsam neleri kontrol etmeliyim? Adım adım anlat.'),
-  graylogprod: () => T('Graylog canlı (prod) ortam bağlantısını kurmak istiyorum ama teknik biri değilim. Canlı Graylog adresini nereden bulurum, erişim belirtecini (API token) nasıl oluştururum ve yalnızca okuma yetkisi olan bir belirteç nasıl alırım? Adım adım, sade bir dille anlat.'),
   graylog: () => T('Graylog bağlantısını kurmak istiyorum ama teknik biri değilim. Graylog adresimi nereden bulurum ve erişim belirtecini (API token) nasıl oluştururum? Adım adım, sade bir dille anlat; takıldığım yerde soracağım.'),
   reportportal: () => T('ReportPortal bağlantısını kurmak istiyorum ama teknik biri değilim. ReportPortal adresimi ve proje adımı nereden bulurum, API anahtarını nasıl oluştururum? Adım adım, sade bir dille anlat.'),
   teams: () => T('Teams bağlantısını kurmak istiyorum ama teknik biri değilim. Microsoft Graph Explorer\'da şirket hesabımla nasıl giriş yaparım, Chat.Read iznine nasıl onay veririm ve erişim anahtarını (access token) nereden kopyalarım? "Yönetici onayı gerekiyor" uyarısı çıkarsa ne yapmalıyım? Adım adım anlat.'),
@@ -5983,7 +6239,7 @@ if (typeof window.atolyeAlinti === 'string' && window.chrome?.webview) {
   btn.onclick = () => notice(T('Ekran alıntısı için Atölye penceresini kapatıp yeniden açın: Atölye güncellendi, pencere hâlâ eski programla çalışıyor.'), 'info');
 }
 
-const helpButton = (id) => el('button', { class: 'btn ghost links-help', type: 'button', text: T('Yapay zekâdan yardım al'), title: T('Hazır bir soruyla yeni bir sohbet açar; göndermeden önce düzenleyebilirsiniz'), onclick: () => askAi(HELP_PROMPTS[id]()) });
+const helpButton = (id) => el('button', { class: 'btn ghost links-help', type: 'button', text: T('Yapay zekâdan yardım al'), title: T('Hazır bir soruyla yeni bir sohbet açar; göndermeden önce düzenleyebilirsiniz'), onclick: () => askAi(HELP_PROMPTS[id] ? HELP_PROMPTS[id]() : T('{name} bağlantısını kurmak istiyorum ama teknik biri değilim. Adresi nereden bulurum, erişim anahtarını ya da yalnızca okuma yetkisi olan bir kullanıcıyı nasıl edinirim ve bağlanamazsam neleri kontrol etmeliyim? Adım adım, sade bir dille anlat; takıldığım yerde soracağım.', { name: LINKS[id].name })) });
 const askErrorButton = (what, error) => el('button', { class: 'btn ghost', type: 'button', text: T('Bu hatayı yapay zekâya sor'),
   onclick: () => askAi(T('{what} sırasında şu hatayı aldım, teknik biri değilim. Sebebi ne olabilir ve nasıl düzeltirim? Adım adım anlat.\n\nHata: {error}', { what, error })) });
 
@@ -8693,10 +8949,10 @@ function renderTeamsTab() {
   $('#linksNote').textContent = f ? T('Yalnızca "Teams açık" bilgisi Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Erişim anahtarı ve mesajlar hiçbir yere kaydedilmez.', f) : '';
 }
 
-// ---------- Tempo (timesheet) bağlantısı ----------
+// ---------- Tempo bağlantısı ----------
 // Jira'nın iş kaydı eklentisi. Ayrı adres ya da anahtar yoktur: Jira bağlantısınınkiler kullanılır. Burada yalnızca açılır,
 // sınanır ve kullanıcının kendi kuralları yazılır. Ne girileceğini yapay zekâ geçmiş kayıtlardan öğrenip sohbette sorar.
-LINKS.tempo = { name: T('Tempo (timesheet)') };
+LINKS.tempo = { name: 'Tempo' };
 LINK_TOOLS.tempo = 'tempo_profile, tempo_status, tempo_log_work, tempo_delete_worklog';
 const tempoHint = () => T('(Timesheet için önce tempo_profile ile geçmiş düzenimi ve tempo_status ile eksik günleri öğren. Hangi güne, hangi işe, kaç saat gireceğini geçmişime göre bir tablo hâlinde öner ve bana sor; ben onaylamadan tempo_log_work çağırma. Onaylananları tek çağrıda gir, sonra tempo_status ile kontrol et.)');
 const tempoUi = { result: null, notes: null };
@@ -9721,7 +9977,8 @@ function renderFetchDialog() {
   pick.onchange = () => { fetchUi.tool = pick.value; fetchUi.result = null; renderFetchDialog(); };
   const inputs = {};
   const fields = Object.entries(tool.properties || {}).map(([key, p]) => {
-    const input = el('input', { type: p.type === 'number' ? 'number' : 'text', spellcheck: 'false', autocomplete: 'off' });
+    const input = p.enum ? el('select', { class: 'links-select' }, el('option', { value: '', text: T('Seçin…') }), ...p.enum.map((v) => el('option', { value: v, text: v })))
+      : p.type === 'boolean' ? el('input', { type: 'checkbox' }) : el('input', { type: p.type === 'number' ? 'number' : 'text', spellcheck: 'false', autocomplete: 'off' });
     inputs[key] = input;
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
     return el('label', { class: 'links-field' }, el('span', { text: `${p.description || key}${tool.required.includes(key) ? ' *' : ''}` }), input);
@@ -9735,6 +9992,7 @@ function renderFetchDialog() {
   async function run() {
     const args = {};
     for (const [k, input] of Object.entries(inputs)) {
+      if (input.type === 'checkbox') { if (input.checked) args[k] = true; continue; }
       const v = input.value.trim();
       if (v) args[k] = input.type === 'number' ? Number(v) : v;
     }

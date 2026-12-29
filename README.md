@@ -243,7 +243,7 @@ Sol üstteki **Mod** seçicisi arayüzü kullanan kişiye göre düzenler:
 
 | Mod | Görünen bağlantılar | Öneriler ve anlatım |
 |---|---|---|
-| **Analist** (varsayılan) | Jira, Confluence, Bitbucket, Graylog Test, Graylog Prod, ReportPortal, İlk repom | Projeyi sade dille anlatma, iş kurallarını çıkarma, değişiklik etkisi; Claude teknik olmayan dille anlatır ve istenmedikçe bir şeyi değiştirmez |
+| **Analist** (varsayılan) | Jira, Confluence, Bitbucket, Graylog, ReportPortal, test araçları (Xray, Zephyr Scale, TestRail, Postman, BrowserStack), İlk repom | Projeyi sade dille anlatma, iş kurallarını çıkarma, değişiklik etkisi; Claude teknik olmayan dille anlatır ve istenmedikçe bir şeyi değiştirmez |
 | **Proje Sahibi** (Project Owner) | Analistle aynı | Analistle aynı; birden fazla bağlantıyı birlikte ele alma yönergesiyle (ör. Jira + Bitbucket + Confluence) ve yapay zekâ hepsinden veri toplayıp tek bir özet çıkarır; toplu değişikliklerden önce onay ister |
 | **Test** | Analistle aynı | Analistle aynı öneriler; yapay zekâ test edilebilir davranışa odaklanır: test senaryoları, beklenen/gerçekleşen sonuç, yeniden üretme adımları, değişikliğin riskli alanları; hatayı doğrudan kayıt açılabilecek biçimde yazar ve istenmedikçe bir şeyi değiştirmez |
 | **Geliştirici** | Analistteki bağlantılar + Jenkins, Fortify, SonarQube, WebLogic | Test çalıştırma, kod inceleme; Claude kısa ve teknik yanıt verir |
@@ -480,7 +480,7 @@ Node.js'i Atölye ile gelen kurulumlarda `node` yerine `runtime\node.exe` yazın
 Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanmış açık kayıtları listele", "ABC-123'ü oku",
 "Confluence'ta kurulum dokümanını bul", "şu deponun açık çekme isteklerini incele".
 
-- **Tempo (timesheet)** (yalnızca **yerel LLM** oturumlarında; Outlook ve Teams gibi) sekmesi, Jira'daki Tempo
+- **Tempo** (yalnızca **yerel LLM** oturumlarında; Outlook ve Teams gibi) sekmesi, Jira'daki Tempo
   Timesheets eklentisine (Server / Data Center) iş kaydı girmeyi açar. İş kayıtları ve geçmiş yalnızca seçilen yerel
   modele okutulur; Claude Code ve GitHub Copilot oturumlarına Tempo araçları sunulmaz.
   Ayrı anahtar gerekmez, Jira bağlantısının adresi ve belirteci kullanılır; ayar dosyasına yalnızca `TEMPO_ENABLED` ve
@@ -624,8 +624,17 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   (yeni dal; başlangıç verilmezse varsayılan daldan), `bitbucket_delete_branch` (dalı siler: ad birebir eşleşmeli,
   varsayılan dal ve açık çekme isteği olan dal silinmez; sonuçta dalın son commit'i yazılır, aynı adla o commit'ten dal
   oluşturmak silmeyi geri alır). Dal oluşturma ve silme için erişim belirtecinin depoda **yazma** izni olmalıdır,
-  `graylog_search`, `graylog_list_streams` (Graylog Test; erişim belirteciyle log arama), `graylog_prod_search`,
-  `graylog_prod_list_streams` (Graylog Prod: canlı ortam, ayrı adres ve belirteçle; yalnızca okuma).
+  `graylog_search`, `graylog_list_streams` (erişim belirteciyle log arama; yalnızca okuma).
+- **Aynı türden birden çok bağlantı:** Jira'dan Kafka'ya, adres ve anahtarla kurulan her tür için **+ Yeni ekle** ile
+  istenen kadar (en çok 20) bağlantı eklenir; her birinin adı vardır (ör. Test, Prod, Raporlama) ve isteğe bağlı olarak
+  **Canlı (prod) ortam** diye işaretlenir. Birden çok bağlantı varken araçlar hangisinin kullanılacağını (`baglanti`)
+  zorunlu ister; belli değilse yapay zekâ sorar, canlıya yalnızca açıkça istenince bakar. Eski "Graylog Test" ve "Graylog
+  Prod" bağlantıları kendiliğinden Graylog'un "Test" ve "Prod" bağlantıları olur. Tempo ve depo indirme, Jira'nın ve
+  Bitbucket'ın ilk bağlantısını kullanır. Listedeki grup başlıkları pencere her açıldığında kapalı gelir; tıklayınca ya da
+  arama yapınca açılır.
+- **Test araçları** (bütün modlarda, yalnızca okuma): **Xray** ve **Zephyr Scale** (Cloud ya da şirket içi Jira eklentisi),
+  **TestRail**, **Postman** (ortam değişkeni ve başlık değerleri, istek gövdeleri gösterilmez), **BrowserStack** (Automate ve
+  App Automate).
 - **Test Otomasyonu** (bütün modlarda): test otomasyon deposunun klasörü ve çalıştırma komutu kaydedilir (depo buradan
   indirilebilir, komut proje türüne göre önerilir: Maven/Cucumber, Gradle, Playwright, Cypress, pytest, .NET). Bitbucket bağlıysa
   depo oradaki listeden seçilir. İsteğe bağlı bir release dalı kaydedilebilir; kaydedilmezse yapay zekâ çalıştırmadan
@@ -693,11 +702,21 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
     Veritabanları, Outlook ve Teams gibi **yalnızca yerel LLM oturumlarında** (bütün modlarda) sunulur: sorgu sonuçları canlı
     veri ve kişisel bilgi içerebileceği için yalnızca yerel modele okutulur; Claude Code ve Copilot oturumlarında veritabanı
     araçları yoktur, "veri getir" de yalnızca yerel oturumda veritabanından okur.
+  - **MongoDB, Redis, Kafka, Couchbase** ve **SAP** (OData): veritabanları gibi **yalnızca yerel LLM oturumlarında** (bütün
+    modlarda) ve yalnızca okuma. MongoDB'de `$out`, `$merge` ve JavaScript işleçleri reddedilir. Redis'te serbest komut
+    yoktur. Kafka'da ileti yazılmaz, konum (offset) kaydedilmez; adres `sunucu:9092,sunucu2:9092`, TLS için başına
+    `kafkas://`, SCRAM için sonuna `?mechanism=scram-sha-512`. Couchbase sorguları sunucuya "readonly" gider. SAP'de yalnızca
+    GET kullanılır ve yalnızca hizmetin tanımındaki varlık kümeleri okunur.
   - **WebLogic** (REST yönetim arayüzü; kullanıcı adı + parola, yalnızca okuma): `weblogic_servers`,
     `weblogic_applications`, `weblogic_deployments`, `weblogic_datasources`. Parola düz metin saklandığı için
     yönetici hesabı yerine "Monitor" rolünde bir kullanıcı kullanın.
   Atlassian araçlarından yalnızca `jira_add_comment`, `jira_create_issue`, `jira_transition`, `bitbucket_create_branch`,
   `bitbucket_delete_branch`, `confluence_create_page`, `confluence_update_page` ve `confluence_copy_page` yazar; diğer yazan araçlar gibi önce izin sorarlar.
+- **MCP sunucularına giriş (OAuth):** Ayarlar > MCP sunucuları'nda http türündeki sunucunun yanındaki **Giriş yap** düğmesi
+  hizmetin kendi sayfasını tarayıcıda açar; onaydan sonra Atölye erişim anahtarını alır ve süresi dolunca yeniler. Parola
+  Atölye'ye gelmez. Anahtarlar `~/.atolye/mcp-oauth.json` içinde düz metin durur. Kendiliğinden kayıt desteklemeyen hizmetler
+  (ör. Slack) istemci kimliği ister: hizmette bir uygulama oluşturup dönüş adresini `http://localhost:<port>/oauth/donus`
+  yapın. GitHub Copilot'a ve eklenen motorlara anahtar oturum açılırken verilir; uzun oturumda süresi dolarsa yeni oturum açın.
 - Bilgiler Atölye'de ayrıca saklanmaz; Claude Code ve Copilot CLI'ın MCP sunucularını tuttuğu kendi dosyalarına
   `atolye` adıyla yazılır (`~/.claude.json` ve `~/.copilot/mcp-config.json`). Böylece aynı araçlar terminaldeki
   `claude` ve `copilot` komutlarında da çalışır. API anahtarı bu dosyalarda düz metin olarak durur ve tarayıcıya

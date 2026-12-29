@@ -25,7 +25,7 @@ import { validWork, denyMessage, deniedInstruction } from './workmode.js';
 import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
 import { ensureInstalled, spawnMotor } from './motorlar.js';
-import { acpServers } from './mcp-sunuculari.js';
+import { acpServers, withTokens } from './mcp-sunuculari.js';
 import * as izinler from './izinler.js';
 import { storeMu } from './dagitim.js';
 
@@ -480,7 +480,7 @@ export class CopilotSession {
     this.promptCaps = init?.agentCapabilities?.promptCapabilities || {};
     const tInit = Date.now();
     let opened = null;
-    const mcpServers = this.#mcpServers(init?.agentCapabilities?.mcpCapabilities);
+    const mcpServers = await this.#mcpServers(init?.agentCapabilities?.mcpCapabilities);
 
     const canLoad = Boolean(init?.agentCapabilities?.loadSession);
     this.canLoad = canLoad;
@@ -534,7 +534,7 @@ export class CopilotSession {
    * sunucular ile klasördeki .mcp.json'un onaylanmış sunucuları. Log'a yalnızca adlar yazılır (ortam değişkeni ve başlık
    * değerleri yazılmaz). Ajanın desteklemediği türdeki sunucular için oturuma kısa bir not düşülür.
    */
-  #mcpServers(caps) {
+  async #mcpServers(caps) {
     const { servers, skipped, unapproved } = acpServers(this.cwd, { copilot: !this.acp, caps: caps || {} });
     if (servers.length) console.log(`${this.tag} MCP sunucuları: ${servers.map((s) => s.name).join(', ')}`);
     const notes = [];
@@ -547,7 +547,7 @@ export class CopilotSession {
     if (unapproved.length) console.log(`${this.tag} onaylanmamış .mcp.json sunucuları verilmedi: ${unapproved.join(', ')}`);
     if (notes.length && !this.mcpNoted) this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: notes.join('\n') } });
     this.mcpNoted = true; // yeniden başlatmalarda aynı not tekrar düşülmez
-    return servers;
+    return withTokens(servers);
   }
 
   /** "… beklenmedik şekilde kapandı" iletisi; tail: programın son hata satırları (varsa eklenir) */

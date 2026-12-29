@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { sseEvents } from './model.js';
+import { accessToken, challenge, hasOwnAuth, noteScope } from '../mcp-oauth.js';
 
 const PROTOCOL = '2025-06-18';
 const CLIENT = { name: 'atolye-yerel-motor', version: '1.0.0' };
@@ -87,25 +88,38 @@ class StdioTransport {
 }
 
 class HttpTransport {
-  constructor({ url, headers = {} }, fetchImpl = fetch) {
+  constructor({ url, headers = {} }, fetchImpl = fetch, authEnv = process.env) {
     this.url = url;
     this.headers = headers;
     this.fetch = fetchImpl;
+    this.authEnv = authEnv;
+    this.oauth = !hasOwnAuth(headers); // kullanıcının kendi Authorization başlığı yoksa OAuth girişi kullanılır (bkz. mcp-oauth.js)
     this.sessionId = null;
     this.onMessage = () => {};
     this.onClose = () => {};
   }
 
-  async send(msg) {
-    const res = await this.fetch(this.url, {
+  #post(msg, token) {
+    return this.fetch(this.url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': PROTOCOL, ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}), ...this.headers },
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': PROTOCOL, ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}), ...this.headers, ...(token ? { authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(msg),
     });
+  }
+
+  async send(msg) {
+    const auth = { env: this.authEnv, fetchImpl: this.fetch };
+    let token = this.oauth ? await accessToken(this.url, auth) : '';
+    let res = await this.#post(msg, token);
+    if (res.status === 401 && token) {
+      // Anahtar sunucuda geçersizleşmiş: bir kez yenilenip yeniden denenir
+      token = await accessToken(this.url, { ...auth, rejected: token });
+      if (token) { await res.body?.cancel?.(); res = await this.#post(msg, token); }
+    }
     const sid = res.headers.get('mcp-session-id');
     if (sid) this.sessionId = sid;
     if (!res.ok) {
-      if (msg.id !== undefined) this.onMessage({ jsonrpc: '2.0', id: msg.id, error: { code: res.status, message: `HTTP ${res.status}` } });
+      if (msg.id !== undefined) this.onMessage({ jsonrpc: '2.0', id: msg.id, error: { code: res.status, message: this.#httpError(res) } });
       return;
     }
     if (res.status === 202 || msg.id === undefined) return;
@@ -117,16 +131,28 @@ class HttpTransport {
     }
   }
 
+  #httpError(res) {
+    if (!this.oauth) return `HTTP ${res.status}`;
+    const ch = challenge(res.headers.get('www-authenticate'));
+    if (res.status === 401) return 'HTTP 401 — bu sunucuya giriş yapılması gerekiyor (Ayarlar > MCP sunucuları > Giriş yap)';
+    if (res.status === 403 && ch.error === 'insufficient_scope') {
+      try { noteScope(this.url, ch.scope, this.authEnv); } catch { /* yalnızca bir sonraki giriş için not */ }
+      return 'HTTP 403 — verilen izin bu işlem için yetmiyor; Ayarlar > MCP sunucuları bölümünden yeniden giriş yapın';
+    }
+    return `HTTP ${res.status}`;
+  }
+
   close() {}
 }
 
 export class McpClient {
-  constructor(name, config, { cwd, fetchImpl, baseEnv } = {}) {
+  constructor(name, config, { cwd, fetchImpl, baseEnv, authEnv } = {}) {
     this.name = name;
     this.config = config;
     this.cwd = cwd;
     this.baseEnv = baseEnv; // oturumun ortamı (yerel oturum işaretleri sunucuya geçer), sunucunun env'i üstüne eklenir
     this.fetchImpl = fetchImpl;
+    this.authEnv = authEnv || baseEnv || process.env; // OAuth girişlerinin durduğu veri klasörünü belirler
     this.nextId = 1;
     this.pending = new Map();
     this.tools = [];
@@ -143,7 +169,7 @@ export class McpClient {
   #transport() {
     const type = this.config.type || (this.config.url ? 'http' : 'stdio');
     if (type === 'stdio') return new StdioTransport({ ...this.config, cwd: this.cwd, baseEnv: this.baseEnv });
-    if (type === 'http' || type === 'streamable-http') return new HttpTransport(this.config, this.fetchImpl);
+    if (type === 'http' || type === 'streamable-http') return new HttpTransport(this.config, this.fetchImpl, this.authEnv);
     throw new Error(`desteklenmeyen MCP bağlantı türü: ${type}`);
   }
 
