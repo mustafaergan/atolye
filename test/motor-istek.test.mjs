@@ -24,7 +24,7 @@ delete process.env.ATOLYE_MOTOR_CIKTI;
 fs.mkdirSync(path.join(HOME, '.atolye'), { recursive: true });
 const { query, trimOldToolResults } = await import('../src/motor/index.js');
 const istek = await import('../src/motor/istek.js');
-const { createMessage, tlsHint } = await import('../src/motor/model.js');
+const { createMessage, idleText, tlsHint } = await import('../src/motor/model.js');
 
 /**
  * Sırayla yanıt veren sahte model sunucusu. Yanıt: { text } | { blocks, stop, details, usage, out } | { status, message }.
@@ -232,29 +232,128 @@ test('sertifika hatasına açıklama eklenir, öbür bağlantı hatalarına ekle
   for (const code of ['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', '', undefined]) assert.equal(tlsHint(code), '', String(code));
 });
 
-test('yalnızca canlı tutma satırı gönderen sunucu bekleme süresinde kesilmez', async () => {
-  const server = http.createServer((req, res) => {
-    req.resume();
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const send = (e) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
-    let n = 0;
-    const timer = setInterval(() => {
-      if (++n < 8) { res.write(': ping\n\n'); return; }
-      clearInterval(timer);
-      send({ type: 'message_start', message: { id: 'm', type: 'message', role: 'assistant', content: [] } });
-      send({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-      send({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'geldi' } });
-      send({ type: 'content_block_stop', index: 0 });
-      send({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
-      send({ type: 'message_stop' });
-      res.end();
-    }, 60);
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  try {
-    const message = await createMessage({ baseUrl: `http://127.0.0.1:${server.address().port}`, body: { model: 'yerel', max_tokens: 10, messages: [] }, idleMs: 250 });
-    assert.equal(message.content[0].text, 'geldi');
-  } finally { server.closeAllConnections(); server.close(); }
+// ---------- Bekleme bekçisi ----------
+// Bu testlerde gerçek sunucu ve gerçek saat yoktur. Eskiden gerçek bir sunucu 60 ms arayla canlı tutma satırı gönderiyor,
+// istek 250 ms bekleme süresiyle yapılıyordu. Süre bağlantı açılmadan önce saymaya başlar; ilk bayt ise bağlantı
+// kurulduktan ve sunucunun ilk 60 ms'si dolduktan sonra gelir, üstelik sunucuyla istemci aynı süreçtedir. Makine yük
+// altındayken (testler koşut çalışırken) süreç 100-200 ms işlemci alamayınca süre ilk bayttan önce doluyor ve test
+// "yanıt vermedi" hatasıyla düşüyordu. Süreleri büyütmek bunu yalnızca seyreltir. Aşağıda zamanı test ilerletir
+// (t.mock.timers) ve verinin işlendiğini süre geçmesinden değil createMessage'ın bir sonraki veriyi istemesinden anlar.
+
+/**
+ * Elle beslenen sahte model sunucusuna yapılan tek istek: başlıkların ve her gövde parçasının ne zaman geldiğine test
+ * karar verir. basliklar() ve gonder(), createMessage o veriyi işleyip bir sonrakini istediğinde (ya da istek bittiğinde)
+ * döner. İstek kesilirse bekleyen okuma gerçek fetch'teki gibi AbortError ile düşer. İsteğin sonucu `sonuc` sözündedir.
+ * Sahte saat kullanılacaksa bu çağrıdan önce açılmalıdır: bekçi istek gönderilirken kurulur.
+ */
+function elleSunucu({ type = 'text/event-stream', ...secenek } = {}) {
+  const enc = new TextEncoder();
+  const s = { signal: null };
+  let bekleyen = null; // createMessage'ın o an beklediği söz
+  let istendi;
+  let haber;
+  const yeniTur = () => { istendi = new Promise((r) => { haber = r; }); };
+  yeniTur();
+  const iste = () => {
+    if (s.signal.aborted) return Promise.reject(s.signal.reason);
+    return new Promise((resolve, reject) => { bekleyen = { resolve, reject }; haber(); });
+  };
+  const body = { [Symbol.asyncIterator]() { return this; }, next: iste, return: async () => ({ done: true, value: undefined }) };
+  const fetchImpl = (_url, init) => {
+    s.signal = init.signal;
+    init.signal.addEventListener('abort', () => bekleyen?.reject(init.signal.reason));
+    return iste();
+  };
+  s.sonuc = createMessage({ baseUrl: 'http://example.com', body: { model: 'yerel', max_tokens: 10, messages: [] }, fetchImpl, ...secenek });
+  // İstek bittiyse beklenecek veri isteği de kalmaz: test asılı kalmaz, hata bir sonraki denetimde görünür
+  const bitti = s.sonuc.then(() => {}, () => {});
+  const sirada = () => Promise.race([istendi, bitti]);
+  const ver = async (value) => { await sirada(); yeniTur(); bekleyen.resolve(value); await sirada(); };
+  s.basliklar = () => ver({ ok: true, status: 200, headers: new Headers({ 'content-type': type }), body, text: iste });
+  s.gonder = (text) => ver({ done: false, value: enc.encode(text) });
+  s.bitir = async () => { await sirada(); bekleyen.resolve({ done: true, value: undefined }); };
+  return s;
+}
+
+const olay = (e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`;
+
+test('bekleme bekçisi gelen her veriyle yeniden kurulur: başlıklar, canlı tutma satırı, yarım satır, birleşik parça', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const IDLE = 1000;
+  const olaylar = [];
+  const sunucu = elleSunucu({ idleMs: IDLE, onEvent: (e) => olaylar.push(e.type) });
+  /** Sürenin bitimine 1 ms kalana dek zaman ilerler; bekçi son veriyle yeniden kurulduysa istek kesilmemiştir */
+  const dayanir = (ne) => { t.mock.timers.tick(IDLE - 1); assert.equal(sunucu.signal.aborted, false, `${ne} sayacı baştan başlatmalı`); };
+
+  t.mock.timers.tick(IDLE - 1);
+  assert.equal(sunucu.signal.aborted, false, 'yanıt başlıkları beklenirken süre dolmadan kesilmez');
+  await sunucu.basliklar();
+  dayanir('yanıt başlıkları');
+  // Uzun düşünme: olay yok, yalnızca canlı tutma satırı. Toplamda sürenin yedi katı geçer, hiçbir aralık süreyi doldurmaz.
+  for (let i = 1; i <= 7; i++) {
+    await sunucu.gonder(': ping\n\n');
+    dayanir(`${i}. canlı tutma satırı`);
+  }
+  assert.deepEqual(olaylar, [], 'canlı tutma satırı olay sayılmaz');
+  await sunucu.gonder(': pi');
+  dayanir('yarım gelen satır');
+  // Tek parçada birleşik gelen veri: yarım satırın kalanı, iki canlı tutma satırı ve ilk olaylar
+  await sunucu.gonder(`ng\n\n: ping\n\n: ping\n\n${olay({ type: 'message_start', message: { id: 'm', type: 'message', role: 'assistant', content: [] } })}${olay({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })}`);
+  dayanir('birleşik gelen parça');
+  await sunucu.gonder(`${olay({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'geldi' } })}${olay({ type: 'content_block_stop', index: 0 })}`);
+  dayanir('olay');
+  await sunucu.gonder(`${olay({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })}${olay({ type: 'message_stop' })}`);
+  await sunucu.bitir();
+  const message = await sunucu.sonuc;
+  assert.equal(message.content[0].text, 'geldi');
+  assert.deepEqual(olaylar, ['message_start', 'content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop']);
+});
+
+test('veri gelmeyen her aşamada istek tam bekleme süresi dolunca "yanıt vermedi" hatasıyla kesilir', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const kesildi = (re) => (err) => err.idle === true && err.name !== 'AbortError' && re.test(err.message);
+  /** Süre dolmadan 1 ms önce istek sürüyor, dolduğu anda kesiliyor */
+  const dolunca = (sunucu, idleMs) => {
+    t.mock.timers.tick(idleMs - 1);
+    assert.equal(sunucu.signal.aborted, false, 'süre dolmadan kesilmez');
+    t.mock.timers.tick(1);
+    assert.equal(sunucu.signal.aborted, true, 'süre dolunca kesilir');
+  };
+
+  // 1) Sunucu bağlantıyı kabul edip hiç yanıt vermiyor
+  const sessiz = elleSunucu({ idleMs: 250 });
+  dolunca(sessiz, 250);
+  await assert.rejects(sessiz.sonuc, kesildi(/^Model sunucusu 250 milisaniye yanıt vermedi$/));
+
+  // 2) Akış başladıktan sonra sunucu susuyor: süre son veriden (burada canlı tutma satırı) sayılır
+  const susan = elleSunucu({ idleMs: 1500 });
+  t.mock.timers.tick(1400);
+  await susan.basliklar();
+  t.mock.timers.tick(1400);
+  await susan.gonder(': ping\n\n');
+  dolunca(susan, 1500);
+  await assert.rejects(susan.sonuc, kesildi(/^Model sunucusu 1,5 saniye yanıt vermedi$/));
+
+  // 3) Akışsız (JSON) yanıt: başlıklar geliyor, gövde gelmiyor. Bu da "yanıt vermedi" hatasıdır; AbortError olarak
+  //    çıkarsa motor onu kullanıcının durdurması sayar ve tur hata göstermeden, yeniden denenmeden biter.
+  const yarim = elleSunucu({ type: 'application/json', idleMs: 300_000 });
+  await yarim.basliklar();
+  dolunca(yarim, 300_000);
+  await assert.rejects(yarim.sonuc, kesildi(/^Model sunucusu 300 saniye yanıt vermedi$/));
+
+  // 4) Kullanıcının durdurması bekleme hatasına çevrilmez (akışta da, akışsız gövdede de)
+  for (const type of ['text/event-stream', 'application/json']) {
+    const ac = new AbortController();
+    const duran = elleSunucu({ type, idleMs: 1000, signal: ac.signal });
+    await duran.basliklar();
+    ac.abort();
+    await assert.rejects(duran.sonuc, (err) => err.name === 'AbortError' && !err.idle, type);
+  }
+});
+
+test('bekleme süresinin iletideki yazılışı: kısa süre "0 saniye" diye yuvarlanmaz', () => {
+  assert.deepEqual([250, 999, 1000, 1040, 1500, 2000, 120_000, 300_000].map(idleText),
+    ['250 milisaniye', '999 milisaniye', '1 saniye', '1 saniye', '1,5 saniye', '2 saniye', '120 saniye', '300 saniye']);
 });
 
 // ---------- Düşünme ayarı ve önbellek: uçtan uca ----------
