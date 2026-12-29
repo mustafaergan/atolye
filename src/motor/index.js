@@ -27,11 +27,12 @@ import { EDIT_TOOLS, isDangerous, pickShell, READ_ONLY_TOOLS, resolveIn, runTool
 import { loadAgents } from './ajanlar.js';
 import { BackgroundShells } from './arkaplan.js';
 import { detectContext } from './baglam.js';
+import { aboutCache, aboutImage, aboutOutputLimit, aboutThinking, adaptiveThinking, applyThinking, dropImages, dropThinking, effortLevels, EFFORT_LEVELS, isClaude, OUTPUT_CEILING, refusalText, rungEffort, thinkingLadder, thinkingMismatch, thinkingRequired, withCacheMarks } from './istek.js';
 import { loadHooks, runHooks } from './kancalar.js';
 import { compactText, SessionFile, storeDir } from './kayit.js';
 import { expandCommand, loadCommands } from './komutlar.js';
-import { connectAll, mcpToolDefinitions, parseMcpToolName, RESOURCE_TOOLS } from './mcp.js';
-import { AUTH_MODES, contextFromError, contextOverflow, createMessage, parseCustomHeaders, repairedInputs, retryable } from './model.js';
+import { connectAll, findMcpTool, mcpToolDefinitions, parseMcpToolName, RESOURCE_TOOLS } from './mcp.js';
+import { AUTH_MODES, contextFromError, contextOverflow, createMessage, parseCustomHeaders, repairedInputs, retryable, tlsHint } from './model.js';
 import { agFetch } from '../ag.js';
 import { Checkpoints } from './noktalar.js';
 import { extractTextToolCalls, normalizeCall } from './onarim.js';
@@ -44,6 +45,8 @@ export { deleteSession, getSessionMessages, listSessions, renameSession } from '
 
 const ALWAYS_ASK = DB_WRITE_TOOL;
 const MAX_TOKENS = Number(process.env.ATOLYE_MOTOR_CIKTI) || 16_384;
+/** Yanıt payı elle verildiyse (ATOLYE_MOTOR_CIKTI) düşünme seviyesine göre büyütülmez */
+const MAX_TOKENS_FIXED = Number(process.env.ATOLYE_MOTOR_CIKTI) > 0;
 const MAX_TURNS = 200;
 // Yeniden deneme: 1, 2, 4, 8, 16, 30 sn beklemeyle 6 deneme (≈1 dk). Kısa süreli hız sınırı ya da ağ geçidinin yeniden
 // başlaması turu düşürmesin (Gemini CLI 10, Codex 4+5, Claude Code 10 deneme yapar).
@@ -60,16 +63,19 @@ const ERROR_STOP = 12; // bu kadarında tur durum özetiyle bitirilir
 const POLL_TOOLS = new Set(['BashOutput']);
 /** Bitiş işareti göndermeyen sunucular (adres|model): ikinci kez görülünce yanıtlar geldiği kadarıyla kabul edilir */
 const noStopServers = new Set();
+/**
+ * Sunucunun reddettiği isteğe bağlı istek özellikleri (adres|model → küme): düşünme basamakları (bkz. istek.js
+ * thinkingLadder) ve 'cache' (istem önbelleği işaretleri). Reddedilen özellik o sunucuya bir daha gönderilmez.
+ */
+const rejectedFeatures = new Map();
 const CUT_RESULT = 'Bu araç çağrısı tamamlanmadan kesildi (durduruldu ya da oturum kapandı); sonucu bilinmiyor. Gerekiyorsa yeniden çalıştır.';
 const PARALLEL = 4;
 const ALL_SOURCES = ['user', 'project', 'local'];
 const PATH_TOOLS = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path', LS: 'path', Glob: 'path', Grep: 'path' };
 // Kısa kipte (küçük pencereli modeller) verilen araçlar
 const SHORT_TOOLS = new Set(['Read', 'Write', 'Edit', 'Bash', 'Glob', 'Grep', 'LS', 'TodoWrite', 'AskUserQuestion', 'ExitPlanMode']);
-const EFFORTS = ['low', 'medium', 'high'];
-const THINK_BUDGET = { low: 2048, medium: 8192, high: 16_384 };
-/** Atölye'nin düşünme seviyeleri (xhigh, max dahil) → yerel modellerin anladığı üç seviye */
-const normalizeEffort = (e) => (EFFORTS.includes(e) ? e : e === 'xhigh' || e === 'max' ? 'high' : null);
+/** Atölye'nin düşünme seviyesi; modele göre karşılığı istek hazırlanırken seçilir (bkz. istek.js) */
+const normalizeEffort = (e) => (EFFORT_LEVELS.includes(e) ? e : null);
 
 export class NoLocalModelError extends Error {}
 class LoopError extends Error {}
@@ -220,11 +226,27 @@ export function estimateTokens(messages) {
 const TRIM_MARK = '[eski araç çıktısı kısaltıldı';
 /**
  * Bağlam dolmaya başlarken son mesajlar dışındaki uzun araç çıktılarını ve resimleri kısaltır (yalnızca modele giden
- * konuşmada; kayıt dosyası tam kalır). Sıkıştırmadan önceki ucuz adımdır.
+ * konuşmada; kayıt dosyası tam kalır). Sıkıştırmadan önceki ucuz adımdır. minChars verilirse kısaltma en az o kadar
+ * karakter yer açacaksa yapılır; açmayacaksa hiçbir şeye dokunulmaz (0 döner). Döner: değişen blok sayısı.
  */
-export function trimOldToolResults(messages, keepLast = 6) {
+export function trimOldToolResults(messages, keepLast = 6, minChars = 0) {
   let changed = 0;
-  const shorten = (s) => (s.length > 2000 && !s.includes(TRIM_MARK) ? `${s.slice(0, 800)}\n… ${TRIM_MARK}: ${s.length} karakter]` : s);
+  const long = (s) => s.length > 2000 && !s.includes(TRIM_MARK);
+  const shorten = (s) => (long(s) ? `${s.slice(0, 800)}\n… ${TRIM_MARK}: ${s.length} karakter]` : s);
+  if (minChars > 0) {
+    let gain = 0; // açılacak yer (karakter; resim ~1600 token sayılır)
+    const scan = (blocks, inner) => {
+      for (const b of blocks) {
+        if (b?.type === 'image') gain += 5600;
+        else if (inner && b?.type === 'text') { if (long(b.text || '')) gain += b.text.length - 800; }
+        else if (!inner && b?.type === 'tool_result') {
+          if (typeof b.content === 'string') { if (long(b.content)) gain += b.content.length - 800; } else if (Array.isArray(b.content)) scan(b.content, true);
+        }
+      }
+    };
+    for (let i = 0; i < messages.length - keepLast; i++) if (Array.isArray(messages[i].content)) scan(messages[i].content, false);
+    if (gain < minChars) return 0;
+  }
   for (let i = 0; i < messages.length - keepLast; i++) {
     const m = messages[i];
     if (!Array.isArray(m.content)) continue;
@@ -390,7 +412,12 @@ class Query {
     this.agents = this.noTools ? new Map() : loadAgents(this.cwd, this.env);
     this.commands = this.noTools ? new Map() : loadCommands(this.cwd, this.env);
     this.effort = normalizeEffort(options.effort);
-    this.effortOff = false; // sunucu düşünme ayarını reddettiyse bu oturumda bir daha gönderilmez
+    this.kind = this.env.ATOLYE_YEREL_TUR === 'openai' ? 'openai' : 'anthropic'; // bağlantı türü (OpenAI köprüsü ya da Anthropic uyumlu)
+    this.notedRungs = new Set(); // seçilen düşünme seviyesi uygulanamadığında verilen notlar (her biri bir kez)
+    this.thinkPaused = false; // bu turun kalanında düşünme ayarı gönderilmez (bkz. #callModel)
+    this.prefixPrint = ''; // ana konuşmanın son isteğindeki model, yönerge ve araç listesinin özeti
+    this.outputBoost = 0; // yanıt payının tamamı düşünmeye gidince büyütülen pay (bkz. #agentLoop)
+    this.lastMaxTokens = 0; // son istekte gönderilen yanıt payı
     this.authMode = 'both'; // anahtar başlığı; sunucu 401 dönerse tek başlık denenir (bkz. model.js authHeaders)
     this.ids = []; // this.messages ile hizalı kayıt kimlikleri (geri sarma için)
     this.turnStarts = new Map(); // tur başındaki kayıt kimliği → o turun geri alma noktası
@@ -399,8 +426,9 @@ class Query {
     this.cutShort = false; // son yanıtı kullanıcı yazılırken durdurdu (yarım metin konuşmada; bkz. #keepPartial)
     this.messages = [];
     this.mcp = [];
-    this.usage = { inputTokens: 0, outputTokens: 0 };
+    this.usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
     this.lastInput = 0;
+    this.lastSeen = 0; // lastInput ölçülürken konuşmadaki mesaj sayısı (sonradan eklenenler tahminle üstüne sayılır)
     this.learnedContext = 0; // sunucunun taşma hatasından öğrenilen bağlam sınırı (elle verilenin de önüne geçer)
     this.recordFailed = false; // oturum kaydı yazılamadı uyarısı bir kez verilir
     this.outputs = this.persist ? path.join(storeDir(), `${this.sessionId}.ciktilar`) : null; // sığmayan araç çıktılarının tamamı
@@ -547,7 +575,8 @@ class Query {
         return;
       }
       // Savunma: konuşmada yanıtsız araç çağrısı kalmışsa kapatılır (yoksa sunucu bu ve sonraki her isteği reddeder)
-      healConversation(this.messages, this.ids);
+      if (healConversation(this.messages, this.ids)) this.#forgetThinking(this.messages);
+      this.thinkPaused = false;
       if (/^\/devam(\s|$)/.test(text)) {
         // /devam: yarıda kalan tur (hata, kesinti, durdurma, tur sınırı) yeni bir istek yazılmadan kaldığı yerden sürer.
         // Model yanıt borçluysa (son mesaj kullanıcıda: istek ya da araç sonuçları) konuşmaya hiçbir şey eklenmez.
@@ -630,11 +659,26 @@ class Query {
       // Adım sınırı: tur kuru bir hatayla değil, modelin yazdığı durum özetiyle biter (kullanıcı /devam ile sürdürebilir)
       if (turns >= maxTurns) return { turns, text: (await ending(`Bu tur için adım sınırına (${maxTurns}) ulaşıldı.`)) || lastText, subtype: 'error_max_turns' };
       turns++;
-      if (this.#contextTokens(messages, parent) > this.contextLimit * 0.5) trimOldToolResults(messages);
+      // Eski araç çıktıları toplu kısaltılır: her adımda birkaç satır kısaltmak, önceki mesajları her istekte
+      // değiştirir; istem önbelleği o noktadan sonrasını her seferinde yeniden yazar ve düşünme blokları geçersizleşir.
+      // Pencerenin onda biri kadar yer açılacaksa (sıkıştırma eşiğine yaklaşınca daha azı da yeter) kısaltılır.
+      const used = this.#contextTokens(messages, parent);
+      if (used > this.contextLimit * 0.5) {
+        const before = estimateTokens(messages);
+        const worth = Math.floor(this.contextLimit * (used > this.contextLimit * 0.7 ? 0.02 : 0.1) * 3.5);
+        if (trimOldToolResults(messages, 6, worth)) this.#historyEdited(messages, parent, before);
+      }
       if (!parent && compact && this.#contextTokens(messages) > this.contextLimit * 0.8 && this.messages.length > 2) { await this.#compact('auto'); messages = this.messages; }
       let assistant;
       try {
         assistant = await this.#callModel({ messages, parent, system, tools: tools ?? this.#tools(), model });
+        // Yanıt, çıktı sınırı değil bağlam penceresi dolduğu için kesildi: taşma gibi ele alınır (küçült, yeniden dene).
+        // İstek sığmıştı; pencerenin gerçek boyu o isteğin girdisiyle çıktısının toplamıdır (sunucu bildirdiyse).
+        if (assistant.stop_reason === 'model_context_window_exceeded') {
+          const u = assistant.usage || {};
+          const full = [u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens, u.output_tokens].reduce((a, v) => a + (Number.isFinite(v) && v > 0 ? v : 0), 0);
+          throw Object.assign(new Error('Yanıt, bağlam penceresi dolduğu için kesildi (context window exceeded)'), { status: 400, windowFull: full });
+        }
       } catch (err) {
         if (err?.partial && !parent) this.#keepPartial(messages, err);
         // Sunucu "bağlama sığmıyor" dedi: konuşma küçültülüp aynı adım yeniden denenir (tur düşmez)
@@ -645,12 +689,17 @@ class Query {
         continue;
       }
       if (this.turn.interrupted) throw abortError();
+      // Güvenlik sınıflandırıcısı yanıtı durdurdu: aynı istek yinelenmez (yine reddedilir), yarım içerik kullanılmaz
+      if (assistant.stop_reason === 'refusal') throw new Error(refusalText(assistant));
       const calls = assistant.content.filter((b) => b.type === 'tool_use');
       const said = textOf(assistant.content);
       if (!calls.length && !said.trim()) {
         // Boş (ya da yalnızca düşünme içeren) yanıt konuşmaya eklenmez. Yerel modellerde ve araç sonucundan sonra sık
         // görülür: önce aynı istek yinelenir, sonra model dürtülür; yine boşsa tur açık bir iletiyle biter.
         if (this.noTools) return { turns, text: lastText };
+        // Yanıt payının tamamı düşünmeye gitti (çıktı sınırında kesilen, metinsiz yanıt): yineleme daha büyük payla yapılır
+        const starved = assistant.stop_reason === 'max_tokens';
+        if (starved) this.outputBoost = Math.min(OUTPUT_CEILING, Math.max(this.lastMaxTokens, this.maxOutput) * 2);
         if (++empties <= EMPTY_RETRIES) {
           if (empties === EMPTY_RETRIES) {
             const nudge = [reminder('Son yanıtın boş geldi (ne metin ne araç çağrısı). Kaldığın yerden devam et: gereken aracı çağır ya da kullanıcıya sonucu yaz.')];
@@ -661,6 +710,7 @@ class Query {
           continue;
         }
         if (lastText) return { turns, text: lastText };
+        if (starved) throw new Error('Model yanıt payının tamamını düşünmeye harcadı ve yanıt yazamadan kesildi; tur tamamlanamadı. Düşünme seviyesini düşürün ya da yanıt payını (ATOLYE_MOTOR_CIKTI) büyütün.');
         throw new Error('Model üst üste boş yanıt verdi; tur tamamlanamadı. "Devam et" ile yeniden deneyebilir ya da başka bir model seçebilirsiniz.');
       }
       empties = 0;
@@ -732,14 +782,16 @@ class Query {
    */
   async #recoverOverflow({ messages, parent, compact, err, stage }) {
     const size = estimateTokens(messages);
-    const told = contextFromError(err);
-    // Sınır iletide yoksa bile bir şey öğrenildi: gerçek sınır şu anki konuşmadan küçük
-    const limit = told || Math.max(4096, Math.floor(size * 0.9));
-    if (limit < this.contextLimit) this.learnedContext = limit;
+    // Yanıt yazılırken dolan pencerede (windowFull) sınır sunucunun bildirdiği toplamdır; bildirmediyse öğrenilecek bir
+    // şey yoktur (istek sığmıştı). Öbür taşmalarda sınır iletide yoksa bile bir şey öğrenildi: gerçek sınır şu anki
+    // konuşmadan küçük.
+    const outgrown = err?.windowFull !== undefined;
+    const told = outgrown ? (err.windowFull >= 1024 ? err.windowFull : 0) : contextFromError(err);
+    const limit = told || (outgrown ? 0 : Math.max(4096, Math.floor(size * 0.9)));
+    if (limit && limit < this.contextLimit) this.learnedContext = limit;
     if (!parent) this.lastInput = 0;
     if (stage === 1) {
-      trimOldToolResults(messages, 4);
-      shrinkToolResults(messages, this.resultLimit);
+      if (trimOldToolResults(messages, 4) + shrinkToolResults(messages, this.resultLimit)) this.#forgetThinking(messages);
       // Yalnızca yanıt payı sığmadıysa (konuşma küçük, max_tokens büyük) sınırı öğrenmek yeter: yanıt payı kendiliğinden küçülür
       if (!parent && compact && this.messages.length > 2 && estimateTokens(messages) > this.contextLimit * 0.6) { await this.#compact('auto'); return this.messages; }
       return messages;
@@ -763,7 +815,29 @@ class Query {
     }
     shrinkToolResults(messages, Math.max(2000, Math.floor(this.resultLimit / 4)));
     healConversation(messages, parent ? null : this.ids);
+    this.#forgetThinking(messages); // baştan kırpılan konuşmada kalan düşünme blokları artık geçersiz
     if (!parent) this.lastInput = 0;
+  }
+
+  /**
+   * Konuşmanın eski bir bölümü, yönerge ya da araç listesi değişti: geçmişteki düşünme blokları çıkarılır. Bloklar
+   * üretildikleri andaki yönergeye, araç listesine ve önceki mesajlara bağlıdır; bunlar değişince güncel Claude modelleri
+   * sonraki isteği reddeder (model önceki adımların düşünmesini değil sonucunu kullanır, bilgi kaybı olmaz). Bütçeli
+   * düşünen eski Claude modellerinde dokunulmaz: orada bloklar konuşmaya bağlı değildir, üstelik araç döngüsünün
+   * ortasında eksik olurlarsa sunucu isteği reddeder.
+   */
+  #forgetThinking(messages) {
+    if (this.kind !== 'openai' && isClaude(this.model) && !adaptiveThinking(this.model)) return 0;
+    return dropThinking(messages);
+  }
+
+  /**
+   * Eski araç çıktıları kısaltıldı: düşünme blokları çıkarılır (bkz. #forgetThinking) ve sunucunun son bildirdiği
+   * doluluk açılan yer kadar düşürülür; yoksa kısaltmanın hemen ardından gereksiz yere sıkıştırma başlar.
+   */
+  #historyEdited(messages, parent, before) {
+    this.#forgetThinking(messages);
+    if (!parent && this.lastInput) this.lastInput = Math.max(0, this.lastInput - Math.max(0, before - estimateTokens(messages)));
   }
 
   /** Okuma araçları (çalışma alanı içinde) ve alt ajanlar aynı anda çalışabilir; onay isteyenler sırayla */
@@ -882,14 +956,30 @@ class Query {
     });
   }
 
-  /** Bağlam doluluğu: ana konuşmada sunucunun bildirdiği son sayı ile tahminin büyüğü; alt ajanda yalnızca tahmin */
-  #contextTokens(messages, parent = null) { return parent ? estimateTokens(messages) : Math.max(this.lastInput, estimateTokens(messages)); }
+  /**
+   * Bağlam doluluğu. Alt ajanda tahmin. Ana konuşmada sunucunun bildirdiği son sayı (o istekteki konuşma, yönerge, araç
+   * tanımları ve yanıt) ile sonradan eklenen mesajların (araç sonuçları, yeni istek) tahmini toplanır; tahminin tamamı
+   * daha büyükse o alınır. Böylece büyük bir araç çıktısı ya da uzun bir yeni istek, istek gönderilmeden hesaba girer.
+   */
+  #contextTokens(messages, parent = null) {
+    const estimate = estimateTokens(messages);
+    if (parent || !this.lastInput) return estimate;
+    const added = messages.length > this.lastSeen + 1 ? estimateTokens(messages.slice(this.lastSeen + 1)) : 0;
+    return Math.max(estimate, this.lastInput + added);
+  }
+
+  /** İstem önbelleği işaretleri gönderilir mi: Anthropic uyumlu bağlantıdaki Claude modellerinde (ATOLYE_MOTOR_ONBELLEK: 0 kapatır, 1 her modelde açar) */
+  #cacheable(model) {
+    if (this.kind === 'openai' || this.env.ATOLYE_MOTOR_ONBELLEK === '0') return false;
+    return this.env.ATOLYE_MOTOR_ONBELLEK === '1' || isClaude(model);
+  }
 
   /**
    * Tek model isteği (yeniden denemeleriyle). maxRetries: bu çağrıya özel deneme sınırı; textOnly: yanıttaki araç
-   * çağrıları yok sayılır (tur sonu durum özeti).
+   * çağrıları yok sayılır (tur sonu durum özeti, konuşma özeti); think: düşünme seviyesi gönderilsin mi; cache: istem
+   * önbelleği işaretleri konsun mu.
    */
-  async #callModel({ tools = this.#tools(), system, messages = this.messages, parent = null, emit = true, model, maxRetries = MAX_RETRIES, textOnly = false } = {}) {
+  async #callModel({ tools = this.#tools(), system, messages = this.messages, parent = null, emit = true, model, maxRetries = MAX_RETRIES, textOnly = false, think = emit, cache = true } = {}) {
     const stream = emit && !parent;
     const body = {
       model: model || this.model,
@@ -898,17 +988,48 @@ class Query {
       messages,
       ...(tools.length ? { tools } : {}),
     };
-    // Düşünme seviyesi: OpenAI uyumlu sunucuya (köprü üzerinden) reasoning_effort, Anthropic uyumluya thinking bütçesi
-    const effort = emit && !this.effortOff ? this.effort : null;
-    if (effort) {
-      if (this.env.ATOLYE_YEREL_TUR === 'openai') body.reasoning_effort = effort;
-      else {
-        body.thinking = { type: 'enabled', budget_tokens: Math.min(THINK_BUDGET[effort], Math.floor(this.contextLimit / 4)) };
-        body.max_tokens = Math.max(body.max_tokens, body.thinking.budget_tokens + 1024);
-      }
-    }
     const known = new Set(tools.map((t) => t.name));
     const server = `${this.conn.baseUrl}|${body.model}`;
+    // İsteğe bağlı özellikler: düşünme ayarı (modele göre basamaklı: uyarlanır → bütçeli → ayarsız; OpenAI köprüsüne
+    // reasoning_effort) ve istem önbelleği işaretleri. Sunucunun daha önce reddettiği basamak ve işaret gönderilmez;
+    // bu istekte reddedilen, istek sonunda başarılı olursa kalıcılaşır (bkz. rejectedFeatures).
+    const refused = rejectedFeatures.get(server) || new Set();
+    const effort = think ? this.effort : null;
+    const wanted = think ? thinkingLadder({ model: body.model, kind: this.kind, effort }) : ['off'];
+    const ladder = wanted.filter((r) => r === 'off' || !refused.has(r));
+    let rung = 0;
+    let useCache = cache && this.#cacheable(body.model) && !refused.has('cache');
+    let raise = !MAX_TOKENS_FIXED && !refused.has('raise'); // yanıt payı düşünmeye göre büyütülsün mü
+    // Sunucu son asistan mesajında düşünme bloğu bekliyorsa bu turun kalanında düşünme ayarı gönderilmez
+    let onceOff = Boolean(think && this.thinkPaused);
+    const dropped = []; // bu çağrıda vazgeçilen özellikler
+    const healed = { thinking: false, images: false };
+    // Ana konuşmada yönerge ya da araç listesi bir önceki istekten farklıysa (plan kipi, hafıza dosyası, bağlantı
+    // sunucusunun araçları, gün değişimi, model) geçmişteki düşünme blokları artık geçerli değildir
+    if (!parent && emit && messages === this.messages) {
+      const print = crypto.createHash('sha1').update(JSON.stringify([body.model, body.system ?? null, tools])).digest('hex');
+      if (this.prefixPrint && this.prefixPrint !== print) this.#forgetThinking(messages);
+      this.prefixPrint = print;
+    }
+    // Büyütülen yanıt payı konuşmayla birlikte pencereye sığmalı: sığmıyorsa pay, düşünmesiz boyuna kadar küçülür
+    const free = Math.floor(this.contextLimit - this.#contextTokens(messages, parent));
+    const shaped = () => {
+      applyThinking(body, onceOff ? 'off' : ladder[rung], { effort, contextLimit: this.contextLimit, base: this.maxOutput, raise });
+      if (this.outputBoost && raise) body.max_tokens = Math.max(body.max_tokens, Math.min(this.outputBoost, Math.floor(this.contextLimit / 2)));
+      if (raise && body.max_tokens > this.maxOutput && body.max_tokens > free) body.max_tokens = Math.max(this.maxOutput, free);
+      this.lastMaxTokens = body.max_tokens;
+      return useCache ? withCacheMarks(body) : body;
+    };
+    const settled = () => {
+      if (dropped.length) rejectedFeatures.set(server, new Set([...refused, ...dropped]));
+      // Seçilen seviye bu modelde uygulanamadıysa (sunucu reddetti ya da model o seviyeyi tanımıyor) kullanıcı bir kez bilgilendirilir
+      const got = rungEffort(onceOff ? wanted[0] : ladder[rung], effort);
+      const key = `${body.model}|${effort}|${got}`;
+      if (emit && effort && got !== effort && !this.notedRungs.has(key)) {
+        this.notedRungs.add(key);
+        this.#emit({ type: 'system', subtype: 'local_command_output', content: `Not: bu modelde "${effort}" düşünme seviyesi uygulanamıyor; ${got ? `"${got}" seviyesi kullanılıyor` : 'düşünme seviyesi gönderilmiyor'}.` });
+      }
+    };
     let streamRetries = 0; // yanıt gelmeye başladıktan sonra kopan akış için yapılan denemeler
     let idleRetries = 0; // hiç yanıt vermeyen sunucu için yapılan denemeler (her biri bekleme süresi kadar sürer)
     let incompletes = 0; // bitiş işareti gelmeden kapanan akışlar
@@ -917,10 +1038,10 @@ class Query {
       let msgId = id;
       let streamed = false;
       const texts = new Map(); // blok sırası → o ana kadar akan metin (kullanıcı durdurursa konuşmada kalır)
-      const finish = (message) => this.#finishMessage(message, { msgId, stream, parent, emit, known, model: body.model, textOnly });
+      const finish = (message) => { settled(); return this.#finishMessage(message, { msgId, stream, parent, emit, known, model: body.model, textOnly, count: messages.length }); };
       try {
         const message = await createMessage({
-          baseUrl: this.conn.baseUrl, token: this.conn.token, body, signal: this.turn?.ac.signal, auth: this.authMode,
+          baseUrl: this.conn.baseUrl, token: this.conn.token, body: shaped(), signal: this.turn?.ac.signal, auth: this.authMode,
           // Gateway'in ek başlıkları ve bekleme süresi (Claude ayarlarındaki ANTHROPIC_CUSTOM_HEADERS / API_TIMEOUT_MS)
           headers: parseCustomHeaders(this.env.ATOLYE_MOTOR_BASLIKLAR),
           // Şirket proxy'si (Atölye'nin ayarı ya da HTTPS_PROXY); NO_PROXY'deki yerel sunuculara doğrudan
@@ -953,13 +1074,32 @@ class Query {
         }
         // Bağlama sığmayan istek yeniden denenmez: konuşmayı küçültmek ajan döngüsünün işidir (bkz. #recoverOverflow)
         if (contextOverflow(err)) throw err;
-        // Sunucu düşünme ayarını tanımıyorsa ayarsız yeniden dene ve bu oturumda bir daha gönderme
-        if ((body.thinking || body.reasoning_effort) && (err?.status === 400 || err?.status === 422) && !streamed) {
-          delete body.thinking;
-          delete body.reasoning_effort;
-          body.max_tokens = this.maxOutput;
-          this.effortOff = true;
-          continue;
+        // Sunucu isteği biçimi yüzünden reddetti (400 / 422) ve yanıt başlamadı: bilinen çareler sırayla denenir.
+        // Bunlar yeniden deneme hakkından düşülmez (attempt geri alınır).
+        if ((err?.status === 400 || err?.status === 422) && !streamed) {
+          const again = () => { attempt--; return true; };
+          // 1) Geçmişteki düşünme blokları geçersiz sayıldı (konuşmanın eski bir bölümü, yönerge ya da araç listesi
+          //    sonradan değişmiş): bloklar çıkarılıp aynı istek yinelenir
+          if (!healed.thinking && thinkingMismatch(err) && dropThinking(messages)) { healed.thinking = again(); continue; }
+          // 2) Sunucu son asistan mesajında düşünme bloğu bekliyor (blokları çıkarılmış konuşma): yalnızca bu istek
+          //    düşünme ayarı olmadan gider
+          if (!onceOff && thinkingRequired(err) && ladder[rung] !== 'off') { onceOff = this.thinkPaused = again(); continue; }
+          // Büyütülen yanıt payı modelin ya da sunucunun üst sınırını aşıyor: düşünmesiz boya dönülür
+          if (raise && body.max_tokens > this.maxOutput && aboutOutputLimit(err) && !aboutThinking(err)) { raise = false; dropped.push('raise'); again(); continue; }
+          // 3) Konuşmadaki bir resim kabul edilmedi (bozuk, türü yanlış, çok büyük, model resim okumuyor): resimler
+          //    çıkarılır; yoksa o resim konuşmada kaldıkça sonraki her istek de reddedilir ve oturum kilitlenir
+          if (!healed.images && aboutImage(err) && !aboutThinking(err) && dropImages(messages)) {
+            healed.images = again();
+            dropThinking(messages);
+            if (emit) this.#emit({ type: 'system', subtype: 'local_command_output', content: 'Not: model sunucusu konuşmadaki bir resmi kabul etmedi (bozuk, çok büyük ya da model resim okumuyor); sürdürebilmek için resimler bağlamdan çıkarıldı.' });
+            continue;
+          }
+          // 4) İsteğe bağlı özellikler: hatanın andığı özellikten, anmıyorsa düşünme ayarından başlanarak birer birer
+          //    vazgeçilir (uyarlanır düşünme → bütçeli → ayarsız, sonra önbellek işaretleri). Hiçbiri kalmadıysa hata
+          //    bunlardan değildir: vazgeçilenler kalıcılaşmaz, hata kullanıcıya gider.
+          const cacheFirst = useCache && aboutCache(err) && !aboutThinking(err);
+          if (!cacheFirst && !onceOff && ladder[rung] !== 'off') { dropped.push(ladder[rung]); rung++; again(); continue; }
+          if (useCache) { dropped.push('cache'); useCache = false; again(); continue; }
         }
         // Bitiş işareti gelmeden kapanan akış: bir kez baştan istenir. Yine öyle biterse sunucu bu işareti hiç
         // göndermiyor (ya da aradaki proxy hep aynı yerde kesiyor) demektir; yanıt geldiği kadarıyla kabul edilir.
@@ -990,7 +1130,8 @@ class Query {
         const code = err?.cause?.code || err?.code;
         if (code && !err.status && !err.idle && !err.incomplete) {
           const what = streamed ? 'Model sunucusuyla bağlantı yanıt gelirken koptu' : 'Model sunucusuna bağlanılamadı';
-          throw Object.assign(new Error(`${what} (${code}): ${this.conn.baseUrl}${tried}`), { cause: err });
+          // Sertifika hatasında kullanıcıya nedeni ve çaresi de söylenir (bkz. tlsHint)
+          throw Object.assign(new Error(`${what} (${code}): ${this.conn.baseUrl}${tried}${tlsHint(code)}`), { cause: err });
         }
         if (tried && err instanceof Error) err.message += tried;
         throw err;
@@ -1012,7 +1153,7 @@ class Query {
   }
 
   /** Yanıtı düzeltir (araç adı/alanları, metne yazılmış çağrılar), kullanım bilgisini işler ve arayüze verir */
-  #finishMessage(message, { msgId, stream, parent, emit, known, model, textOnly = false }) {
+  #finishMessage(message, { msgId, stream, parent, emit, known, model, textOnly = false, count = 0 }) {
     let content = (message.content || []).filter((b) => b.type !== 'text' || b.text);
     content = content.map((b) => {
       if (b.type !== 'tool_use') return b;
@@ -1021,7 +1162,8 @@ class Query {
       if (repairedInputs.has(b.input)) repairedInputs.add(n.input); // onarım işareti düzeltilen girdiye taşınır
       return { ...b, name: n.name, input: n.input };
     });
-    let stopReason = message.stop_reason;
+    // Kimi ağ geçitleri durma nedenini büyük harfle gönderir (END_TURN); karşılaştırmalar küçük harfle yapılır
+    let stopReason = typeof message.stop_reason === 'string' ? message.stop_reason.toLowerCase() : message.stop_reason;
     if (textOnly) {
       // Durum özeti isteği: model yine de araç çağırdıysa yok sayılır (çalıştırılmayacak çağrı arayüze de gitmez)
       content = content.filter((b) => b.type !== 'tool_use');
@@ -1035,11 +1177,17 @@ class Query {
       }
     }
     const out = { ...message, id: stream ? msgId : (message.id || msgId), content, stop_reason: stopReason, model: message.model || model };
+    // Kullanım sayıları: geçersiz (negatif, sayı olmayan) değer bilinmiyor sayılır. İstem önbelleği kullanılıyorsa
+    // input_tokens yalnızca önbelleğe girmeyen bölümdür; isteğin gerçek boyu üç sayının toplamıdır.
     const u = message.usage || {};
-    this.usage.inputTokens += u.input_tokens || 0;
-    this.usage.outputTokens += u.output_tokens || 0;
+    const num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+    const input = num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
+    this.usage.inputTokens += num(u.input_tokens);
+    this.usage.outputTokens += num(u.output_tokens);
+    this.usage.cacheReadTokens += num(u.cache_read_input_tokens);
+    this.usage.cacheCreationTokens += num(u.cache_creation_input_tokens);
     // ana konuşmanın bağlam doluluğu (sunucu bildirmezse tahmin, bkz. #contextTokens)
-    if (!parent && emit) this.lastInput = u.input_tokens ? u.input_tokens + (u.output_tokens || 0) : 0;
+    if (!parent && emit) { this.lastInput = input ? input + num(u.output_tokens) : 0; this.lastSeen = count; }
     if (emit) this.#emit({ type: 'assistant', message: out, parent_tool_use_id: parent });
     return out;
   }
@@ -1110,9 +1258,10 @@ class Query {
    * Bağlantı (MCP) aracı. Kapanmış sunucu çağrı anında yeniden başlatılır; çağrı Durdur ile kesilebilir. Çağrı sürerken
    * kapanan sunucuda işlemin yapılıp yapılmadığı bilinmez: çağrı kendiliğinden yinelenmez, modele durum söylenir.
    */
-  async #mcpCall({ server, tool }, input) {
-    const client = this.mcp.find((c) => c.name === server);
-    if (!client) return { content: `Bağlantı sunucusu tanımlı değil: ${server}`, is_error: true };
+  async #mcpCall({ server, tool: called }, input) {
+    const found = findMcpTool(this.mcp, server, called);
+    if (!found) return { content: `Bağlantı sunucusu tanımlı değil: ${server}`, is_error: true };
+    const { client, tool } = found;
     if (client.status !== 'connected' && !(await client.reconnect())) {
       return { content: `Bağlantı sunucusu çalışmıyor: ${server}${client.error ? ` (${client.error})` : ''}. Bu bağlantı olmadan ilerle ya da kullanıcıya durumu bildir.`, is_error: true };
     }
@@ -1328,12 +1477,24 @@ class Query {
     let history = structuredClone(this.messages);
     trimOldToolResults(history, 2); // özet isteği de bağlama sığsın
     healConversation(history);
+    dropThinking(history); // bu istek başka bir yönergeyle gider: konuşmanın düşünme blokları orada geçerli değildir
     // Özeti varsa küçük model yazar (yan iş); olmazsa asıl model
     const ask = (model) => {
       const messages = [...history];
       if (messages[messages.length - 1]?.role === 'user') messages.push({ role: 'assistant', content: [{ type: 'text', text: '…' }] });
       messages.push({ role: 'user', content: [{ type: 'text', text: request }] });
-      return this.#callModel({ tools: [], system: 'You write precise summaries of coding sessions.', messages, emit: false, model });
+      return this.#callModel({ tools: [], system: 'You write precise summaries of coding sessions.', messages, emit: false, model, cache: false });
+    };
+    // İstem önbelleği kullanılan bağlantıda özet, konuşmanın kendi istekleriyle aynı başlangıçla (yönerge, araç
+    // tanımları, mesajlar) istenir: konuşmanın tamamı önbellekten okunur (onda bir fiyat) ve düşünme blokları geçerli
+    // kalır. Yanıttaki araç çağrıları yok sayılır. Sığmazsa ya da özet gelmezse aşağıdaki yalın isteğe düşülür.
+    const askCached = () => {
+      const messages = [...this.messages];
+      const last = messages[messages.length - 1];
+      const block = { type: 'text', text: `${request} Do not call any tools.` };
+      if (last?.role === 'user') messages[messages.length - 1] = { ...last, content: [...asBlocks(last.content), block] };
+      else messages.push({ role: 'user', content: [block] });
+      return this.#callModel({ messages, emit: false, think: true, textOnly: true });
     };
     let summary = '';
     let failure = null;
@@ -1341,6 +1502,8 @@ class Query {
       let reply;
       if (this.config.smallModel && this.config.smallModel !== this.model) {
         try { reply = await ask(this.config.smallModel); } catch (err) { if (err?.name === 'AbortError') throw err; }
+      } else if (this.#cacheable(this.model) && !rejectedFeatures.get(`${this.conn.baseUrl}|${this.model}`)?.has('cache')) {
+        try { reply = await askCached(); } catch (err) { if (err?.name === 'AbortError' || this.turn?.interrupted) throw err; }
       }
       // Özet isteğinin kendisi bağlama sığmazsa konuşmanın en eski bölümü atılıp yeniden denenir (Codex'teki gibi)
       for (let i = 0; !textOf(reply?.content).trim() && i < 4; i++) {
@@ -1353,6 +1516,8 @@ class Query {
         }
       }
       summary = textOf(reply?.content).trim();
+      // Çıktı sınırında kesilen özet eksiktir (çoğunlukla sonu: açık sorunlar, sıradaki adımlar); model bunu bilmeli
+      if (summary && reply.stop_reason === 'max_tokens') summary += '\n\n(Not: bu özet çıktı sınırında kesildi; son bölümü eksik olabilir. Emin olmadığın şeyi dosyalardan ve araçlardan yeniden doğrula.)';
     } catch (err) {
       if (err?.name === 'AbortError' || this.turn?.interrupted) { this.#emit({ type: 'system', subtype: 'status', status: null }); throw err; }
       failure = err;
@@ -1404,8 +1569,8 @@ class Query {
       duration_api_ms: Date.now() - started,
       num_turns: turns,
       total_cost_usd: 0,
-      usage: { input_tokens: this.usage.inputTokens, output_tokens: this.usage.outputTokens },
-      modelUsage: { [this.model || 'yerel']: { inputTokens: this.usage.inputTokens, outputTokens: this.usage.outputTokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0 } },
+      usage: { input_tokens: this.usage.inputTokens, output_tokens: this.usage.outputTokens, cache_read_input_tokens: this.usage.cacheReadTokens, cache_creation_input_tokens: this.usage.cacheCreationTokens },
+      modelUsage: { [this.model || 'yerel']: { inputTokens: this.usage.inputTokens, outputTokens: this.usage.outputTokens, cacheReadInputTokens: this.usage.cacheReadTokens, cacheCreationInputTokens: this.usage.cacheCreationTokens, webSearchRequests: 0 } },
     });
   }
 
@@ -1417,18 +1582,25 @@ class Query {
   }
 
   async setPermissionMode(mode) { this.mode = mode || 'default'; }
-  async setModel(model) { this.model = model || this.defaultModel; }
+  async setModel(model) {
+    const next = model || this.defaultModel;
+    // Düşünme blokları yalnızca onları üreten modelde geçerlidir: model değişince konuşmadakiler çıkarılır
+    if (next !== this.model) dropThinking(this.messages);
+    this.model = next;
+  }
   /** Atölye'nin düşünme seviyesi ayarı (effortLevel: low…max ya da null) */
   async applyFlagSettings({ effortLevel } = {}) {
-    this.effort = normalizeEffort(effortLevel);
-    if (this.effort) this.effortOff = false;
+    const next = normalizeEffort(effortLevel);
+    // Kullanıcı seviyeyi yeniden seçtiyse sunucunun daha önce reddettikleri bir kez daha denenir (sunucu güncellenmiş olabilir)
+    if (next && next !== this.effort) { rejectedFeatures.delete(`${this.conn.baseUrl}|${this.model}`); this.notedRungs.clear(); }
+    this.effort = next;
   }
   async supportedModels() {
     // Kayıt birden çok model taşıyorsa (ör. Claude gateway'i) hepsi seçicide; oturum içinde değiştirilebilir
     let list = [];
     try { list = JSON.parse(this.env.ATOLYE_YEREL_MODELLER || '[]'); } catch { list = []; }
     const all = [...new Set([...(this.model ? [this.model] : []), ...list.filter((m) => typeof m === 'string' && m)])];
-    return all.map((m) => ({ value: m, displayName: m, description: 'Yerel model', supportsEffort: true, supportedEffortLevels: EFFORTS }));
+    return all.map((m) => ({ value: m, displayName: m, description: 'Yerel model', supportsEffort: true, supportedEffortLevels: effortLevels(m, this.kind) }));
   }
   async supportedCommands() {
     return [

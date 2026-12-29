@@ -14,6 +14,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { sniffImage } from './istek.js';
 import { webFetch, webSearch } from './web.js';
 
 const MAX_OUTPUT = 30_000;
@@ -63,13 +64,30 @@ export function writeAtomic(file, text) {
   try { target = fs.realpathSync(file); } catch { /* yeni dosya */ }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const tmp = `${target}.atolye-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`;
+  let written = false;
   try {
     fs.writeFileSync(tmp, text);
+    written = true;
     fs.renameSync(tmp, target);
-  } catch {
+  } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* yoksay */ }
+    // Geçici dosya yer ya da aygıt yüzünden yazılamadıysa (disk dolu, kota, G/Ç hatası, salt okunur birim) doğrudan
+    // yazmak da olmaz; üstelik hedefi boşaltır. Hata verilir, eski içerik yerinde kalır.
+    if (!written && /^(ENOSPC|EDQUOT|EIO|EFBIG|EROFS)$/.test(String(err?.code))) throw err;
     fs.writeFileSync(target, text);
   }
+}
+
+/** Dosya CRLF satır sonu mu kullanıyor (ilk 64 KB'a bakılır; karışık ya da LF ise hayır) */
+function usesCrlf(file) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(65_536);
+      const s = buf.toString('latin1', 0, fs.readSync(fd, buf, 0, buf.length, 0));
+      return s.includes('\r\n') && !/(^|[^\r])\n/.test(s);
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
 }
 
 /** İkili dosya mı (ilk 8 KB'ta sıfır bayt) */
@@ -253,7 +271,12 @@ async function read({ file_path: fp, offset, limit }, { cwd }) {
   const imageType = IMAGE_TYPES[ext];
   if (imageType) {
     if (st.size > MAX_IMAGE) throw new Error(`Resim çok büyük (${Math.round(st.size / 1024)} KB, en çok ${MAX_IMAGE / 1024 / 1024} MB).`);
-    return { content: [{ type: 'image', source: { type: 'base64', media_type: imageType, data: fs.readFileSync(file).toString('base64') } }, { type: 'text', text: `Resim: ${file}` }], is_error: false };
+    // Tür uzantıdan değil içerikten alınır: yanlış uzantılı resim doğru türle gider; resim olmayan (bozuk, boş, başka
+    // biçimde) dosya konuşmaya resim diye girmez. Yoksa model sunucusu o resmi taşıyan her isteği reddeder.
+    const data = fs.readFileSync(file);
+    const real = sniffImage(data);
+    if (!real) throw new Error(`${file} geçerli bir resim değil (PNG, JPEG, GIF ya da WebP olarak tanınmadı); bozuk ya da başka biçimde olabilir.`);
+    return { content: [{ type: 'image', source: { type: 'base64', media_type: real, data: data.toString('base64') } }, { type: 'text', text: `Resim: ${file}` }], is_error: false };
   }
   if (DOC_TYPES.has(ext)) return readDocument(file);
   if (ext === '.ipynb') return readNotebook(file);
@@ -269,14 +292,23 @@ async function read({ file_path: fp, offset, limit }, { cwd }) {
 }
 
 async function write({ file_path: fp, content }, ctx) {
+  // İçerik alanı hiç gelmediyse (eksik ya da kesilmiş çağrı) dosya boşaltılmaz
+  if (content === undefined || content === null) throw new Error('content gerekli; dosya yazılmadı (dosyayı bilerek boşaltmak için content: "" verin).');
   const file = resolveIn(ctx.cwd, fp);
   const existed = fs.existsSync(file);
-  writeAtomic(file, String(content ?? ''));
-  return withCheck(file, `${existed ? 'Güncellendi' : 'Oluşturuldu'}: ${file}`, ctx);
+  let text = String(content);
+  // Var olan dosyanın satır sonu korunur: model LF ile yazar; CRLF'li dosya LF ile yeniden yazılırsa bütün satırları
+  // değişmiş görünür (git farkı) ve Windows araçlarının beklediği biçim bozulur
+  const crlf = existed && text.includes('\n') && !text.includes('\r\n') && usesCrlf(file);
+  if (crlf) text = text.replace(/\n/g, '\r\n');
+  writeAtomic(file, text);
+  return withCheck(file, `${existed ? 'Güncellendi' : 'Oluşturuldu'}: ${file}${crlf ? ' (dosyanın CRLF satır sonu korundu)' : ''}`, ctx);
 }
 
 /** Metne tek bir Edit değişikliği uygular (yazmadan): { text, n } */
 function applyEdit(text, { old_string: oldS, new_string: newS, replace_all: all }, label = '') {
+  // Eksik new_string silme sayılmaz (eksik ya da kesilmiş çağrı eşleşen metni sessizce silerdi)
+  if (newS === undefined || newS === null) throw new Error(`${label}new_string gerekli (metni silmek için new_string: "" verin).`);
   oldS = String(oldS ?? '');
   newS = String(newS ?? '');
   if (oldS === newS) throw new Error(`${label}old_string ile new_string aynı; değişiklik yok.`);
@@ -561,10 +593,13 @@ const shellInfo = new WeakMap();
  * ortam değişkeniyle bir işaret verilir: MSYS'te fork + exec ile başlayan sürecin (ör. `sleep 25; echo x` içindeki
  * sleep) Windows'taki üst süreç bağı kopar, `taskkill /T` ona ulaşamaz; işaret ise ortamla bütün torunlara geçer.
  */
-export function spawnShell(shell, command, { cwd, env } = {}) {
+export function spawnShell(shell, command, { cwd, env, stdin = 'ignore', quiet = true } = {}) {
   const win = process.platform === 'win32';
   const mark = win && shell.kind === 'bash' ? crypto.randomBytes(8).toString('hex') : '';
-  const child = spawn(shell.file, shell.args(String(command)), { cwd, env: mark ? { ...(env || process.env), [SHELL_MARK]: mark } : env || process.env, windowsHide: true, detached: !win });
+  const base = quiet ? quietEnv(env || process.env) : env || process.env;
+  // stdin kapalıdır (kancalar dışında): girdi bekleyen komut (bağımsız değişkensiz cat, onay soran kurulum, parola
+  // isteyen araç) süresi dolana kadar asılı kalmaz, girdinin bittiğini görüp hemen döner
+  const child = spawn(shell.file, shell.args(String(command)), { cwd, env: mark ? { ...base, [SHELL_MARK]: mark } : base, windowsHide: true, detached: !win, stdio: [stdin, 'pipe', 'pipe'] });
   shellInfo.set(child, { mark, shell, group: !win });
   if (!win) {
     // Kendi grubundaki kabuk Atölye'nin grubundan ayrıdır: Atölye kapanırken (process.exit) geride kalmasın
@@ -573,6 +608,19 @@ export function spawnShell(shell, command, { cwd, env } = {}) {
     child.once('close', () => liveGroups.delete(child));
   }
   return child;
+}
+
+/**
+ * Modelin çalıştırdığı komutların ortamı: karşısında kullanıcı yoktur. git kimlik bilgisini uçbirimden sormaz
+ * (GIT_TERMINAL_PROMPT), ileti düzenleyicisi açmaz (GIT_EDITOR: `git commit`, `git merge`, `git rebase --continue`
+ * düzenleyicide asılı kalmaz, öntanımlı iletiyle sürer), apt soru sormaz. Kullanıcının ya da komutun kendi verdiği
+ * değerin üstüne yazılmaz.
+ */
+const QUIET_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', DEBIAN_FRONTEND: 'noninteractive' };
+export function quietEnv(env) {
+  const have = new Set(Object.keys(env).map((k) => k.toUpperCase()));
+  const add = Object.entries(QUIET_ENV).filter(([k]) => !have.has(k));
+  return add.length ? { ...env, ...Object.fromEntries(add) } : env;
 }
 
 /** POSIX'te boruları hâlâ açık olan kabuklar (her biri kendi süreç grubunun lideri) */
@@ -671,6 +719,7 @@ export function globToRegExp(pattern) {
 
 function glob({ pattern, path: p }, { cwd }) {
   const root = resolveIn(cwd, p || '.');
+  if (!fs.existsSync(root)) throw new Error(`Yol bulunamadı: ${root}`); // "eşleşen yok" denirse model dosyanın olmadığını sanar
   const re = globToRegExp(pattern);
   const hits = [];
   for (const f of candidateFiles(root)) {
@@ -706,12 +755,17 @@ function grepWithRg(input, root, mode, limit, signal) {
     child.on('error', () => resolve(null));
     child.on('close', (code) => {
       signal?.removeEventListener('abort', onAbort);
+      // Durdurulan arama "eşleşme yok" diye bildirilmez
+      if (signal?.aborted) return resolve({ content: 'Kullanıcı durdurdu.', is_error: true, interrupt: true });
       if (code === 2 && !out) return resolve(null); // rg hatası (ör. desen): JS aramasına düşülür
-      const rows = out.split(/\r?\n/).filter(Boolean).slice(0, limit);
-      resolve(rows.length ? clip(rows.join('\n')) : 'Eşleşme yok.');
+      const rows = out.split(/\r?\n/).filter(Boolean);
+      resolve(rows.length ? clip(rows.slice(0, limit).join('\n')) + (rows.length > limit ? moreNote(limit) : '') : 'Eşleşme yok.');
     });
   });
 }
+
+/** Sonuç sınırında kesilen aramanın notu: not yoksa model listeyi tam sanır */
+const moreNote = (limit) => `\n… (ilk ${limit} sonuç gösterildi, daha fazlası var; head_limit ile sınırı büyütün ya da path / glob ile daraltın)`;
 
 /** ripgrep yokken JS aramasının süre sınırı: çok büyük klasörde araç dakikalarca sürmesin (sonuca not düşülür) */
 const GREP_MAX_MS = 30_000;
@@ -735,6 +789,7 @@ async function* readAhead(files, ahead = 8) {
 
 async function grep(input, { cwd, signal, grepMaxMs = GREP_MAX_MS }) {
   const root = resolveIn(cwd, input.path || '.');
+  if (!fs.existsSync(root)) throw new Error(`Yol bulunamadı: ${root}`); // "eşleşme yok" denirse model aranan şeyin olmadığını sanar
   const mode = input.output_mode || 'files_with_matches';
   const re = new RegExp(input.pattern, input['-i'] ? 'i' : '');
   const only = input.glob ? globToRegExp(input.glob.includes('/') ? input.glob : `**/${input.glob}`) : null;
@@ -768,9 +823,9 @@ async function grep(input, { cwd, signal, grepMaxMs = GREP_MAX_MS }) {
     if (mode === 'content') out.push(...matched);
     else if (mode === 'count') out.push(`${f}:${matched.length}`);
     else out.push(f);
-    if (out.length >= limit) break;
+    if (out.length > limit) break; // sınırdan bir fazla toplanır: daha fazlası olduğu bilinsin
   }
-  return (out.length ? clip(out.slice(0, limit).join('\n')) : 'Eşleşme yok.') + cut;
+  return (out.length ? clip(out.slice(0, limit).join('\n')) + (out.length > limit ? moreNote(limit) : '') : 'Eşleşme yok.') + cut;
 }
 
 function todoWrite({ todos }, ctx) {

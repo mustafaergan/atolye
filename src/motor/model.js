@@ -30,6 +30,16 @@ export function retryable(err) {
 }
 
 const OVERFLOW = /prompt is too long|context[ _-]?(length|window|size)|maximum context|too many (input )?tokens|input (is )?too long|exceeds? (the )?(model'?s? )?(maximum |max )?(context|token limit|input)|context_length_exceeded|request too large|reduce the length|greater than the context/i;
+/**
+ * Bağlantı hatasının kodu bir TLS sertifika hatasıysa kullanıcıya gösterilecek ek açıklama (değilse boş). Bu hatalar
+ * yeniden denemeyle düzelmez; şirket ağında çoğunlukla araya giren güvenlik cihazının kök sertifikası eksiktir.
+ */
+export function tlsHint(code) {
+  return /CERT|SELF_SIGNED|UNABLE_TO_(VERIFY|GET_ISSUER)/i.test(String(code || ''))
+    ? ' Sunucunun TLS sertifikası doğrulanamadı: şirket ağı araya giriyorsa kök sertifikasını işletim sisteminin sertifika deposuna ekleyin ya da NODE_EXTRA_CA_CERTS ortam değişkeniyle gösterin.'
+    : '';
+}
+
 /** Sunucu isteği bağlam penceresine sığmadığı için mi reddetti (yeniden denemek işe yaramaz; konuşma küçültülmeli) */
 export function contextOverflow(err) {
   if (!err || err.name === 'AbortError' || err.idle || err.incomplete) return false;
@@ -257,8 +267,11 @@ export async function createMessage({ baseUrl, token, body, signal, onEvent = ()
       return json;
     }
     const builder = new MessageBuilder();
+    // Bekleme bekçisi gelen her veri parçasında kurulur: kimi ağ geçitleri uzun düşünme sırasında olay yerine yalnızca
+    // canlı tutma satırı (": ping") gönderir; bunlar olay sayılmaz ama bağlantının yaşadığını gösterir
+    const alive = async function* (chunks) { for await (const chunk of chunks) { arm(); yield chunk; } };
     try {
-      for await (const ev of sseEvents(res.body)) {
+      for await (const ev of sseEvents(alive(res.body))) {
         arm();
         if (ev.type === 'error') throw new ModelError(ev.error?.message || 'Model sunucusu akış sırasında hata döndürdü', { body: JSON.stringify(ev), status: ERROR_STATUS[ev.error?.type] });
         builder.add(ev);

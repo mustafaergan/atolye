@@ -73,7 +73,8 @@ function runOne(hook, payload, { cwd, env, shell, signal }) {
     if (!command) { resolve({ code: 0, stdout: '', stderr: '', failed: '' }); return; }
     let child;
     try {
-      child = spawnShell(shell, command, { cwd, env: { ...(env || process.env), ATOLYE_KANCA: payload.hook_event_name } });
+      // Kanca olayı stdin'den okur ve kullanıcının kendi betiğidir: stdin açık, ortamı olduğu gibi
+      child = spawnShell(shell, command, { cwd, env: { ...(env || process.env), ATOLYE_KANCA: payload.hook_event_name }, stdin: 'pipe', quiet: false });
     } catch (err) { resolve({ code: 1, stdout: '', stderr: String(err.message), failed: `başlatılamadı: ${err.message}` }); return; }
     let stdout = '';
     let stderr = '';
