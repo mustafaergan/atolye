@@ -1,0 +1,33 @@
+{
+  "ws": {
+    "surum": "8.23.4",
+    "dosyalar": {
+      "LICENSE": "2b29dcfe0d6471f7e8c92c5fb38c9f93edee10330937055440192f1832b1ecef",
+      "index.js": "924564d5be26d59b9682c4263f68320e48dde7240bd2d1ad17ec305537429dd2",
+      "lib/buffer-util.js": "623dc330f5b5893ce08d37a373a8c2009fa8bb287ded91fdd64e435457e0fcca",
+      "lib/constants.js": "391e823142b8b370e55a2fd32b022deaf03b8415c56000009674ebc86a0b4f86",
+      "lib/event-target.js": "c45d3c6e12d170c860c0c3f1a050aa0f864d9806632b609a1e607d675aba128c",
+      "lib/extension.js": "852564f0f6b460287043803eae732666fb5610f676874354fc89f06aa4e986ed",
+      "lib/limiter.js": "e0469d4b83f6ba764b15f80e1766b75c136fbff68f048f4c050f0b1c7f065f69",
+      "lib/permessage-deflate.js": "d7b2abde7973be67ca057681ddb8d38031478814906241583b8cc6ec1cc16ec0",
+      "lib/receiver.js": "477318e068f686775d8203bbdc77fb9a5e378cc7f94a9befc07360797342d477",
+      "lib/sender.js": "b343e24310aeb924e713767fb7cd445bccf4f3cc3504ceb2c56ce76b89c1cf45",
+      "lib/stream.js": "a56fcb6e2b152097ee820b6f5410b1f71e59819b45d08d9f8bda588fe39070ec",
+      "lib/subprotocol.js": "be3f6323d6f549568577dcba9004c1479d95c65a7abb0fe0c582875b9fac0b7c",
+      "lib/validation.js": "ccf4c146401e00fa0e5d46ededf256e53a2b5ace832880933566f9a26d22e62e",
+      "lib/websocket-server.js": "831d11e8b717c2f0729246a44e735ccf6645bbff08804f1e0698f1ca2d78e248",
+      "lib/websocket.js": "80be452383aab2073f632abf3825f61454e458fc6487b05d770ee15bb0ff5a23",
+      "package.json": "70fb17fd7402375eae4abad2807c0fde68f00f63b94b73597d5cb41b23cca9cf",
+      "wrapper.mjs": "fe154662301fd558f935f9c217fccbe7a7dac02ff39e648a000589403ff27c7f"
+    }
+  },
+  "dompurify": {
+    "surum": "3.5.2",
+    "dosyalar": {
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "LICENSE-MPL": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+      "package.json": "60ba3c5d8bdc64a3a8d5418daacd2c4b9b74b6c1721cdc6dab22639d048f36b7",
+      "purify.min.js": "4393b00a2550753ce7ea2b54034f88d9a0759242af9d28c4315823ee52aaf4f9"
+    }
+  }
+}

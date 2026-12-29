@@ -48,8 +48,8 @@ const BICIM = {
 };
 
 const KLASORLER = ['src', 'public', 'chrome-eklentisi', 'scripts', 'test', 'paket'];
-// webview2: Microsoft'un dosyaları, kendi lisansıyla gelir
-const ATLA = new Set(['node_modules', 'webview2']);
+// webview2 (Microsoft) ve gomulu (ws, dompurify): başkasının dosyaları, kendi lisanslarıyla gelir
+const ATLA = new Set(['node_modules', 'webview2', 'gomulu']);
 
 /** Belirteç taşıması gereken dosyalar (kök klasöre göre, "/" ayırıcıyla, sıralı). */
 export function kaynakDosyalar(root = ROOT) {

@@ -147,6 +147,8 @@ test('Copilot CLI yokken Copilot oturumu istenince hata gösterilir ve arayüz k
   const saved = process.env.COPILOT_CLI_PATH;
   process.env.COPILOT_CLI_PATH = path.join(os.tmpdir(), 'atolye-olmayan-klasor', 'copilot.exe');
   try {
+    // Bilgisayarda gerçek Copilot CLI varsa sunucunun açılışta önbelleğe aldığı algılama yenilenir
+    await fetch(`http://127.0.0.1:${port}/api/engines?refresh=1`);
     const { ws, events } = await connect();
     send(ws, { type: 'open', new: true, engine: 'copilot' });
     await until(() => events.some((e) => e.type === 'error'));

@@ -1,2 +1,4 @@
 # Mac kurulum betiği her yerde LF satır sonuyla kalmalı (CRLF ile bash çalışmaz)
 *.sh text eol=lf
+# Başkasının dosyaları: baytları değişmesin (test/gomulu.test.mjs özetlerine bakar)
+src/gomulu/** -text

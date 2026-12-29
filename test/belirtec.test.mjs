@@ -23,7 +23,7 @@ test('belirteç: her kaynak dosyanın başında güncel lisans belirteci var', (
   for (const f of ['atolye.ps1', 'atolye.sh', 'src/server.js', 'public/app.js', 'public/index.html', 'chrome-eklentisi/sayfa.js', 'test/belirtec.test.mjs']) {
     assert.ok(files.includes(f), `${f} taranan dosyalar arasında olmalı`);
   }
-  assert.ok(!files.some((f) => f.includes('node_modules') || f.includes('webview2')), 'başkasının dosyalarına belirteç konmaz');
+  assert.ok(!files.some((f) => f.includes('node_modules') || f.includes('webview2') || f.includes('src/gomulu')), 'başkasının dosyalarına belirteç konmaz');
   const eksik = files.filter((f) => dosyaDurumu(path.join(ROOT, f)).durum !== 'guncel');
   assert.deepEqual(eksik, [], 'Bu dosyalarda lisans belirteci eksik ya da eski. Düzeltmek için: npm run belirtec');
 });

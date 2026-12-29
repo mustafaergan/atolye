@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { WebSocketServer } from 'ws';
+import { WebSocketServer } from './gomulu/ws/wrapper.mjs'; // node_modules değil: bkz. scripts/gomulu.mjs
 import {
   listSessions,
   getSessionMessages,
@@ -285,7 +285,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
   }));
   app.use('/vendor/marked', express.static(path.join(ROOT, 'node_modules/marked/lib')));
-  app.use('/vendor/dompurify', express.static(path.join(ROOT, 'node_modules/dompurify/dist')));
+  app.use('/vendor/dompurify', express.static(path.join(ROOT, 'src/gomulu/dompurify')));
 
   const wrap = (fn) => (req, res) =>
     fn(req, res).catch((err) => {
