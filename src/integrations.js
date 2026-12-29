@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import { asLocal, classicOutlookAvailable, clients, configFromEnv, configsFromEnv, envKey, outlookMode, SERVICES } from './atlassian.js';
 import { availableTools, callTool, currentToolName, TOOLS } from './mcp-server.js';
 import { validDbUrl } from './database.js';
+import * as apiler from './api-baglantilari.js';
 import { normalizeRoot, s3Config } from './s3.js';
 import { validSourceUrl } from './veri-kaynaklari.js';
 import { drop, MULTI, put, records, TOKEN_OPTIONAL } from './ornekler.js';
@@ -179,6 +180,10 @@ export function status() {
     };
   }
   out.services[BROWSER_SERVER] = browserStatus();
+  // Kılavuzla eklenen her API kendi adıyla ayrı bir bağlantıdır ("api-<kimlik>"); araçları ortaktır (bkz. api-baglantilari.js)
+  delete out.services.api;
+  out.apis = apiler.list();
+  for (const a of out.apis) out.services[a.link] = { connected: true, localOnly: a.localOnly };
   // Tempo: Jira'nın adresi ve anahtarıyla çalışır; açık olsa bile Jira kurulu değilse bağlı sayılmaz
   // (araçları yine de yalnızca yerel LLM oturumlarında sunulur; "bağlı" = etkinleştirilmiş ve Jira kurulu)
   const jiraOn = Boolean(configFromEnv('jira', env));
@@ -281,6 +286,23 @@ export function setTeams(enabled) {
   if (enabled) env.TEAMS_ENABLED = '1';
   else delete env.TEAMS_ENABLED;
   writeEnv(env);
+  return status();
+}
+
+// ---------- Kılavuzla eklenen API'ler ----------
+// Kaydın kendisi ayrı dosyadadır; CLI'ların ayar dosyalarına yalnızca yeri yazılır (ilk API'de) ve son API silinince kaldırılır.
+export function saveApi(body) {
+  const { saved, file } = apiler.save(body || {});
+  const env = readEnv();
+  if (env[apiler.FILE_KEY] !== file) { env[apiler.FILE_KEY] = file; writeEnv(env); }
+  return { ...status(), saved };
+}
+export function removeApi(id) {
+  if (!apiler.remove(id)) {
+    const env = readEnv();
+    delete env[apiler.FILE_KEY];
+    writeEnv(env);
+  }
   return status();
 }
 
@@ -399,9 +421,11 @@ export async function test(service, id = '') {
  * işaretlenir: arayüz bunları her seferinde kullanıcıya onaylatır.
  */
 export function readTools(service, { local = false, writes = false } = {}) {
+  let only = null; // tek bir API: araçlar ortaktır ama "baglanti" alanında yalnızca o ad görünür
+  if (service.startsWith(apiler.LINK_PREFIX)) { only = { API_TEK: service.slice(apiler.LINK_PREFIX.length) }; service = 'api'; }
   check(service);
   // Yalnızca yerel oturumda sunulan bağlantıların (veritabanları) verisi yalnızca yerel oturumda getirilebilir
-  return availableTools(local ? asLocal(readEnv()) : readEnv())
+  return availableTools({ ...(local ? asLocal(readEnv()) : readEnv()), ...only })
     .filter((t) => TOOLS[t.name].service === service && (!TOOLS[t.name].write || (writes && TOOLS[t.name].byRequest)))
     .map((t) => ({ name: t.name, description: t.description, properties: t.inputSchema.properties, required: t.inputSchema.required, ...(TOOLS[t.name].write ? { write: true } : {}) }));
 }

@@ -54,6 +54,7 @@ const LINK_WORDS = {
   s3: /\b(s3|obs|bucket|nesne depo)/i,
 };
 export const LINK_IDS = Object.keys(LINK_WORDS);
+const API_LINK = /^(?:api|mcp)-[a-z0-9_-]{1,28}$/; // kullanıcının eklediği API'ler ve MCP sunucuları
 export const MAX_LINKS = 4;
 export const MAX_COMMANDS = 30;
 export const COLORS = ['blue', 'green', 'purple', 'orange', 'red', 'pink', 'gray'];
@@ -73,7 +74,7 @@ export function guessLinks(text) {
 }
 
 // Eski sürümlerin ayrı "Graylog Prod" bağlantısı artık Graylog'un bir kaydıdır (bkz. ornekler.js)
-const cleanLinks = (links) => [...new Set((Array.isArray(links) ? links : []).map((id) => (id === 'graylogprod' ? 'graylog' : id)).filter((id) => LINK_IDS.includes(id)))].slice(0, MAX_LINKS);
+const cleanLinks = (links) => [...new Set((Array.isArray(links) ? links : []).map((id) => (id === 'graylogprod' ? 'graylog' : id)).filter((id) => LINK_IDS.includes(id) || API_LINK.test(id)))].slice(0, MAX_LINKS);
 
 const cleanColor = (c) => (COLORS.includes(c) ? c : '');
 

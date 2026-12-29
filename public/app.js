@@ -4535,7 +4535,7 @@ function settingsMcp() {
   }
   const list = settingsUi.mcp.list || [];
   const draft = settingsUi.mcpDraft;
-  const applied = (r) => { if (r.status) settingsUi.mcp.list = r.status.servers; };
+  const applied = (r) => { if (r.status) { settingsUi.mcp.list = r.status.servers; loadLinks(); } };
   const scopeText = (s) => (s.scope ? T('Yalnızca {dir}', { dir: s.scope }) : T('Tüm klasörler'));
   const out = [
     el('p', { class: 'links-intro', text: T('Kendi MCP sunucularınızı ekleyin: araçlarını Atölye\'nin kendi motorunda, GitHub Copilot\'ta ve Motorlar\'dan eklediğiniz motorlarda kullanabilirsiniz. Bir sunucuyu bütün klasörler için ya da yalnızca seçtiğiniz klasör için tanımlayabilirsiniz. Kayıt yalnızca bu bilgisayarda, ~/.atolye/baglantilar.json içinde durur.') }),
@@ -6068,7 +6068,16 @@ function currentRole() { return ROLES[state.role] || ROLES.analist; }
 const LOCAL_ONLY_TABS = ['outlook', 'teams', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap'];
 const withJiraTempo = (tabs) => { const at = tabs.indexOf('jira'); return at < 0 ? [...tabs, 'tempo'] : [...tabs.slice(0, at + 1), 'tempo', ...tabs.slice(at + 1)]; };
 const withOutlook = (tabs) => { const at = tabs.indexOf('tarayici'); return at < 0 ? [...tabs, ...LOCAL_ONLY_TABS] : [...tabs.slice(0, at), ...LOCAL_ONLY_TABS, ...tabs.slice(at)]; };
-const roleTabs = () => (currentEngine() === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs);
+// Kullanıcının kılavuzla eklediği API'ler her modda vardır; "yalnızca yerel model" işaretli olan yalnızca yerel oturumda
+const API_NEW = 'api-yeni'; // API ekleme ekranı (bir bağlantı değil)
+// MCP sunucularından tek klasöre özel olan yalnızca o klasörün oturumlarında seçilebilir; aynı adlı genel sunucunun önüne geçer
+const sameFolder = (a, b) => String(a || '').replace(/[\\/]+$/, '').toLowerCase() === String(b || '').replace(/[\\/]+$/, '').toLowerCase();
+const mcpTabs = () => {
+  const here = (links.status?.mcps || []).filter((m) => !m.scope || sameFolder(m.scope, state.cwd));
+  return here.filter((m) => m.scope || !here.some((x) => x.scope && x.name === m.name)).map((m) => m.link);
+};
+const apiTabs = (engine) => [...(links.status?.apis || []).filter((a) => engine === 'yerel' || !a.localOnly).map((a) => a.link), ...mcpTabs()];
+const roleTabs = () => [...(currentEngine() === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs), ...apiTabs(currentEngine())];
 function applyRole() {
   const sel = $('#roleSelect');
   sel.replaceChildren(...['analist', 'sahip', 'test', 'gelistirici'].filter((id) => ROLES[id]).map((id) => el('option', { value: id, text: ROLES[id].name() })));
@@ -6093,7 +6102,7 @@ $('#roleSelect').addEventListener('change', () => {
 // Bağlantılar oturum açılırken yüklenir. Bağlantı sonradan kurulduysa, oturum eski bir sürümle açıldıysa ya da
 // araç sunucusu başlatılamadıysa yapay zekâ "araç tanımlı değil" der; bunu kullanıcıya önceden ve sebebiyle söyleriz.
 state.mcpServers = null; // Claude Code'un bildirdiği { sunucu adı: durum } (Copilot bildirmez)
-const linkServer = (link) => (LINKS[link]?.custom ? link : 'atolye');
+const linkServer = (link) => LINKS[link]?.server || (LINKS[link]?.custom ? link : 'atolye');
 const linkWarned = new Set();
 function warnIfLinkUnavailable() { activeLinks.forEach(warnOneLink); }
 function warnOneLink(activeLink) {
@@ -6104,7 +6113,7 @@ function warnOneLink(activeLink) {
   let text = '';
   if (currentEngine() === 'copilot') {
     // Copilot hangi araçların yüklendiğini bildirmez; veri bağlantılarında Atölye REST ile getirir, tarayıcıda getiremez
-    if (LINKS[activeLink].custom && links.status?.services?.tarayici?.library) text = T('Copilot\'ta tarayıcı araçları kuruluş politikasıyla kapalı olabilir. Bu durumda Copilot, bağlantı kurulurken yüklenen Playwright\'ı bir betikle kullanır; yeni bir şey kurması gerekmez.');
+    if (LINKS[activeLink].custom && !LINKS[activeLink].mcp && links.status?.services?.tarayici?.library) text = T('Copilot\'ta tarayıcı araçları kuruluş politikasıyla kapalı olabilir. Bu durumda Copilot, bağlantı kurulurken yüklenen Playwright\'ı bir betikle kullanır; yeni bir şey kurması gerekmez.');
     else if (LINKS[activeLink].custom) text = T('{name} bağlantısı yapay zekânın kendi aracıyla çalışır. Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmışsa Copilot bunu kullanamaz; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.', { name });
   } else if (state.mcpServers) {
     const status = state.mcpServers[linkServer(activeLink)];
@@ -6221,6 +6230,7 @@ function withLinkHint(text) {
 }
 // Türün birden çok bağlantısı varsa yapay zekâya adları ve hangisinin canlı olduğu söylenir (araçlar "baglanti" alanı ister)
 function recordsHint(id) {
+  if (LINKS[id]?.api) return ` ${T('(API\'nin adı: "{name}"; araçlarda "baglanti" alanına bunu yaz. Önce api_islemler ile uygun işlemi bul, sonra çalıştır.)', { name: LINKS[id].name })}`;
   const list = (links.status?.services?.[id]?.items || []).filter((r) => r.connected);
   if (list.length < 2) return '';
   return ` ${T('(Kayıtlı bağlantılar: {list}. Hangisi olduğu sorudan anlaşılmıyorsa tahmin etme, sor; canlı ortama yalnızca açıkça istendiyse bak.)', { list: list.map((r) => (r.prod ? T('{name} [canlı]', { name: r.name }) : r.name)).join(', ') })}`;
@@ -6246,6 +6256,7 @@ function withOneLinkHint(text, activeLink, { engine = currentEngine(), all = act
   if (activeLink === 'tarayici' && engine === 'copilot' && br?.library) {
     return `${text}\n\n${T('(Tarayıcı araçları (browser_navigate vb.) bu oturumda varsa onları kullan. Yoksa yeni bir kütüphane KURMA: Playwright bu bilgisayarda kurulu. Bir Node.js betiği yazıp çalıştır; kütüphane: require("{library}"), tarayıcı: chromium.launch({ channel: "{channel}", headless: {headless} }). Ekran görüntülerini çalışma klasörüne kaydet ve ne gördüğünü anlat.)', { library: br.library.replace(/\\/g, '/'), channel: br.browser, headless: String(Boolean(br.headless)) })}${fk}`;
   }
+  if (LINKS[activeLink].mcp) return `${text}\n\n${T('("{name}" MCP sunucusunun araçlarını kullan; araç adlarında "{name}" geçer.)', { name: LINKS[activeLink].name })}`;
   const tc = activeLink === 'tomcat' ? ` ${tomcatHint()}` : activeLink === 'tempo' ? ` ${tempoHint()}` : '';
   return `${text}\n\n${T('({name} bağlantısını kullan; araçlar: {tools})', { name: LINKS[activeLink].name, tools: LINK_TOOLS[activeLink] })}${recordsHint(activeLink)}${tc}${fk}`;
 }
@@ -6253,6 +6264,7 @@ const linksDlg = $('#linksDialog');
 
 async function loadLinks() {
   links.status = await fetch('/api/integrations').then((r) => r.json()).catch(() => null);
+  registerApis();
   renderLinksBadge();
   renderLinkSelect();
   // Kayıt eklenip silinince araçların alanları ("baglanti") değişir: işlem listesi yeniden okunur
@@ -6357,23 +6369,27 @@ const LINK_GROUPS = [
 ];
 links.filter = '';
 links.open = new Set(); // açık grup başlıkları; pencere her açıldığında hepsi kapalı başlar
-const linkName = (id) => (id === 'repo' ? T('İlk repom') : LINKS[id].name);
+const linkName = (id) => (id === API_NEW ? T('API ya da MCP ekle') : id === 'repo' ? T('İlk repom') : LINKS[id].name);
 // Kurulu mu? "İlk repom" bir bağlantı değil, işlemdir: durumu yoktur (null)
 function linkState(id) {
-  if (id === 'repo') return null;
+  if (id === 'repo' || id === API_NEW) return null;
   return Boolean(links.status?.services?.[id]?.connected);
 }
 // Bu modda görünen bağlantılar
-const visibleLinks = () => roleTabs().filter((id) => id === 'repo' || LINKS[id]);
+// API'ler listede motordan bağımsız durur: yalnızca yerel modele açık olan da her zaman düzenlenebilsin
+const visibleLinks = () => [...new Set([...roleTabs(), ...apiTabs('yerel'), ...(links.status?.mcps || []).map((m) => m.link), API_NEW])].filter((id) => id === 'repo' || id === API_NEW || LINKS[id]);
 function linkGroups() {
   const visible = visibleLinks();
-  const groups = LINK_GROUPS.map(([name, ids]) => [name(), ids.filter((id) => visible.includes(id))]);
-  const rest = visible.filter((id) => !LINK_GROUPS.some(([, ids]) => ids.includes(id)));
+  const mine = visible.filter((id) => LINKS[id]?.api || LINKS[id]?.mcp);
+  const groups = [[T('API ve MCP'), mine], ...LINK_GROUPS.map(([name, ids]) => [name(), ids.filter((id) => visible.includes(id))])];
+  const rest = visible.filter((id) => id !== API_NEW && !mine.includes(id) && !LINK_GROUPS.some(([, ids]) => ids.includes(id)));
   if (rest.length) groups.push([T('Diğer'), rest]);
   return groups.filter(([, ids]) => ids.length);
 }
 function selectLink(id) {
-  if (links.tab !== id) links.edit = null;
+  // Ekleme ekranından gelinen yeni kayıt listede görünsün
+  if (links.tab === API_NEW && (LINKS[id]?.api || LINKS[id]?.mcp)) links.open.add(T('API ve MCP'));
+  if (links.tab !== id) { links.edit = null; apiUi.edit = ''; apiUi.update = ''; mcpUi.edit = ''; mcpUi.errors = []; if (!apiUi.busy) apiUi.errors = []; }
   links.tab = id;
   renderLinks();
   $('#linksBody').scrollTop = 0;
@@ -6383,13 +6399,18 @@ function renderLinksNav() {
   const groups = linkGroups();
   drawRail({ nav: $('#linksTabs'), jump: $('#linksJump'), groups, filter: links.filter, current: links.tab,
     name: linkName, state: linkState, select: selectLink, empty: T('Eşleşen bağlantı yok.'), open: links.open });
+  // Dar ekranda liste yerine açılır kutu görünür: ekleme orada da ilk seçenek
+  $('#linksJump').prepend(el('option', { value: API_NEW, text: T('+ API ya da MCP ekle') }));
+  $('#linksJump').value = links.tab;
+  $('#linksAddApi').setAttribute('aria-current', String(links.tab === API_NEW));
   const stateful = groups.flatMap(([, ids]) => ids).filter((id) => linkState(id) !== null);
   $('#linksSummary').textContent = T('{n} / {total} kurulu', { n: stateful.filter(linkState).length, total: stateful.length });
 }
 function renderLinksHead() {
   const id = links.tab;
-  drawRailHead($('#linksHead'), { group: linkGroups().find(([, ids]) => ids.includes(id))?.[0], title: linkName(id), state: linkState(id) });
+  drawRailHead($('#linksHead'), { group: id === API_NEW ? T('API ve MCP') : linkGroups().find(([, ids]) => ids.includes(id))?.[0], title: linkName(id), state: linkState(id) });
 }
+$('#linksAddApi').onclick = () => selectLink(API_NEW);
 wireRail({ filter: $('#linksFilter'), nav: $('#linksTabs'), jump: $('#linksJump'), setFilter: (v) => { links.filter = v; }, draw: renderLinksNav, select: selectLink });
 
 function renderLinks() {
@@ -6397,6 +6418,9 @@ function renderLinks() {
   if (!visibleLinks().includes(links.tab)) links.tab = visibleLinks()[0];
   renderLinksNav();
   renderLinksHead();
+  if (links.tab === API_NEW) return renderAddTab();
+  if (LINKS[links.tab].mcp) return renderMcpTab(links.tab);
+  if (LINKS[links.tab].api) return renderApiTab(links.tab);
   if (links.tab === 'repo') return renderRepoTab();
   if (links.tab === 'tarayici') return renderBrowserTab();
   if (links.tab === 'fikirhane') return renderFikirhaneTab();
@@ -6537,6 +6561,9 @@ $('#linksBtn').onclick = async () => {
   links.filter = '';
   links.open.clear();
   links.edit = null;
+  apiUi.edit = '';
+  apiUi.update = '';
+  mcpUi.edit = '';
   renderLinks();
   linksDlg.showModal();
   $('#linksTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
@@ -7178,7 +7205,7 @@ async function jobFromSession(note = '') {
 
 /** Seçilen motorda kullanılabilecek kurulu bağlantılar (yerel LLM'de Outlook, Teams, Tempo da gelir) */
 function jobLinkChoices(engine) {
-  const tabs = engine === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs;
+  const tabs = [...(engine === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs), ...apiTabs(engine)];
   return Object.entries(links.status?.services || {}).filter(([id, s]) => s.connected && LINKS[id] && tabs.includes(id)).map(([id]) => id);
 }
 /** Mesajın sonuna eklenecek bağlantı notları (normal gönderimdekiyle aynı); engine: işi ya da adımı yapacak motor */
@@ -9406,6 +9433,506 @@ function renderTempoTab() {
   $('#linksNote').textContent = f ? T('Yalnızca "Tempo açık" bilgisi ve kurallarınız Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Jira anahtarı Jira bağlantısında durur.', f) : '';
 }
 
+// ---------- Kullanıcının API'leri: kılavuzdan bağlantı ----------
+// Kullanıcı kılavuzu verir (dosya, adres ya da metin); sunucu adresi, giriş yöntemini ve işlemleri çıkarır (bkz.
+// src/api-kilavuz.js), kullanıcı gözden geçirip kaydeder. Her API listede ve mesaj kutusunun altındaki seçicide kendi adıyla
+// ayrı bir bağlantıdır ("api-<kimlik>"). Aynı anda birden çok kılavuz verilebilir; sırayla onaylanır.
+const apiUi = { queue: [], total: 0, errors: [], busy: '', result: {}, detail: {}, edit: '', update: '', filter: '' };
+HELP_PROMPTS[API_NEW] = () => T('Bir API\'nin kılavuzunu Atölye\'ye ekleyip yapay zekâya kullandırmak istiyorum ama teknik biri değilim. API ekibinden tam olarak ne istemeliyim (OpenAPI / Swagger dosyası, sunucu adresi, API anahtarı, yalnızca okuma yetkisi)? Onlara gönderebileceğim kısa bir mesaj da yaz.');
+/** Sunucudan gelen API'ler bağlantı listesine eklenir, silinenler çıkarılır */
+function registerApis() {
+  for (const id of Object.keys(LINKS)) if (LINKS[id].api || LINKS[id].mcp) { delete LINKS[id]; delete LINK_TOOLS[id]; }
+  for (const a of links.status?.apis || []) {
+    LINKS[a.link] = { name: a.name, api: a.id };
+    LINK_TOOLS[a.link] = `api_islemler, api_oku${a.write ? ', api_yaz' : ''}`;
+  }
+  for (const m of links.status?.mcps || []) {
+    const base = `mcp-${m.name.toLowerCase()}`.slice(0, 30); // işlerin ve akışların kabul ettiği bağlantı kimliği
+    let id = base;
+    for (let n = 2; LINKS[id]; n++) id = `${base.slice(0, 28)}-${n}`;
+    m.link = id;
+    LINKS[id] = { name: m.name, mcp: true, custom: true, server: m.name };
+    links.status.services[id] = { connected: m.enabled };
+  }
+}
+const apiCall = (path, body, method = body ? 'POST' : 'GET') => fetch(`/api/apiler${path}?lang=${getLang()}`, { method, ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) })
+  .then((r) => r.json()).catch((e) => ({ error: e.message }));
+const API_KINDS = { openapi: 'OpenAPI', swagger: 'Swagger', postman: 'Postman' };
+const apiKind = (kind) => API_KINDS[kind] || T('Belge');
+const apiErr = (text) => el('div', { class: 'links-result err', role: 'alert', text });
+const readFile64 = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(',')[1] || '');
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(file);
+});
+
+/** inputs: [{ label, body: async () => istek }]. target: yenilenecek API'nin kimliği ('' ise yeni API) */
+async function readApiGuides(inputs, target = '') {
+  if (apiUi.busy || !inputs.length) return;
+  apiUi.errors = [];
+  if (!apiUi.queue.length) apiUi.total = 0;
+  for (const [i, x] of inputs.entries()) {
+    apiUi.busy = inputs.length > 1 ? T('Kılavuz okunuyor ({n}/{total}): {name}', { n: i + 1, total: inputs.length, name: x.label }) : T('Kılavuz okunuyor: {name}', { name: x.label });
+    redrawApi();
+    let d;
+    try { d = await apiCall('/oku', await x.body()); } catch (e) { d = { error: e?.message || String(e) }; }
+    if (d.error) apiUi.errors.push(inputs.length > 1 ? `${x.label}: ${d.error}` : d.error);
+    else if (target) { apiUi.busy = ''; return applyApiUpdate(target, d); } else { apiUi.queue.push(d); apiUi.total++; }
+  }
+  apiUi.busy = '';
+  redrawApi();
+}
+/** Yalnızca API ekranı açıksa çizilir: okuma sürerken başka bağlantıya geçen kullanıcının formu silinmesin */
+function redrawApi() { if ((links.tab === API_NEW && mcpUi.kind === 'api') || LINKS[links.tab]?.api) renderLinks(); }
+
+async function applyApiUpdate(id, draft) {
+  const before = links.status.apis.find((a) => a.id === id);
+  if (!draft.ops.length && before?.count && !confirm(T('Yeni kılavuzda hiç işlem bulunamadı. Kayıtlı {n} işlem silinip bu kılavuz kullanılsın mı?', { n: before.count }))) return redrawApi();
+  const r = await apiCall('', { id, draft: draft.draft });
+  apiUi.update = '';
+  delete apiUi.detail[id];
+  if (r.error) apiUi.errors = [r.error];
+  else apiUi.result[id] = { ok: true, text: T('Kılavuz yenilendi: {before} işlem vardı, şimdi {after} işlem var. Giriş bilgileri korundu.', { before: before?.count ?? 0, after: draft.ops.length }) };
+  await loadLinks();
+  redrawApi();
+}
+
+/** Kılavuz verme alanı: bırakma kutusu, adres ve yapıştırma. target: yenilenecek API */
+function apiSource(target = '') {
+  if (apiUi.busy) return el('div', { class: 'api-drop busy', role: 'status' }, el('span', { class: 'btn-spin' }), el('span', { text: apiUi.busy }));
+  const files = (list) => readApiGuides([...list].slice(0, target ? 1 : 20).map((f) => ({ label: f.name, body: async () => {
+    if (f.size > 15 * 1024 * 1024) throw new Error(T('{name} 15 MB\'tan büyük', { name: f.name }));
+    return { name: f.name, data: await readFile64(f) };
+  } })), target);
+  const input = el('input', { type: 'file', multiple: !target, class: 'api-file', accept: '.json,.yaml,.yml,.md,.markdown,.txt,.html,.htm,.pdf,.docx,.pptx,.xlsx' });
+  input.onchange = () => files(input.files);
+  const drop = el('label', { class: 'api-drop' }, input,
+    icon('<path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>'),
+    el('strong', { text: target ? T('Yeni kılavuz dosyasını buraya bırakın ya da seçin') : T('Kılavuz dosyalarını buraya bırakın ya da seçin') }),
+    el('span', { text: T('OpenAPI / Swagger (JSON, YAML), Postman koleksiyonu, Markdown, Word, PDF ya da web sayfası') }));
+  for (const ev of ['dragenter', 'dragover']) drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('drag'); });
+  for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, () => drop.classList.remove('drag'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer.files.length) files(e.dataTransfer.files); });
+  const url = el('input', { type: 'text', inputmode: 'url', placeholder: 'https://api.sirket.com/swagger', spellcheck: 'false', autocomplete: 'off', 'aria-label': T('Kılavuzun adresi') });
+  const readUrl = () => { const v = url.value.trim(); if (v) readApiGuides([{ label: v, body: async () => ({ url: /^https?:\/\//i.test(v) ? v : `https://${v}` }) }], target); else url.focus(); };
+  url.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); readUrl(); } });
+  const paste = el('textarea', { rows: '6', spellcheck: 'false', placeholder: 'GET /siparisler/{no}\ncurl https://api.sirket.com/v1/siparisler', 'aria-label': T('Kılavuz metni') });
+  return el('div', { class: 'api-source' }, drop,
+    el('label', { class: 'links-field' }, el('span', { text: T('Ya da kılavuzun adresi') }),
+      el('div', { class: 'links-row' }, url, el('button', { class: 'btn', type: 'button', text: T('Oku'), onclick: readUrl })),
+      el('small', { text: T('Swagger sayfasının adresi de olur; Atölye arkasındaki belgeyi bulur.') })),
+    el('details', { class: 'api-more' }, el('summary', { text: T('Ya da metni yapıştırın') }),
+      el('div', { class: 'links-field' }, paste, el('small', { text: T('Belgeden bir bölüm ya da birkaç curl örneği yeterlidir. Gerçek parola ve anahtarları yapıştırmayın.') })),
+      el('div', { class: 'links-actions' }, el('button', { class: 'btn', type: 'button', text: T('Metni oku'), onclick: () => { if (paste.value.trim()) readApiGuides([{ label: T('yapıştırılan metin'), body: async () => ({ text: paste.value }) }], target); else paste.focus(); } }))));
+}
+
+const METHOD_CLASS = { GET: 'get', POST: 'post', PUT: 'put', PATCH: 'put', DELETE: 'delete' };
+/** İşlem listesi: aranır, bölümlerine göre gruplanır; uzun listede ilk 200'ü çizilir */
+function apiOps(ops) {
+  const box = el('div', { class: 'api-ops-list' });
+  const draw = (q) => {
+    const f = q.trim().toLocaleLowerCase('tr');
+    const hit = ops.filter((o) => !f || `${o.method} ${o.path} ${o.summary} ${o.tag} ${o.id}`.toLocaleLowerCase('tr').includes(f));
+    const rows = [];
+    let tag = null;
+    for (const o of [...hit].sort((a, b) => (a.tag || '').localeCompare(b.tag || '', 'tr')).slice(0, 200)) {
+      if (o.tag !== tag) { tag = o.tag; if (tag) rows.push(el('div', { class: 'api-tag', text: tag })); }
+      rows.push(el('div', { class: `api-op${o.deprecated ? ' old' : ''}` }, el('span', { class: `api-method ${METHOD_CLASS[o.method] || ''}`, text: o.method }),
+        el('div', { class: 'api-op-main' }, el('code', { text: o.path }), o.summary ? el('span', { text: o.summary }) : null)));
+    }
+    if (hit.length > 200) rows.push(el('div', { class: 'links-empty', text: T('… ve {n} işlem daha; aramayla daraltın.', { n: hit.length - 200 }) }));
+    box.replaceChildren(...(rows.length ? rows : [el('div', { class: 'links-empty', text: T('Eşleşen işlem yok.') })]));
+  };
+  draw('');
+  if (ops.length <= 8) return box;
+  const search = el('input', { type: 'search', placeholder: T('İşlem ara…'), 'aria-label': T('İşlem ara…'), spellcheck: 'false', autocomplete: 'off' });
+  search.addEventListener('input', () => draw(search.value));
+  return el('div', { class: 'api-ops' }, el('div', { class: 'links-field' }, search), box);
+}
+const apiCounts = (total, read) => T('{total} işlem: {read} okuma, {write} değişiklik', { total, read, write: total - read });
+
+/** Yeni API'nin (draft) ya da kayıtlı API'nin (cur) formu */
+function apiForm({ draft = null, cur = null }) {
+  const auth = cur?.auth || draft.auth || { type: 'none' };
+  const field = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint ? el('small', { text: hint }) : null);
+  const input = (value, attrs = {}) => el('input', { type: 'text', value: value || '', spellcheck: 'false', autocomplete: 'off', ...attrs });
+  const name = input(cur?.name || draft?.title?.slice(0, 40), { maxlength: '40', placeholder: T('ör. Stok API') });
+  const servers = draft?.servers || [];
+  const url = input(cur?.url || servers[0], { inputmode: 'url', placeholder: 'https://api.sirket.com/v1' });
+  const pickServer = servers.length > 1 ? el('select', { class: 'links-select', 'aria-label': T('Kılavuzdaki adresler'), onchange: (e) => { url.value = e.target.value; } }, ...servers.map((s) => el('option', { value: s, text: s }))) : null;
+  const type = el('select', { class: 'links-select' }, ...[['none', T('Giriş gerekmiyor')], ['bearer', T('Erişim belirteci (Bearer)')], ['key', T('API anahtarı')], ['basic', T('Kullanıcı adı ve parola')], ['oauth', T('OAuth (istemci kimliği ve gizli anahtar)')]].map(([v, t]) => el('option', { value: v, text: t })));
+  type.value = auth.type;
+  const a = {
+    user: input(auth.user), name: input(auth.name, { placeholder: 'X-API-Key' }), tokenUrl: input(auth.tokenUrl, { placeholder: 'https://giris.sirket.com/oauth/token' }), scope: input(auth.scope),
+    in: el('select', { class: 'links-select' }, el('option', { value: 'header', text: T('İstek başlığında') }), el('option', { value: 'query', text: T('Adreste (sorgu parametresi)') })),
+    secret: secretInput(cur?.auth?.hasSecret, T('Buraya yapıştırın')),
+  };
+  a.in.value = auth.in || 'header';
+  const authBox = el('div', { class: 'api-auth' });
+  // İşlev olarak: aynı kutu (a.secret, a.user) birden çok türde geçer, hepsi birden kurulursa sonuncuya taşınır
+  const drawAuth = () => authBox.replaceChildren(...({
+    none: () => [], bearer: () => [field(T('Erişim belirteci'), a.secret, T('"Bearer" sözcüğünü yazmanız gerekmez.'))],
+    key: () => [field(T('API anahtarı'), a.secret), el('div', { class: 'api-two' }, field(T('Anahtarın gönderildiği alan'), a.name), field(T('Yeri'), a.in))],
+    basic: () => [el('div', { class: 'api-two' }, field(T('Kullanıcı adı'), a.user), field(T('Parola'), a.secret))],
+    oauth: () => [el('div', { class: 'api-two' }, field(T('İstemci kimliği (client ID)'), a.user), field(T('Gizli anahtar (client secret)'), a.secret)), field(T('Belirteç adresi (token URL)'), a.tokenUrl), field(T('Kapsam (scope, isteğe bağlı)'), a.scope)],
+  })[type.value]());
+  type.onchange = () => {
+    // Başka giriş türünde kayıtlı anahtar kullanılmaz: noktalar kalırsa kayıtlı sanılır
+    if (a.secret.value === SAVED_SECRET && type.value !== auth.type) a.secret.value = '';
+    drawAuth();
+  };
+  drawAuth();
+  const check = (on, label, hint) => { const box = el('input', { type: 'checkbox', checked: Boolean(on) }); return { box, node: el('label', { class: 'links-field' }, el('span', {}, box, el('span', { text: ` ${label}` })), el('small', { text: hint })) }; };
+  const write = check(cur?.write, T('Değişiklik yapan işlemlere izin ver'), T('Kapalıyken yapay zekâ yalnızca veri okur. Açıkken kayıt ekleme, güncelleme ve silme de isteyebilir; her istek önce size gösterilir ve onayınız istenir.'));
+  const prod = check(cur?.prod, T('Canlı (prod) ortam'), T('İşaretlerseniz yapay zekâya bunun canlı ortam olduğu ve buraya yalnızca siz açıkça istediğinizde bakması gerektiği söylenir.'));
+  const local = check(cur?.localOnly, T('Yalnızca yerel modelle kullan'), T('API kişisel ya da gizli veri döndürüyorsa işaretleyin: bu bağlantı yalnızca yerel LLM oturumlarında görünür.'));
+  const headers = el('textarea', { rows: '2', spellcheck: 'false', placeholder: 'X-Tenant: 42' });
+  headers.value = cur?.headers || '';
+  const result = el('div');
+  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: cur ? T('Kaydet ve sına') : T('Ekle ve sına'), onclick: async () => {
+    saveBtn.disabled = true;
+    result.replaceChildren();
+    const r = await apiCall('', { ...(cur ? { id: cur.id } : { draft: draft.draft }), name: name.value, url: url.value, headers: headers.value, write: write.box.checked, prod: prod.box.checked, localOnly: local.box.checked,
+      auth: { type: type.value, user: a.user.value, name: a.name.value, in: a.in.value, tokenUrl: a.tokenUrl.value, scope: a.scope.value, secret: secretValue(a.secret) } });
+    saveBtn.disabled = false;
+    if (r.error) { result.replaceChildren(apiErr(r.error)); result.scrollIntoView({ block: 'nearest' }); return; }
+    if (draft) { apiUi.queue.shift(); if (!apiUi.queue.length) apiUi.total = 0; }
+    apiUi.edit = '';
+    delete apiUi.detail[r.saved];
+    await loadLinks();
+    // Sırada başka kılavuz varsa onunla sürer; sınama arka planda biter ve API'nin kendi ekranında görünür
+    testApi(r.saved);
+    selectLink(draft && apiUi.queue.length ? API_NEW : `api-${r.saved}`);
+  } });
+  return [
+    field(T('Adı'), name, T('Listede ve sorularınızda bu adla geçer.')),
+    el('label', { class: 'links-field' }, el('span', { text: T('Sunucu adresi') }), pickServer, url, el('small', { text: url.value ? T('İstekler yalnızca bu adresin altına gider.') : T('Kılavuzda tam adres yazmıyor; API ekibinden öğrenip yazın.') })),
+    field(T('Giriş yöntemi'), type, !cur && auth.type !== 'none' ? T('Kılavuza göre seçildi.') : !cur ? T('Kılavuzda giriş yöntemi bulunamadı; API anahtar istiyorsa buradan seçin.') : ''),
+    authBox, write.node, prod.node, local.node,
+    el('details', { class: 'api-more', open: Boolean(headers.value) }, el('summary', { text: T('Her isteğe eklenecek başlıklar (isteğe bağlı)') }), el('div', { class: 'links-field' }, headers, el('small', { text: T('Her satıra bir tane, "Ad: değer" biçiminde. Kayıtlı değerler gizli görünür.') }))),
+    result,
+    el('div', { class: 'links-actions' }, saveBtn,
+      el('button', { class: 'btn ghost', type: 'button', text: draft && apiUi.queue.length > 1 ? T('Bunu atla') : T('Vazgeç'), onclick: () => {
+        if (draft) { apiUi.queue.shift(); if (!apiUi.queue.length) apiUi.total = 0; } else apiUi.edit = '';
+        renderLinks();
+      } })),
+  ];
+}
+const apiNote = () => { $('#linksNote').textContent = T('API\'nin bilgileri ve anahtarı yalnızca bu bilgisayarda, ~/.atolye/apiler.json dosyasında düz metin olarak saklanır. Anahtar yapay zekâya gösterilmez.'); };
+
+function renderApiAddTab() {
+  const draft = apiUi.queue[0];
+  const errors = apiUi.errors.map(apiErr);
+  if (!draft || apiUi.busy) {
+    $('#linksBody').replaceChildren(
+      el('p', { class: 'links-intro', text: T('API\'nin kılavuzunu verin: Atölye sunucu adresini, giriş yöntemini ve yapılabilecek işlemleri kılavuzdan çıkarır, siz gözden geçirip eklersiniz. Birden çok dosyayı birlikte verebilirsiniz; her biri ayrı bir bağlantı olur.') }),
+      ...errors, apiSource(), el('div', { class: 'links-actions' }, helpButton(API_NEW)));
+    return apiNote();
+  }
+  const read = draft.ops.filter((o) => o.method === 'GET').length;
+  const n = apiUi.total - apiUi.queue.length + 1;
+  $('#linksBody').replaceChildren(...[
+    ...errors,
+    apiUi.total > 1 ? el('div', { class: 'command-head', text: T('Kılavuz {n}/{total}', { n, total: apiUi.total }) }) : null,
+    el('div', { class: 'api-found' },
+      el('div', { class: 'api-found-head' }, el('strong', { text: draft.title || T('Adsız API') }), el('span', { class: 'api-kind', text: `${apiKind(draft.kind)}${draft.version ? ` · ${draft.version}` : ''}` })),
+      draft.description ? el('p', { text: draft.description.slice(0, 220) }) : null,
+      draft.ops.length ? el('details', {}, el('summary', { text: apiCounts(draft.ops.length, read) }), apiOps(draft.ops))
+        : el('p', { class: 'api-warn', text: T('Kılavuzda "GET /yol" biçiminde bir işlem bulunamadı. Yine de ekleyebilirsiniz: yapay zekâ gerektiğinde kılavuzun metnini okuyup işlemi oradan çıkarır.') }),
+      draft.skipped ? el('p', { class: 'api-warn', text: T('{n} istek alınmadı (başka bir sunucuya gidiyor ya da sınır aşıldı). Başka sunucu için ayrı bir API ekleyin.', { n: draft.skipped }) }) : null,
+      draft.guideCut ? el('p', { class: 'api-warn', text: T('Kılavuz çok uzun; metninin yalnızca baş kısmı saklanır.') }) : null),
+    ...apiForm({ draft }),
+  ].filter(Boolean));
+  apiNote();
+}
+
+async function testApi(id) {
+  apiUi.result[id] = { pending: true };
+  if (LINKS[links.tab]?.api === id && !apiUi.edit) renderLinks();
+  const r = await apiCall(`/${encodeURIComponent(id)}/sina`, {});
+  const v = { op: r.op, status: r.status };
+  apiUi.result[id] = r.error ? { ok: false, text: T('Bağlanılamadı: {error}', { error: r.error }), error: r.error }
+    : r.code === 'auth' ? { ok: false, text: T('Sunucuya ulaşıldı ama giriş kabul edilmedi ({op}, HTTP {status}). Giriş yöntemini ve anahtarı kontrol edin.', v), error: `HTTP ${r.status}` }
+      : r.code === 'server' ? { ok: false, text: T('Sunucu hata verdi ({op}, HTTP {status}). API şu an çalışmıyor olabilir; biraz sonra yeniden sınayın.', v), error: `HTTP ${r.status}` }
+        : r.sure ? { ok: true, text: T('Bağlantı çalışıyor ({op}, HTTP {status}).', v) }
+          : { ok: true, warn: true, text: T('Sunucuya ulaşıldı ama girişin doğru olduğu kesinleşmedi ({op}, HTTP {status}); sınamaya uygun, parametresiz bir okuma işlemi yok ya da beklenen yanıtı vermedi. İlk sorunuzda belli olur.', v) };
+  if (LINKS[links.tab]?.api === id && !apiUi.edit && !apiUi.update) renderLinks();
+}
+
+function renderApiTab(link) {
+  const cur = links.status.apis.find((a) => a.link === link);
+  apiNote();
+  if (apiUi.edit === cur.id) return $('#linksBody').replaceChildren(...apiForm({ cur }));
+  const r = apiUi.result[cur.id];
+  const box = r ? el('div', { class: `links-result ${r.pending ? '' : r.warn ? 'warn' : r.ok ? 'ok' : 'err'}`, role: 'status', text: r.pending ? T('Bağlantı sınanıyor…') : r.text }) : null;
+  if (r?.error) box.append(el('div', {}, askErrorButton(T('{name} bağlantısını kurma', { name: cur.name }), r.error)));
+  const btn = (text, onclick, attrs = {}) => el('button', { class: 'btn ghost', type: 'button', text, onclick, ...attrs });
+  const detail = apiUi.detail[cur.id];
+  if (!detail) apiCall(`/${encodeURIComponent(cur.id)}`).then((d) => { apiUi.detail[cur.id] = d; if (links.tab === link && !apiUi.edit && !apiUi.update) renderLinks(); });
+  const fact = (k, v) => el('div', {}, el('dt', { text: k }), el('dd', { text: v, title: v }));
+  const authName = { none: T('Giriş gerekmiyor'), bearer: T('Erişim belirteci (Bearer)'), key: `${T('API anahtarı')} (${cur.auth.name})`, basic: `${T('Kullanıcı adı ve parola')} (${cur.auth.user})`, oauth: 'OAuth' }[cur.auth.type];
+  $('#linksBody').replaceChildren(...[
+    box, ...apiUi.errors.map(apiErr),
+    el('div', { class: 'links-actions' },
+      el('button', { class: 'btn primary', type: 'button', text: T('Bu API ile sohbet aç'), onclick: () => { apiChat(link); } }),
+      btn(T('Sına'), () => testApi(cur.id), { disabled: Boolean(r?.pending) }), btn(T('Düzenle'), () => { apiUi.edit = cur.id; apiUi.update = ''; renderLinks(); }),
+      btn(T('Kılavuzu yenile'), () => {
+        apiUi.errors = [];
+        // Adresten eklenen kılavuz aynı adresten yeniden okunur; dosya ve metin yeniden istenir
+        if (cur.source?.type === 'url' && apiUi.update !== cur.id) { apiUi.update = cur.id; return readApiGuides([{ label: cur.source.value, body: async () => ({ url: cur.source.value }) }], cur.id); }
+        apiUi.update = apiUi.update === cur.id ? '' : cur.id;
+        renderLinks();
+      }, { disabled: Boolean(apiUi.busy) }),
+      btn(T('Kaldır'), async () => {
+        if (!confirm(T('{name} API\'si ve kayıtlı anahtarı silinsin mi?', { name: cur.name }))) return;
+        const res = await apiCall(`/${encodeURIComponent(cur.id)}`, null, 'DELETE');
+        if (res.error) { apiUi.errors = [res.error]; return renderLinks(); }
+        delete apiUi.result[cur.id]; delete apiUi.detail[cur.id];
+        await loadLinks();
+        selectLink(links.status?.apis?.[0]?.link || API_NEW);
+      })),
+    apiUi.update === cur.id ? apiSource(cur.id) : null,
+    el('dl', { class: 'api-facts' },
+      fact(T('Adres'), cur.url), fact(T('Giriş'), authName),
+      fact(T('İzin'), cur.write ? T('Okur; değişiklik için her seferinde onay ister') : T('Yalnızca okur')),
+      cur.prod ? fact(T('Ortam'), T('CANLI')) : null, cur.localOnly ? fact(T('Oturum'), T('Yalnızca yerel model')) : null,
+      fact(T('Kılavuz'), [apiKindOf(cur), cur.version, new Date(cur.updatedAt).toLocaleDateString(locale())].filter(Boolean).join(' · '))),
+    cur.count ? el('div', { class: 'command-head', text: apiCounts(cur.count, cur.readCount) }) : el('p', { class: 'links-intro', text: T('Bu kılavuzdan hazır işlem çıkmadı; yapay zekâ kılavuzun metnini okuyarak çalışır.') }),
+    !cur.count ? null : detail?.ops ? apiOps(detail.ops) : detail?.error ? apiErr(detail.error) : el('div', { class: 'links-empty', text: T('Yükleniyor…') }),
+  ].filter(Boolean));
+}
+const apiKindOf = (a) => a.source?.value || T('yapıştırılan metin');
+/** Araç listesi oturum açılırken yüklenir: yeni eklenen API için yeni oturum açılır ve bağlantı seçili gelir */
+function apiChat(link) {
+  if (!LINKS[link]) return;
+  linksDlg.close();
+  newSession(state.cwd);
+  setActiveLink(link);
+  dom.input.focus();
+}
+
+// ---------- Kullanıcının MCP sunucuları ve geliştirme araçları (IDE) ----------
+// Kayıt ve deneme Ayarlar > MCP sunucuları ile ortaktır (bkz. src/mcp-sunuculari.js). Burada her sunucu, API'ler gibi, listede ve
+// mesaj kutusundaki seçicide kendi adıyla bir bağlantıdır. Yapılandırma yapıştırılır, Atölye alanları kendisi doldurur.
+const mcpUi = { kind: 'api', ide: 'intellij', queue: [], total: 0, sse: 0, errors: [], busy: false, result: {}, edit: '' };
+const mcpCall = (path, body) => sCall(`/api/settings/mcp-sunuculari${path}`, body);
+const mcpOf = (link) => links.status?.mcps?.find((m) => m.link === link);
+const mcpKey = (m) => ({ name: m.name, scope: m.scope });
+const mcpErrors = () => mcpUi.errors.map(apiErr);
+const mcpEmptyDraft = () => ({ name: '', type: 'stdio', command: '', url: '', secrets: '', missing: [], manual: true });
+const mcpNote = () => { $('#linksNote').textContent = T('Bilgiler yalnızca bu bilgisayarda, ~/.atolye/baglantilar.json dosyasında düz metin olarak saklanır. Sunucunun araçları yeni açılan oturumlarda kullanılır.'); };
+
+async function readMcpConfig(text) {
+  mcpUi.busy = true;
+  const r = await mcpCall('/oku', { text });
+  mcpUi.busy = false;
+  mcpUi.errors = r.ok ? [] : [r.error];
+  if (r.ok) { mcpUi.queue = r.servers; mcpUi.total = r.servers.length; mcpUi.sse = r.sse; }
+  if (links.tab === API_NEW) renderLinks();
+}
+/** Yapılandırma yapıştırma kutusu */
+function mcpPaste(label, hint) {
+  const box = el('textarea', { rows: '6', spellcheck: 'false', autocomplete: 'off', placeholder: '{\n  "mcpServers": {\n    "stok": { "command": "npx", "args": ["-y", "stok-mcp"] }\n  }\n}' });
+  const read = el('button', { class: 'btn primary', type: 'button', text: T('Yapılandırmayı oku'), onclick: () => { if (!box.value.trim()) return box.focus(); read.disabled = true; readMcpConfig(box.value).finally(() => { read.disabled = false; }); } });
+  return [el('label', { class: 'links-field' }, el('span', { text: label }), box, el('small', { text: hint })), el('div', { class: 'links-actions' }, read)];
+}
+
+async function saveMcp(body) {
+  const r = await mcpCall('', body);
+  if (r.ok) await loadLinks();
+  return r;
+}
+const mcpLinkOf = (name, scope) => links.status?.mcps?.find((m) => m.name === name && m.scope === scope)?.link;
+
+/** Yeni (draft) ya da kayıtlı (cur) sunucunun formu */
+function mcpForm({ draft = null, cur = null }) {
+  const d = draft || { name: cur.name, type: cur.type === 'stdio' ? 'stdio' : 'http', command: cur.command, url: cur.url, secrets: '', missing: [] };
+  const saved = cur ? (cur.type === 'stdio' ? cur.env : cur.headers) : [];
+  const field = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint ? el('small', { text: hint }) : null);
+  const input = (value, attrs) => el('input', { type: 'text', value: value || '', spellcheck: 'false', autocomplete: 'off', ...attrs });
+  const name = input(d.name, { maxlength: '40', placeholder: 'stok-sunucusu' });
+  const type = el('select', { class: 'links-select' }, el('option', { value: 'stdio', text: T('Bu bilgisayarda çalışan program (stdio)') }), el('option', { value: 'http', text: T('Adresle bağlanılan sunucu (HTTP)') }));
+  type.value = d.type;
+  const command = input(d.command, { placeholder: 'npx -y paket-adi' });
+  const url = input(d.url, { inputmode: 'url', placeholder: 'https://sunucu.example/mcp' });
+  const secrets = el('textarea', { rows: '3', spellcheck: 'false', autocomplete: 'off' });
+  secrets.value = d.secrets || '';
+  const missing = (d.missing || []).map((m) => ({ command: T('Komut'), url: T('Adres') })[m] || m).join(', ');
+  const target = el('div', { class: 'api-auth' });
+  const draw = () => {
+    const stdio = type.value === 'stdio';
+    const kept = cur && type.value === (cur.type === 'stdio' ? 'stdio' : 'http') && saved.length;
+    secrets.placeholder = kept ? T('Kayıtlı: {names} (değiştirmek için hepsini yeniden yazın; silmek için - yazın)', { names: saved.join(', ') }) : stdio ? 'API_KEY=...' : 'Authorization: Bearer ...';
+    target.replaceChildren(
+      stdio ? field(T('Komut'), command, T('Bu komut bilgisayarınızda sizin yetkinizle çalışır; yalnızca güvendiğiniz sunucuları ekleyin.')) : field(T('Adres'), url),
+      field(stdio ? T('Ortam değişkenleri (isteğe bağlı)') : T('Başlıklar (isteğe bağlı)'), secrets, stdio ? T('Her satıra bir AD=değer.') : T('Her satıra bir Ad: değer; erişim anahtarı buraya yazılır.')));
+  };
+  type.onchange = draw;
+  draw();
+  const project = state.cwd && !isGeneral(state.cwd) ? state.cwd : '';
+  const dirs = [...new Set([cur?.scope, project].filter(Boolean))];
+  const scope = el('select', { class: 'links-select' }, el('option', { value: '', text: T('Tüm klasörler') }), ...dirs.map((x) => el('option', { value: x, text: T('Yalnızca {dir}', { dir: x }) })));
+  scope.value = cur?.scope || '';
+  const result = el('div');
+  const save = el('button', { class: 'btn primary', type: 'button', text: cur ? T('Kaydet ve sına') : T('Ekle ve sına'), onclick: async () => {
+    save.disabled = true;
+    result.replaceChildren();
+    const body = { original: cur ? mcpKey(cur) : undefined, name: name.value.trim(), type: type.value, command: command.value, url: url.value, scope: scope.value, enabled: cur ? cur.enabled : true, ...(type.value === 'http' ? { headers: secrets.value } : { env: secrets.value }) };
+    const r = await saveMcp(body);
+    save.disabled = false;
+    if (!r.ok) { result.replaceChildren(apiErr(r.error)); result.scrollIntoView({ block: 'nearest' }); return; }
+    if (draft) mcpUi.queue.shift();
+    mcpUi.edit = '';
+    const link = mcpLinkOf(body.name, body.scope);
+    testMcp(link);
+    selectLink(draft && mcpUi.queue.length ? API_NEW : link);
+  } });
+  return [
+    missing ? el('div', { class: 'links-result warn', text: T('Yapılandırmada yer tutucu var; gerçek değeri yazın: {names}', { names: missing }) }) : null,
+    field(T('Ad'), name, T('Harf, rakam, - ve _ kullanın.')), field(T('Tür'), type), target,
+    field(T('Nerede kullanılsın'), scope, T('Bir klasör seçerseniz yalnızca o klasördeki oturumlar görür.')),
+    result,
+    el('div', { class: 'links-actions' }, save, el('button', { class: 'btn ghost', type: 'button', text: draft && mcpUi.queue.length > 1 ? T('Bunu atla') : T('Vazgeç'), onclick: () => { if (draft) mcpUi.queue.shift(); else mcpUi.edit = ''; renderLinks(); } })),
+  ].filter(Boolean);
+}
+
+/** Kayıtlı sunucuyu başlatıp araçlarını okur (gizli değerler sunucudaki kayıttan gelir) */
+async function testMcp(link) {
+  const m = mcpOf(link);
+  if (!m) return;
+  mcpUi.result[link] = { pending: true };
+  if (links.tab === link && !mcpUi.edit) renderLinks();
+  const r = await mcpCall('/test', { original: mcpKey(m), name: m.name, scope: m.scope, type: m.type === 'stdio' ? 'stdio' : 'http', command: m.command, url: m.url });
+  mcpUi.result[link] = r.ok ? { ok: r.tools.length > 0, warn: !r.tools.length, tools: r.tools, text: r.tools.length ? T('Bağlantı çalışıyor; {n} araç var.', { n: r.tools.length }) : T('Sunucu yanıt verdi ama hiç araç bildirmedi.') } : { ok: false, text: r.error, error: r.error };
+  if (links.tab === link && !mcpUi.edit) renderLinks();
+}
+
+function renderMcpTab(link) {
+  const m = mcpOf(link);
+  mcpNote();
+  if (mcpUi.edit === link) return $('#linksBody').replaceChildren(...mcpForm({ cur: m }));
+  const r = mcpUi.result[link];
+  const box = r ? el('div', { class: `links-result ${r.pending ? '' : r.warn ? 'warn' : r.ok ? 'ok' : 'err'}`, role: 'status', text: r.pending ? T('Bağlantı sınanıyor…') : r.text }) : null;
+  if (r?.error) box.append(el('div', {}, askErrorButton(T('{name} bağlantısını kurma', { name: m.name }), r.error)));
+  const btn = (text, onclick, attrs = {}) => el('button', { class: 'btn ghost', type: 'button', text, onclick, ...attrs });
+  const act = async (path, body) => {
+    const res = await mcpCall(path, body);
+    mcpUi.errors = res.ok ? [] : [res.error];
+    await loadLinks();
+    return res.ok;
+  };
+  const fact = (k, v) => el('div', {}, el('dt', { text: k }), el('dd', { text: v, title: v }));
+  const secrets = m.type === 'stdio' ? m.env : m.headers;
+  $('#linksBody').replaceChildren(...[
+    box, ...mcpErrors(),
+    m.enabled ? null : el('div', { class: 'links-result', text: T('Bu sunucu kapalı; oturumlarda kullanılmaz.') }),
+    el('div', { class: 'links-actions' },
+      m.enabled ? el('button', { class: 'btn primary', type: 'button', text: T('Bununla sohbet aç'), disabled: !roleTabs().includes(link), title: roleTabs().includes(link) ? null : T('Yalnızca {dir}', { dir: m.scope }), onclick: () => apiChat(link) }) : null,
+      btn(T('Sına'), () => testMcp(link), { disabled: Boolean(r?.pending) }),
+      m.oauth && (m.oauth.signedIn || !r?.tools) ? btn(m.oauth.signedIn ? T('Girişi yönet') : T('Giriş yap'), () => { linksDlg.close(); openSettingsTab('mcp'); }) : null,
+      btn(T('Düzenle'), () => { mcpUi.edit = link; renderLinks(); }),
+      btn(m.enabled ? T('Kapat') : T('Aç'), async () => { await act('/enabled', { ...mcpKey(m), enabled: !m.enabled }); renderLinks(); }),
+      btn(T('Kaldır'), async () => {
+        if (!confirm(T('{name} MCP sunucusu ve kayıtlı bilgileri silinsin mi?', { name: m.name }))) return;
+        if (await act('/remove', mcpKey(m))) { delete mcpUi.result[link]; selectLink(links.status?.mcps?.[0]?.link || links.status?.apis?.[0]?.link || API_NEW); } else renderLinks();
+      })),
+    el('dl', { class: 'api-facts' },
+      fact(T('Tür'), m.type === 'stdio' ? T('Bu bilgisayarda çalışan program (stdio)') : T('Adresle bağlanılan sunucu (HTTP)')),
+      fact(m.type === 'stdio' ? T('Komut') : T('Adres'), m.type === 'stdio' ? m.command : m.url),
+      fact(T('Kapsam'), m.scope ? T('Yalnızca {dir}', { dir: m.scope }) : T('Tüm klasörler')),
+      secrets.length ? fact(m.type === 'stdio' ? T('Ortam') : T('Başlıklar'), secrets.join(', ')) : null,
+      m.oauth?.signedIn ? fact(T('Giriş'), T('Giriş yapıldı')) : null),
+    r?.tools?.length ? el('div', { class: 'command-head', text: T('{n} araç', { n: r.tools.length }) }) : null,
+    r?.tools?.length ? el('div', { class: 'mcp-tools' }, ...r.tools.map((t) => el('code', { text: t }))) : r ? null : el('p', { class: 'links-intro', text: T('Araçlarını görmek için Sına deyin.') }),
+  ].filter(Boolean));
+}
+
+// Belgelerinden doğrulanan IDE'ler. IntelliJ'in MCP sunucusu yerleşiktir; VS Code ve Eclipse'te üçüncü taraf eklenti gerekir.
+const IDES = { intellij: 'IntelliJ IDEA', vscode: 'VS Code', eclipse: 'Eclipse' };
+const ECLIPSE_PARTS = [['eclipse-ide', () => T('Kod inceleme, arama, test, derleme'), true], ['eclipse-coder', () => T('Dosya düzenleme, yeniden düzenleme (refactoring)')], ['eclipse-runner', () => T('Çalıştırma ve hata ayıklama')], ['eclipse-git', () => T('Git işlemleri')], ['eclipse-context', () => T('Önbellek ve yerel dosya geçmişi')]];
+const extLink = (href, text) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', text });
+function ideScreen() {
+  const id = mcpUi.ide;
+  const steps = (...items) => el('ol', { class: 'links-steps' }, ...items.map((x) => el('li', {}, ...[x].flat())));
+  const pick = segmented(Object.entries(IDES), id, (v) => { mcpUi.ide = v; mcpUi.errors = []; renderLinks(); }, T('Geliştirme aracı'));
+  if (id === 'intellij') return [pick,
+    steps(T('IntelliJ IDEA 2025.2 ya da daha yenisinde Settings > AI (eski sürümlerde Tools) > MCP Server bölümünü açın, "Enable MCP Server" kutusunu işaretleyip Apply deyin.'),
+      T('Aynı bölümde "Copy HTTP Stream Config" düğmesine basın ve aşağıya yapıştırın.'),
+      T('WebStorm ve CLion gibi diğer JetBrains IDE\'lerinde de aynı bölüm vardır.')),
+    ...mcpPaste(T('IDE\'den kopyalanan yapılandırma'), T('IDE açık olduğu sürece çalışır. IDE\'deki "brave mode" kapalı kalırsa komutlar için IDE de onayınızı ister.')),
+    extLink('https://www.jetbrains.com/help/idea/mcp-server.html', T('JetBrains belgesi'))];
+  if (id === 'vscode') return [pick,
+    steps(T('VS Code\'un dışarıya açtığı yerleşik bir MCP sunucusu yok; bunun için üçüncü taraf bir eklenti gerekir.'),
+      [T('VS Code\'a şu eklentiyi kurun:'), ' ', extLink('https://marketplace.visualstudio.com/items?itemName=JuehangQin.vscode-mcp-server', 'VS Code MCP Server (JuehangQin)')],
+      T('Projenizi açın ve alttaki durum çubuğundan MCP sunucusunu başlatın.')),
+    el('div', { class: 'links-result warn', text: T('Bu eklenti parola istemez ve komut çalıştırabilir. Gerekmiyorsa eklentinin ayarlarından "shell" araçlarını kapatın.') }),
+    el('div', { class: 'links-actions' }, el('button', { class: 'btn primary', type: 'button', text: T('VS Code bağlantısını ekle'), onclick: () => { mcpUi.queue = [{ name: 'vscode', type: 'http', command: '', url: 'http://localhost:3000/mcp', secrets: '', missing: [] }]; mcpUi.total = 1; mcpUi.errors = []; renderLinks(); } })),
+    el('details', { class: 'api-more' }, el('summary', { text: T('VS Code\'da kayıtlı MCP sunucularını buraya almak istiyorum') }),
+      ...mcpPaste(T('mcp.json içeriği'), T('VS Code\'da komut paletinden "MCP: Open User Configuration" ile açılan dosyanın tamamını yapıştırın.')))];
+  const token = secretInput(false, T('Buraya yapıştırın'));
+  const base = el('input', { type: 'text', inputmode: 'url', value: 'http://localhost:8124', spellcheck: 'false', autocomplete: 'off' });
+  const parts = ECLIPSE_PARTS.map(([key, label, on]) => { const box = el('input', { type: 'checkbox', checked: Boolean(on) }); return { key, box, node: el('label', { class: 'settings-toggle' }, box, el('span', { text: label() })) }; });
+  const result = el('div');
+  const add = el('button', { class: 'btn primary', type: 'button', text: T('Ekle ve sına'), onclick: async () => {
+    const chosen = parts.filter((p) => p.box.checked);
+    if (!token.value.trim()) return token.focus();
+    if (!chosen.length) return result.replaceChildren(apiErr(T('En az bir araç grubu seçin.')));
+    add.disabled = true;
+    const done = [];
+    let error = '';
+    for (const p of chosen) {
+      const r = await mcpCall('', { name: p.key, type: 'http', url: `${base.value.trim().replace(/\/+$/, '')}/mcp/${p.key}`, scope: '', headers: `Authorization: Bearer ${token.value.trim().replace(/^Bearer\s+/i, '')}` });
+      if (!r.ok) { error = r.error; break; }
+      done.push(p.key);
+    }
+    await loadLinks();
+    add.disabled = false;
+    const made = done.map((n) => mcpLinkOf(n, '')).filter(Boolean);
+    made.forEach(testMcp);
+    if (error) return result.replaceChildren(apiErr(error));
+    selectLink(made[0]);
+  } });
+  return [pick,
+    steps([T('Eclipse\'in yerleşik MCP sunucusu yok; üçüncü taraf ve açık kaynak AssistAI eklentisini kurun:'), ' ', extLink('https://github.com/gradusnikov/eclipse-chatgpt-plugin', 'AssistAI')],
+      T('Window > Preferences > Assist AI > HTTP MCP Server bölümünde "Enable HTTP MCP Server" kutusunu işaretleyin, Generate ile bir belirteç (token) üretip Apply deyin.'),
+      T('Belirteci aşağıya yapıştırın ve kullanılacak araçları seçin.')),
+    el('label', { class: 'links-field' }, el('span', { text: T('Erişim belirteci') }), token),
+    el('label', { class: 'links-field' }, el('span', { text: T('Adres') }), base),
+    el('div', { class: 'links-field' }, el('span', { text: T('Araçlar') }), ...parts.map((p) => p.node), el('small', { text: T('Her grup ayrı bir bağlantı olur. Başka bir Eclipse eklentisi kullanıyorsanız yapılandırmasını "MCP sunucusu" bölümüne yapıştırın.') })),
+    result, el('div', { class: 'links-actions' }, add)];
+}
+/** Yan yana seçenekler (radyo grubu) */
+function segmented(options, value, onpick, label) {
+  return el('div', { class: 'mcp-kinds', role: 'radiogroup', 'aria-label': label }, ...options.map(([id, text]) => {
+    const b = el('input', { type: 'radio', name: `sec-${label}`, value: id, checked: id === value });
+    b.onchange = () => onpick(id);
+    return el('label', { class: id === value ? 'on' : '' }, b, el('span', { text }));
+  }));
+}
+
+/** Ekleme ekranı: önce ne ekleneceği seçilir. Gözden geçirilen taslak varken seçim gizlenir. */
+function renderAddTab() {
+  const pick = segmented([['api', T('API kılavuzu')], ['mcp', T('MCP sunucusu')], ['ide', T('IDE')]], mcpUi.kind, (v) => { mcpUi.kind = v; mcpUi.errors = []; renderLinks(); }, T('Ne eklemek istiyorsunuz?'));
+  if (mcpUi.kind === 'api') {
+    renderApiAddTab();
+    if (!apiUi.queue.length || apiUi.busy) $('#linksBody').prepend(pick);
+    return;
+  }
+  mcpNote();
+  const draft = mcpUi.queue[0];
+  if (draft) {
+    return $('#linksBody').replaceChildren(...[...mcpErrors(),
+      mcpUi.total > 1 ? el('div', { class: 'command-head', text: T('Sunucu {n}/{total}', { n: mcpUi.total - mcpUi.queue.length + 1, total: mcpUi.total }) }) : null,
+      mcpUi.sse ? el('div', { class: 'links-result warn', text: T('{n} sunucu alınmadı: eski SSE yöntemini kullanıyor.', { n: mcpUi.sse }) }) : null,
+      ...mcpForm({ draft })].filter(Boolean));
+  }
+  $('#linksBody').replaceChildren(pick, ...mcpErrors(), ...(mcpUi.kind === 'ide' ? ideScreen() : [
+    el('p', { class: 'links-intro', text: T('MCP sunucusu, bir programın araçlarını yapay zekâya açar. Sunucunun belgesindeki yapılandırmayı yapıştırın; Atölye alanları kendisi doldurur, siz gözden geçirip eklersiniz.') }),
+    ...mcpPaste(T('Yapılandırma, adres ya da komut'), T('Örnekler: "mcpServers" içeren JSON, https://… adresi, npx komutu ya da "claude mcp add" satırı.')),
+    el('div', { class: 'links-actions' }, el('button', { class: 'btn ghost', type: 'button', text: T('Elle doldur'), onclick: () => { mcpUi.queue = [mcpEmptyDraft()]; mcpUi.total = 1; mcpUi.sse = 0; mcpUi.errors = []; renderLinks(); } }))]));
+}
+
 // ---------- S3 nesne depolama bağlantısı ----------
 // S3 uyumlu depolar (AWS S3, Huawei OBS, MinIO…). Alanlar ayrıdır; ekiplerin paylaştığı .env biçimindeki ayar bloğu
 // (S3_ENDPOINT=…, AWS_ACCESS_KEY_ID=… satırları) "Ayar bloğunu yapıştırın" kutusuna yapıştırılınca alanlar dolar.
@@ -10251,7 +10778,11 @@ const argText = (v) => (v && typeof v === 'object' ? JSON.stringify(v) : String(
 const fetchLinks = () => activeLinks.filter((id) => (fetchTools[id] || []).length > 0);
 const usesFetchProtocol = () => currentEngine() === 'copilot' && fetchLinks().length > 0;
 /** İstenen işlem, bu soruda seçili bağlantılardan hangisine ait? */
-const fetchServiceOf = (op) => (autoFetch.service || []).find((id) => (fetchTools[id] || []).some((t) => t.name === op)) || null;
+// API'lerin araçları ortaktır: birden çok API seçiliyse hangisi olduğu isteğin "baglanti" alanından anlaşılır
+const fetchServiceOf = (op, args = {}) => {
+  const ids = (autoFetch.service || []).filter((id) => (fetchTools[id] || []).some((t) => t.name === op));
+  return ids.find((id) => LINKS[id]?.api && LINKS[id].name === args?.baglanti) || ids[0] || null;
+};
 
 /** Soruya, yapay zekânın veriyi nasıl isteyeceğini anlatan yönerge eklenir */
 function withFetchProtocol(text) {
@@ -10294,7 +10825,7 @@ function linkCall(body) {
 
 /** write: değişiklik yapan işlem; buraya yalnızca kullanıcı onay kartındaki düğmeye bastığında gelinir */
 async function runAutoFetch(req, card, write = false) {
-  const name = LINKS[fetchServiceOf(req.name)]?.name || req.name;
+  const name = LINKS[fetchServiceOf(req.name, req.args)]?.name || req.name;
   const what = Object.entries(req.args).map(([k, v]) => `${k}=${argText(v)}`).join(', ') || req.name;
   if (card) { card.classList.add('resolved'); $('.actions', card)?.remove(); card.append(el('div', { class: 'resolved-note', text: write ? T('İşlem yapılıyor…') : T('Veri getiriliyor…') })); }
   const live = state.liveId;
@@ -10324,7 +10855,7 @@ function checkFetchRequest() {
   const req = parseFetchRequest(autoFetch.text);
   autoFetch.text = '';
   if (!req) { autoFetch.active = false; return; } // yapay zekâ yanıt verdi: akış bitti
-  const service = fetchServiceOf(req.name);
+  const service = fetchServiceOf(req.name, req.args);
   const tool = (fetchTools[service] || []).find((t) => t.name === req.name);
   const name = LINKS[service]?.name || req.name;
   if (!tool) {

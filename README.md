@@ -492,6 +492,30 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   adları kodda yoktur, hepsi geçmiş kayıtlardan çalışma anında öğrenilir. Kullanım: mesaj kutusundaki **Bağlantı**
   seçicisinden Tempo'yu seçip "bu haftanın timesheet'ini dolduralım" yazın; yapay zekâ önce önerisini tablo hâlinde
   gösterip sorar, onayınız olmadan kayıt girmez (girerken Atölye ayrıca izin ister).
+- **API ve MCP** grubu: kendi eklediğiniz API'ler, MCP sunucuları ve IDE'ler birlikte durur; hepsi **+ API ya da MCP ekle** ile eklenir.
+- **API kılavuzu**: listede hazır sekmesi olmayan bir sistem, API kılavuzuyla eklenir. Ekrana kılavuz dosyası
+  bırakılır (birden çok dosya birlikte verilebilir, her biri ayrı bağlantı olur), adresi yazılır ya da metni yapıştırılır.
+  Desteklenenler: OpenAPI 3 / Swagger 2 (JSON, YAML), Swagger sayfasının adresi, Postman koleksiyonu, Markdown, Word, PDF,
+  web sayfası ve curl örnekleri. Atölye sunucu adresini, giriş yöntemini ve işlemleri çıkarır; siz gözden geçirip **Ekle ve
+  sına** dersiniz. İçinden hazır işlem çıkmayan belgenin metni saklanır, yapay zekâ gerektiğinde oradan okur. WSDL (SOAP)
+  desteklenmez.
+  - Her API listede ve mesaj kutusundaki **Bağlantı** seçicisinde kendi adıyla durur. **Kılavuzu yenile** işlemleri günceller,
+    adres ve giriş bilgilerini korur.
+  - Araçlar bütün API'ler için ortaktır, hangisi olduğu `baglanti` alanıyla seçilir: `api_islemler` (kılavuzda arama), `api_oku`
+    (yalnızca GET) ve `api_yaz`. Sonuncusu yalnızca **Değişiklik yapan işlemlere izin ver** açıksa vardır; her istek gösterilip
+    onay istenir, Ask ve Plan modunda çalışmaz.
+  - İstekler yalnızca kayıtlı sunucu adresinin altına gider. **Yalnızca yerel modelle kullan** işaretli API, yalnızca yerel LLM
+    oturumlarında görünür.
+  - Bilgiler `~/.atolye/apiler.json` dosyasında, anahtarlar düz metin olarak durur; anahtar yapay zekâya gösterilmez. Düz
+    belgelerdeki örneklerde unutulmuş anahtar ve parolalar maskelenir; yine de gerçek anahtar içeren kılavuz vermeyin.
+- **MCP sunucusu**: sunucunun belgesindeki yapılandırma yapıştırılır, alanları Atölye doldurur. Tanınanlar: `mcpServers` ya da
+  `servers` içeren JSON (VS Code'un `mcp.json` dosyası dahil), `claude mcp add` ve `code --add-mcp` satırları, `https://` adresi,
+  `npx` gibi bir başlatma komutu. Eski SSE yöntemi desteklenmez. Kayıtlar Ayarlar > MCP sunucuları ile ortaktır; klasördeki
+  `.mcp.json` onayları orada kalır.
+- **IDE**: IntelliJ IDEA (2025.2 ve sonrası; WebStorm, CLion) MCP sunucusunu kendisi sunar, "Copy HTTP Stream Config" ile kopyalanan
+  yapılandırma yapıştırılır. VS Code ve Eclipse'te yerleşik sunucu yoktur; üçüncü taraf eklenti gerekir:
+  [VS Code MCP Server](https://marketplace.visualstudio.com/items?itemName=JuehangQin.vscode-mcp-server) ve
+  [AssistAI](https://github.com/gradusnikov/eclipse-chatgpt-plugin). Araçlar IDE açık olduğu sürece çalışır.
 - Proxy ayarı bir bağlantı değildir; **Ayarlar > Proxy** bölümündedir (bkz. [Ayarlar](#ayarlar)).
 - Bağlantı kurulduktan sonra mesaj kutusunun altında bir **Bağlantı** seçicisi belirir. Bir bağlantı (ör. Jira) seçiliyken
   yazdığınız soruya, yapay zekânın o bağlantının araçlarını kullanması için kısa bir not eklenir.
@@ -1061,6 +1085,7 @@ Tarayıcı (public/)  ⇄  WebSocket  ⇄  Node.js sunucusu (src/)  →  Claude 
 - `src/copilot.js`: GitHub Copilot CLI motoru (ACP istemcisi; Copilot mesajlarını arayüzün kart yapısına çevirir)
 - `src/integrations.js`, `src/atlassian.js`, `src/mcp-server.js`: Jira / Confluence / Bitbucket bağlantıları (ayarları CLI'ların
   kendi dosyalarına yazar; araçları küçük bir MCP sunucusuyla sunar)
+- `src/api-kilavuz.js`, `src/api-baglantilari.js`: kullanıcının kılavuzla eklediği API'ler (kılavuzu anlama; kayıt, sınama ve istek)
 - `src/spend.js`: gateway harcama özetini çekme (sistem sertifikaları / PowerShell yedeği) ve özetleme
 - `public/i18n.js`, `src/messages.js`: Türkçe/İngilizce metinler (Türkçe metin anahtardır; `npm test` eksik çeviriyi yakalar)
 - `src/session.js`: Agent SDK `query()` akışını açık tutan oturum sınıfı (izinler, durdurma, mod/model değişimi)

@@ -21,7 +21,7 @@
 // draftFromSession). Taslak kaydedilmez: iş formunda açılır, kullanıcı görür, düzeltir ve kendisi kaydeder.
 import { randomUUID } from 'node:crypto';
 import { transcriptText, usedLinks, userTexts } from './handoff.js';
-import { DB_WRITE_TOOL } from './workmode.js';
+import { DB_WRITE_TOOL, isApiWrite } from './workmode.js';
 
 export const DAYS = [1, 2, 3, 4, 5, 6, 0]; // Pzt…Paz (Date#getDay değerleri)
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -259,6 +259,7 @@ export async function draftFromSession({ messages = [], note = '', lang = 'tr', 
 
 const JOB_NOTE = (name, codeDir) => `This message was sent by the scheduled job "${name}" in Atölye. The user is not at the computer: do not ask questions or wait for confirmation. Do the task with the most reasonable assumptions, then finish with a short summary of what you did and what you found.${codeDir ? ` The code this job is about is in the folder ${codeDir} (use absolute paths there).` : ''}`;
 const DB_WRITE_ANSWER = 'This is a scheduled job and the user is not here to approve it: the database is not changed. Do not retry; say in your summary which statement would have to be run.';
+const API_WRITE_ANSWER = 'This is a scheduled job and the user is not here to approve it: nothing is changed through the API. Do not retry; say in your summary which request would have to be sent.';
 const DANGER_ANSWER = 'This is a scheduled job and the user is not here to approve it: a potentially destructive command is not run. Do not retry it or work around it with another command; say in your summary which command would have to be run and why.';
 // Motorun gerekçeyle sorduğu diğer istekler (okunamayan ayar dosyası, çözümlenemeyen komut, projedeki .mcp.json)
 const GUARDED_ANSWER = (reason) => `This is a scheduled job and the user is not here to approve it. This action needs the user's own approval (${reason}) and is not run. Do not retry it or work around it; say in your summary what was blocked and why.`;
@@ -351,7 +352,7 @@ export function createScheduler({ manager, store, canRun = async () => null, gen
       // Cevap bir sonraki turda verilir: olay önce diğer abonelere (açık sekmelere) ulaşsın; yoksa arayüze "çözüldü"
       // bilgisi izin kartından önce gider ve kart cevap bekliyor gibi açık kalır
       // Veritabanında değişiklik (oracle_execute) kullanıcı başında değilken yapılmaz: zamanlanmış iş bunu kendiliğinden onaylamaz
-      if (ev.type === 'permission' && DB_WRITE_TOOL.test(ev.toolName)) setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: DB_WRITE_ANSWER, auto: 'job' }), 0);
+      if (ev.type === 'permission' && DB_WRITE_TOOL.test(ev.toolName)) setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: isApiWrite(ev.toolName) ? API_WRITE_ANSWER : DB_WRITE_ANSWER, auto: 'job' }), 0);
       // Yıkıcı olabilecek komut (ev klasörünü silme, zorla push…) ve motorun gerekçeyle sorduğu diğer istekler (okunamayan
       // ayar, projedeki .mcp.json) atlama kipinde bile kullanıcıya sorulur: başında kimse yokken iş bunları onaylamaz
       else if (ev.type === 'permission' && ev.danger) setTimeout(() => entry.agent.answer(ev.id, { behavior: 'deny', message: guardedAnswer(ev), auto: 'job' }), 0);

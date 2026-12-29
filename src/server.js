@@ -35,7 +35,8 @@ import { flowDraft, flowRevise } from './akis-taslak.js';
 import { createSplitRunner, splitDraft } from './bolme.js';
 import { cozumle, createOrchestrator, SORUN_METNI } from './orkestra.js';
 import { hazirYapilar, orkestraTaslak, ornekPlan } from './orkestra-taslak.js';
-import { LOCAL_ONLY_SERVICES } from './atlassian.js';
+import { LOCAL_ONLY_SERVICES, localOnlyLinks } from './atlassian.js';
+import * as apiler from './api-baglantilari.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
 import { applyUpdate, checkUpdate, clearRolledBack, previousVersion } from './update.js';
@@ -168,7 +169,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   const flowRunner = createFlowRunner({
     manager,
     store,
-    localOnly: LOCAL_ONLY_SERVICES,
+    localOnly: localOnlyLinks,
     general: (cwd) => samePath(cwd, GENERAL_DIR),
     canRun: async (step, run) => {
       if (samePath(run.cwd, GENERAL_DIR)) await fs.mkdir(GENERAL_DIR, { recursive: true });
@@ -183,7 +184,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Alt ajanlara bölme (bkz. bolme.js): alt görevler aynı anda, her biri kendi oturumunda çalışır; bitince sonuçlar ana
   // oturuma gönderilir. Her alt görev başlamadan önce motoru ve klasörü denetlenir.
   // Yalnızca yerel oturumlara sunulan bir bağlantı (Outlook, Teams, veritabanı…) açık mı: o veri buluta çıkmamalı
-  const yerelVeriAcik = () => LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected);
+  const yerelVeriAcik = () => apiler.localOnlyIds().length > 0 || LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected);
   const splitRunner = createSplitRunner({
     manager,
     store,
@@ -538,6 +539,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'katalog-giris-yok': msg(lang, 'Bu ajan için giriş komutu tanımlı değil'),
     'katalog-terminal-yok': msg(lang, 'Bu işletim sisteminde terminal penceresi buradan açılamıyor. Bir terminalde şunu çalıştırın: {detail}', { detail: err.detail || '' }),
     'mcp-bad-file': msg(lang, 'Bağlantı ayar dosyası okunamadı, değiştirilmedi: {detail}', { detail: err.detail || '' }),
+    'mcp-paste-empty': msg(lang, 'Yapılandırmayı yapıştırın'),
+    'mcp-paste-unknown': msg(lang, 'Burada bir MCP sunucusu bulunamadı. JSON yapılandırmasını, sunucunun adresini ya da onu başlatan komutu yapıştırın.'),
+    'mcp-paste-sse': msg(lang, 'Bu yapılandırma eski SSE yöntemini kullanıyor. Aynı aracın HTTP (HTTP Stream) ya da stdio yapılandırmasını kopyalayın.'),
     'mcp-bad-name': msg(lang, 'Sunucu adı 1-40 karakter olmalı; yalnızca harf, rakam, - ve _ kullanılabilir'),
     'mcp-reserved': msg(lang, '"{detail}" adı Atölye\'nin kendi bağlantılarına ayrılmış; başka bir ad seçin', { detail: err.detail || '' }),
     'mcp-bad-scope': msg(lang, 'Klasörün tam yolunu yazın ya da seçin'),
@@ -632,6 +636,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   app.post('/api/settings/mcp-sunuculari/remove', guard(async (req) => { const st = mcpSunuculari.remove(req.body || {}); console.log(`[ayarlar] MCP sunucusu kaldırıldı: ${req.body?.name}`); return { ok: true, status: st }; }));
   app.post('/api/settings/mcp-sunuculari/enabled', guard(async (req) => { const st = mcpSunuculari.setEnabled(req.body || {}); console.log(`[ayarlar] MCP sunucusu ${req.body?.enabled ? 'açıldı' : 'kapatıldı'}: ${req.body?.name}`); return { ok: true, status: st }; }));
+  // Yapıştırılan yapılandırmadan form taslağı çıkarır: hiçbir şey kaydedilmez, çalıştırılmaz, log'a yazılmaz
+  app.post('/api/settings/mcp-sunuculari/oku', guard(async (req) => ({ ok: true, ...mcpSunuculari.parseConfig(req.body?.text) })));
   // Klasördeki .mcp.json sunucuları: Copilot'a ve eklenen motorlara yalnızca onaylananlar verilir
   app.get('/api/settings/mcp-sunuculari/proje', guard(async (req) => ({ ok: true, status: mcpSunuculari.projectServers(String(req.query.dir || '')) })));
   app.post('/api/settings/mcp-sunuculari/proje', guard(async (req) => {
@@ -961,6 +967,26 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (err.code === 'conn-name-exists') return msg(lang, '"{detail}" adlı bir bağlantı zaten var; başka bir ad yazın', { detail: err.detail });
     if (err.code === 'conn-too-many') return msg(lang, 'Bu türden en fazla 20 bağlantı eklenebilir');
     if (err.code === 'no-token') return msg(lang, 'API anahtarı gerekli');
+    // Kılavuzla eklenen API'ler (bkz. api-baglantilari.js)
+    if (err.code === 'api-empty') return msg(lang, 'Kılavuz boş görünüyor');
+    if (err.code === 'api-too-big') return msg(lang, 'Kılavuz 15 MB\'tan büyük; yalnızca API bölümünü verin');
+    if (err.code === 'api-unreadable') return msg(lang, 'Bu dosyadan metin okunamadı (taranmış ya da şifreli olabilir). Metni kopyalayıp yapıştırmayı deneyin.');
+    if (err.code === 'api-bad-yaml') return msg(lang, 'Kılavuz OpenAPI\'ye benziyor ama biçimi bozuk: {detail}', { detail: err.detail });
+    if (err.code === 'api-no-guide') return msg(lang, 'Burada okunabilir bir API kılavuzu bulunamadı');
+    if (err.code === 'api-no-ops') return msg(lang, 'Kılavuz okundu ama içinde hiç işlem (yol) yok');
+    if (err.code === 'api-wsdl') return msg(lang, 'Bu bir SOAP servisi tanımı (WSDL); şimdilik yalnızca REST API\'ler ekleniyor');
+    if (err.code === 'api-unreachable') return msg(lang, 'Kılavuzun adresine ulaşılamadı: {detail}', { detail: err.detail });
+    if (err.code === 'api-guide-http') return msg(lang, 'Kılavuzun adresi HTTP {detail} yanıtı verdi. Sayfa giriş istiyorsa dosyayı indirip buraya bırakın.', { detail: err.detail });
+    if (err.code === 'api-page-empty') return msg(lang, 'Sayfada okunabilir bir API kılavuzu bulunamadı. OpenAPI (JSON ya da YAML) dosyasının adresini yazın ya da dosyayı indirip buraya bırakın.');
+    if (err.code === 'api-draft-gone') return msg(lang, 'Okunan kılavuzun süresi doldu; kılavuzu yeniden verin');
+    if (err.code === 'api-no-name') return msg(lang, 'API\'ye bir ad yazın');
+    if (err.code === 'api-too-many') return msg(lang, 'En fazla 50 API eklenebilir');
+    if (err.code === 'api-bad-header') return msg(lang, 'Ek başlık anlaşılamadı ya da kullanılamaz: {detail} (her satıra "Ad: değer" yazın)', { detail: err.detail });
+    if (err.code === 'api-no-secret') return err.detail === 'basic' ? msg(lang, 'Parola gerekli') : err.detail === 'oauth' ? msg(lang, 'Gizli anahtar (client secret) gerekli') : msg(lang, 'API anahtarı gerekli');
+    if (err.code === 'api-bad-secret') return msg(lang, 'Anahtar tek satır olmalı');
+    if (err.code === 'api-no-user') return msg(lang, 'Kullanıcı adı ya da istemci kimliği gerekli');
+    if (err.code === 'api-no-key-name') return msg(lang, 'Anahtarın gönderileceği alanın adını yazın (ör. X-API-Key)');
+    if (err.code === 'api-no-token-url') return msg(lang, 'Belirteç adresini (token URL) yazın');
     if (err.code === 'bad-bucket') return msg(lang, 'Geçerli bir bucket adı girin (harf, rakam, nokta ve tire)');
     if (err.code === 'bad-root') return msg(lang, 'Kök klasör ".." ya da "." içeremez');
     if (err.code === 's3-keys') return msg(lang, 'Erişim anahtarı (Access Key ID) ve gizli anahtar (Secret Access Key) gerekli');
@@ -968,6 +994,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   };
   app.get('/api/integrations', wrap(async (_req, res) => {
     const st = integrations.status();
+    // Kullanıcının MCP sunucuları (değersiz; yalnızca adları). Ayar dosyası bozuksa diğer bağlantılar yine görünür
+    try { st.mcps = mcpSunuculari.list().servers; } catch { st.mcps = []; }
     // Tarayıcı bağlantısı kuruluysa Playwright kütüphanesinin yeri de bildirilir (betikle kullanım için)
     if (st.services.tarayici?.connected) {
       const mcp = await installedMcp();
@@ -1212,6 +1240,23 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json(st);
   }));
   app.delete('/api/tempo', wrap(async (_req, res) => { console.log('[bağlantı] tempo kapatıldı'); res.json(integrations.setTempo(false)); }));
+  // Kılavuzla eklenen API'ler: önce kılavuz okunur (taslak), kullanıcı gözden geçirip kaydeder. Anahtarlar geri gönderilmez.
+  const apiRoute = (fn) => wrap(async (req, res) => {
+    try { res.json(await fn(req)); } catch (err) { res.status(400).json({ error: integrationError(req.query.lang, err) }); }
+  });
+  app.post('/api/apiler/oku', apiRoute(async (req) => {
+    const d = await apiler.readGuide(req.body || {});
+    console.log(`[bağlantı] API kılavuzu okundu: ${d.kind}, ${d.ops.length} işlem`);
+    return d;
+  }));
+  app.get('/api/apiler/:id', apiRoute((req) => apiler.detail(req.params.id)));
+  app.post('/api/apiler', apiRoute((req) => { const st = integrations.saveApi(req.body); console.log(`[bağlantı] API kaydedildi: ${st.saved}`); return st; }));
+  app.delete('/api/apiler/:id', apiRoute((req) => { const st = integrations.removeApi(req.params.id); console.log(`[bağlantı] API kaldırıldı: ${req.params.id}`); return st; }));
+  app.post('/api/apiler/:id/sina', apiRoute(async (req) => {
+    const r = await apiler.test(req.params.id);
+    console.log(`[bağlantı] API sınaması ${req.params.id}: ${r.ok ? `ulaşıldı (HTTP ${r.status})` : r.error || `HTTP ${r.status}`}`);
+    return r;
+  }));
   app.post('/api/integrations/:service', wrap(async (req, res) => {
     try {
       const st = integrations.save(req.params.service, req.body || {});
@@ -1304,7 +1349,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (!previous && store.flows().length >= MAX_FLOWS) return res.status(400).json({ ok: false, error: 'too-many' });
     let flow;
     try {
-      flow = cleanFlow(req.body || {}, previous, { localOnly: LOCAL_ONLY_SERVICES });
+      flow = cleanFlow(req.body || {}, previous, { localOnly: localOnlyLinks });
     } catch (err) {
       return res.status(400).json({ ok: false, ...flowProblem(err) });
     }

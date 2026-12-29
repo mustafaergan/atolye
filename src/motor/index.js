@@ -39,7 +39,7 @@ import { extractTextToolCalls, normalizeCall } from './onarim.js';
 import { analyzeCommand } from './kabuk.js';
 import { allowedByRules, approveProjectMcp, atolyeDir, deniedByRules, engineConfig, mcpServers, permissionRules, projectMcp, projectMcpApproved, shortSystemPrompt, systemPrompt } from './sistem.js';
 import { searchConfig } from './web.js';
-import { DB_WRITE_TOOL } from '../workmode.js';
+import { DB_WRITE_TOOL, isApiWrite } from '../workmode.js';
 
 export { deleteSession, getSessionMessages, listSessions, renameSession } from './kayit.js';
 
@@ -1412,7 +1412,7 @@ class Query {
     if (typeof this.options.canUseTool !== 'function') {
       if (!mustAsk && !outside) return allow;
       const message = danger ? 'Yıkıcı olabilecek komut onaysız çalıştırılmaz.'
-        : dbWrite ? 'Veritabanında değişiklik onaysız yapılmaz.'
+        : dbWrite ? (isApiWrite(name) ? 'API\'de değişiklik onaysız yapılmaz.' : 'Veritabanında değişiklik onaysız yapılmaz.')
           : unchecked ? `Ayar dosyası okunamadığı için araçlar onaysız çalıştırılmaz: ${this.configProblems.join('; ')}`
             : unclear ? 'Komut tam çözümlenemediği için ayarlardaki komut yasakları denetlenemiyor; onaysız çalıştırılmaz.'
               : mustAsk ? 'Soru sorulamıyor.' : `Çalışma klasörü dışında: ${outside}`;
@@ -1420,7 +1420,7 @@ class Query {
     }
     try {
       const reason = danger ? { decisionReason: 'Yıkıcı olabilecek komut' }
-        : dbWrite ? { decisionReason: 'Veritabanında değişiklik yapar; çalışan ifade kalıcıdır, geri alınamaz' }
+        : dbWrite ? { decisionReason: isApiWrite(name) ? 'API\'de değişiklik yapabilir; Atölye\'den geri alınamaz' : 'Veritabanında değişiklik yapar; çalışan ifade kalıcıdır, geri alınamaz' }
           : unchecked ? { decisionReason: 'Ayar dosyası (izin kuralları ya da kancalar) okunamadı; yasaklar denetlenemiyor' }
             : unclear ? { decisionReason: 'Komut tam çözümlenemedi; ayarlardaki komut yasakları denetlenemiyor' }
               : outside ? { blockedPath: outside, decisionReason: 'Çalışma klasörünün dışında' } : {};

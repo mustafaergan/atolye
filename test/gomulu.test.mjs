@@ -19,7 +19,7 @@ const KLASOR = path.join(ROOT, 'src', 'gomulu');
 const liste = JSON.parse(fs.readFileSync(path.join(KLASOR, 'surumler.json'), 'utf8'));
 
 test('gömülü kütüphaneler: dosyalar kayıtlı özetle aynı, lisansları yanında', () => {
-  assert.deepEqual(Object.keys(liste).sort(), ['dompurify', 'ws']);
+  assert.deepEqual(Object.keys(liste).sort(), ['dompurify', 'js-yaml', 'ws']);
   for (const [ad, p] of Object.entries(liste)) {
     const kok = path.join(KLASOR, ad);
     const var_ = fs.readdirSync(kok, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())

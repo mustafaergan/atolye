@@ -25,6 +25,10 @@ const FK_SITE = 'Site kimliği, adı ya da adresinin bir parçası (tek site var
 // byRequest: yazan araç, araçların kapalı olduğu Copilot oturumunda da Atölye'nin istek yoluyla çalıştırılabilir;
 // her seferinde kullanıcıya onaylatılır, "sormadan" seçeneği yoktur (bkz. integrations.js readTools / runReadTool).
 export const TOOLS = {
+  // Kullanıcının kılavuzuyla eklediği API'ler: kaç API olursa olsun aynı üç araç (bkz. api-baglantilari.js)
+  api_islemler: { service: 'api', fn: 'operations', description: 'Kullanıcının eklediği bir API\'nin işlemlerini kılavuzundan bulur. API\'yi kullanmadan önce bununla başlayın: "ara" ile konuya göre arayın, "islem" ile tek işlemin parametrelerini ve gövdesini görün; ikisi de boşsa bütün işlemler listelenir.', properties: { ara: str('Aranacak konu, ör. "sipariş iptal" (isteğe bağlı; kılavuz İngilizceyse İngilizce arayın)'), islem: str('Ayrıntısı istenen işlemin kimliği (isteğe bağlı)') }, required: [] },
+  api_oku: { service: 'api', fn: 'read', description: 'Kullanıcının eklediği bir API\'den veri okur (yalnızca GET). İşlemi önce api_islemler ile bulun. Giriş bilgilerini Atölye ekler; anahtar istemeyin ve yazmayın.', properties: { islem: str('İşlemin kimliği (api_islemler çıktısındaki) ya da "GET /yol"'), parametreler: { type: 'object', description: 'Yol, sorgu ve başlık parametreleri, ad-değer çiftleri olarak (ör. {"id": 5, "sayfa": 1})' } }, required: ['islem'] },
+  api_yaz: { service: 'api', fn: 'write', write: true, byRequest: true, needs: 'write', description: 'Kullanıcının eklediği bir API\'de DEĞİŞİKLİK yapabilen bir işlem çalıştırır (POST, PUT, PATCH, DELETE). Her çağrı kullanıcıya gösterilir ve onayı istenir. Önce api_islemler ile işlemin gövdesine bakın; gerekli bir değer belli değilse kullanıcıya sorun, tahmin etmeyin.', properties: { islem: str('İşlemin kimliği ya da "POST /yol"'), parametreler: { type: 'object', description: 'Yol, sorgu ve başlık parametreleri, ad-değer çiftleri olarak (isteğe bağlı)' }, govde: { type: ['object', 'array', 'string'], description: 'İstek gövdesi (isteğe bağlı)' } }, required: ['islem'] },
   jira_search: { service: 'jira', fn: 'search', description: 'Jira kayıtlarını JQL ile arar (ör. "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC").', properties: { jql: str('JQL sorgusu'), limit: num('En fazla kaç kayıt (varsayılan 20)') }, required: ['jql'] },
   jira_get_issue: { service: 'jira', fn: 'getIssue', description: 'Bir Jira kaydının ayrıntılarını (üst kayıt, alt görevler ve bağlantılı kayıtlar dahil), açıklamasını ve son yorumlarını getirir.', properties: { key: str('Kayıt anahtarı, ör. ABC-123') }, required: ['key'] },
   jira_add_comment: { service: 'jira', fn: 'addComment', write: true, byRequest: true, description: 'Bir Jira kaydına yorum ekler. Hangi kayda yazılacağı ya da ne yazılacağı belli değilse önce kullanıcıya sorun; tahmin etmeyin. Metin Jira\'da yazıldığı gibi görünür ve Jira Markdown\'u tanımaz: düz metin yazın ya da Jira\'nın kendi biçimini kullanın (başlık "h3. Başlık", kalın "*kalın*", madde "* madde", numaralı madde "# madde", kod "{{kod}}", tablo "||başlık||başlık||" ve "|hücre|hücre|").', properties: { key: str('Kayıt anahtarı, ör. ABC-123'), body: str('Yorum metni (düz metin ya da Jira biçimi; Markdown değil)') }, required: ['key', 'body'] },
@@ -170,7 +174,8 @@ export function availableTools(env = process.env) {
     const list = usableFor(t, configured[t.service]);
     if (!list.length) return [];
     // Birden çok bağlantı varsa hangisinin kullanılacağı zorunlu bir alandır: yanlış ortama gidilmesin diye tahmin edilmez
-    const many = list.length > 1;
+    // API'lerde tek kayıtta da istenir: onay kartında ve kayıtta hangi API olduğu görünsün
+    const many = list.length > 1 || t.service === 'api';
     const live = list.filter((c) => c.prod).map((c) => c.name);
     const note = many
       ? ` Bağlantılar: ${list.map((c) => `${c.name}${c.prod ? ' (CANLI ortam)' : ''}`).join(', ')}.${live.length ? ' Canlı ortama yalnızca kullanıcı açıkça canlıyı sorduğunda gidin.' : ''}`

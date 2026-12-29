@@ -121,3 +121,21 @@ test('"Dene" sunucunun araçlarını listeler; düzenlenen kayıtta kayıtlı gi
   assert.equal(again.tools.length, 2);
   await assert.rejects(mcp.test({ name: 'bozuk', type: 'stdio', command: `"${process.execPath}" -e "process.exit(3)"` }, { timeoutMs: 5000 }), /mcp-test-failed/);
 });
+
+test('yapıştırılan yapılandırma: JSON biçimleri, komutlar, adres; SSE ve düz metin reddedilir', async () => {
+  const { parseConfig } = await import('../src/mcp-sunuculari.js');
+  const one = (t) => { const r = parseConfig(t).servers; assert.equal(r.length, 1); return r[0]; };
+  assert.deepEqual(one('{"mcpServers":{"jet brains":{"type":"streamable-http","url":"http://127.0.0.1:1/stream","headers":{"X-Yol":"C:/a//b"}}}}'),
+    { name: 'jet-brains', type: 'http', command: '', url: 'http://127.0.0.1:1/stream', secrets: 'X-Yol: C:/a//b', missing: [] });
+  assert.equal(one('"idea": {"command":"C:/Program Files/j/java.exe","args":["-cp","a b","Main"],"env":{"PORT":"5"}},').command, '"C:/Program Files/j/java.exe" -cp "a b" Main');
+  const vs = one('{\n // açıklama\n "inputs": [],\n "servers": { "x": { "type": "http", "url": "https://a.example/mcp", "headers": {"Authorization": "Bearer ${input:k}"}, }, },\n}');
+  assert.deepEqual([vs.url, vs.missing], ['https://a.example/mcp', ['Authorization']]);
+  assert.deepEqual(parseConfig('{"mcpServers":{"a":{"command":"npx"},"b":{"type":"sse","url":"http://h/sse"},"atolye":{"command":"node"}}}'), { sse: 1, servers: [
+    { name: 'a', type: 'stdio', command: 'npx', url: '', secrets: '', missing: [] }, { name: 'atolye-mcp', type: 'stdio', command: 'node', url: '', secrets: '', missing: [] }] });
+  assert.deepEqual(one('claude mcp add --transport http stok https://s.example/mcp --header "Authorization: Bearer <token>"').missing, ['Authorization']);
+  assert.deepEqual([one('claude mcp add -e A=1 dosya -- npx -y paket').command, one('claude mcp add -e A=1 dosya -- npx -y paket').secrets], ['npx -y paket', 'A=1']);
+  assert.equal(one('code --add-mcp "{\\"name\\":\\"k\\",\\"command\\":\\"uvx\\"}"').name, 'k');
+  assert.deepEqual([one('npx -y @firma/stok-mcp@latest').name, one('https://mcp.ornek.com/mcp').name], ['stok-mcp', 'ornek']);
+  assert.throws(() => parseConfig('http://127.0.0.1:9/sse'), { code: 'mcp-paste-sse' });
+  for (const t of ['merhaba dünya', '{"a":1}', '{bozuk']) assert.throws(() => parseConfig(t), { code: 'mcp-paste-unknown' });
+});
