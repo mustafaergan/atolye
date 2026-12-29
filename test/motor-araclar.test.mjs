@@ -21,7 +21,8 @@ const BAD_CHAR = String.fromCharCode(0xfffd);
 
 test('araç tanımları adlı ve şemalı', () => {
   const names = toolDefinitions().map((t) => t.name);
-  assert.deepEqual(names, ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'LS', 'Bash', 'BashOutput', 'KillShell', 'WebFetch', 'Glob', 'Grep', 'TodoWrite']);
+  assert.deepEqual(names, ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'LS', 'Bash', 'BashOutput', 'KillShell', 'WebFetch', 'Glob', 'Grep', 'TodoWrite', 'ReadTerminal']);
+  assert.ok(!toolDefinitions(undefined, { terminal: false }).some((t) => t.name === 'ReadTerminal'), 'terminal kapalıysa okuma aracı verilmez');
   assert.ok(toolDefinitions(undefined, { search: true }).some((t) => t.name === 'WebSearch'), 'arama ayarlıysa WebSearch da verilir');
   for (const t of toolDefinitions(undefined, { search: true })) assert.equal(t.input_schema.type, 'object');
 });

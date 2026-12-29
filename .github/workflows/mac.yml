@@ -2,7 +2,9 @@
 name: macOS kurulumu
 on:
   push:
-    paths: ['atolye.sh', 'src/settings.js', 'src/update.js', 'src/cli.js', 'package.json', '.github/workflows/mac.yml']
+    # Terminal (node-pty) Mac'te ayrı derlenmiş dosyalarla çalışır: onun dosyaları değişince de gerçek Mac'te sınanır.
+    # Atölye tarayıcısı Mac'te Chrome'u başlatır (testleri gerçek tarayıcıyla çalışır): onun dosyaları da öyle.
+    paths: ['atolye.sh', 'src/settings.js', 'src/update.js', 'src/cli.js', 'src/terminal.js', 'src/tarayici*.js', 'chrome-eklentisi/sayfa.js', 'src/gomulu/**', 'test/terminal*.test.mjs', 'test/tarayici*.test.mjs', 'package.json', '.github/workflows/mac.yml']
   workflow_dispatch:
 
 jobs:

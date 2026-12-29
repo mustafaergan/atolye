@@ -97,6 +97,7 @@ export function systemPrompt({ cwd, shell, sources, append, extraDirs = [], plan
     '- When you need several independent reads or searches, request them together in one message; they run in parallel.',
     '- Use Task to hand a self-contained investigation to a sub-agent so the main conversation stays short.',
     '- For long-running commands (servers, watchers) use Bash with run_in_background and read the output with BashOutput.',
+    `- When the user should run a command themselves (it asks for their input, or they want to run it by hand), put that one command alone, on a single line, in its own fenced code block tagged \`${shell.kind === 'powershell' ? 'powershell' : 'bash'}\`. The app shows a Run button on it and runs it in its terminal pane; when it finishes, the output and exit code are sent to you automatically. Use ReadTerminal to see what the user typed and ran there on their own.`,
     '- For multi-step work keep a short TodoWrite list and update it as you go.',
     '- If the user asks you to remember something for future sessions, use SaveMemory.',
     '- If something is unclear and you cannot decide from the code, use AskUserQuestion.',

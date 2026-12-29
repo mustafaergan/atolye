@@ -30,7 +30,10 @@ const licenseOf = (pkg) => {
   return '';
 };
 
-/** node_modules altındaki bütün paketler (iç içe node_modules ve @kapsam klasörleri dahil), ad + sürüme göre tekil */
+/**
+ * Bir paket klasörünün (node_modules ya da src/gomulu) altındaki bütün paketler (iç içe node_modules ve @kapsam
+ * klasörleri dahil), ad + sürüme göre tekil
+ */
 export function collectLicenses(root) {
   const seen = new Map();
   const visit = (dir) => {

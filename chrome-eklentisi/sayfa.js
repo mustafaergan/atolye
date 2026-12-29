@@ -50,7 +50,14 @@
     }
     if (el.getAttribute('aria-label')) return temiz(el.getAttribute('aria-label'));
     if (ALAN(el) && el.labels?.length) {
-      const t = [...el.labels].map((l) => l.innerText).join(' ');
+      // Alanı saran etiketin yazısına alanın kendi içeriği (listenin seçenekleri, düğme yazısı) karışmasın
+      const yazi = (l) => {
+        if (!l.querySelector('select,textarea,button')) return l.innerText;
+        const k = l.cloneNode(true);
+        k.querySelectorAll('select,textarea,button').forEach((x) => x.remove());
+        return k.textContent;
+      };
+      const t = [...el.labels].map(yazi).join(' ');
       if (temiz(t)) return temiz(t);
     }
     if (!ALAN(el) || el.type === 'submit' || el.type === 'button') {
@@ -137,7 +144,7 @@
     if (h.ref) {
       const r = String(h.ref).trim().replace(/^\[|\]$/g, '');
       const el = document.querySelector(`[${REF}="${CSS.escape(/^\d+$/.test(r) ? `r${r}` : r)}"]`);
-      if (!el) throw new Error(`${r} kimlikli öğe yok (sayfa değişmiş olabilir; chrome_read ile yeniden okuyun)`);
+      if (!el) throw new Error(`${r} kimlikli öğe yok (sayfa değişmiş olabilir; sayfayı yeniden okuyun)`);
       return el;
     }
     if (h.selector) {
@@ -266,5 +273,29 @@
     return `${tus} basıldı: ${el === document.body ? 'sayfa' : `[${kimlik(el)}] ${tur(el)} "${etiket(el)}"`}${ek}`;
   }
 
-  globalThis.__atolye = { surum: 1, oku, doldur, tikla, bas };
+  // Atölye'nin kendi tarayıcısı (src/tarayici.js) tıklamayı ve tuşu gerçek fare/klavye olayıyla gönderir: burada
+  // yalnızca öğe bulunur, görünür yere kaydırılır ve tıklanacak nokta verilir. Eklenti bu ikisini kullanmaz.
+  function nokta(h = {}) {
+    const el = bul(h, { yalnizTiklanir: !h.ref && !h.selector });
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') throw new Error(`[${kimlik(el)}] "${etiket(el)}" pasif; tıklanamaz`);
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    vurgula(el);
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    // Orta noktada başka bir öğe varsa (örtü, gizli onay kutusu) fare tıklaması yanlış yere gider
+    const ust = r.width > 0 && r.height > 0 ? document.elementFromPoint(x, y) : null;
+    const acik = Boolean(ust && (ust === el || el.contains(ust)));
+    return { x, y, acik, liste: el.tagName === 'SELECT', yazi: `[${kimlik(el)}] ${tur(el)} "${etiket(el)}"` };
+  }
+
+  function odak({ ref } = {}) {
+    const el = bul({ ref });
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    el.focus?.();
+    vurgula(el);
+    return `[${kimlik(el)}] ${tur(el)} "${etiket(el)}"`;
+  }
+
+  globalThis.__atolye = { surum: 1, oku, doldur, tikla, bas, nokta, odak };
 })();

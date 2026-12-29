@@ -198,6 +198,22 @@ export const EN = {
   "Sunucuya bağlanılamadı: {detail}": "Could not connect to the server: {detail}",
   "Başlık satırı geçersiz: {detail}. Her satır Ad: değer biçiminde olmalı.": "Invalid header line: {detail}. Each line must be Name: value.",
   "{name} şu MCP sunucularının bağlantı türünü desteklemiyor, bu oturuma verilmedi: {list}": "{name} does not support the connection type of these MCP servers; they were not given to this session: {list}",
+  // Terminal (src/terminal.js)
+  'Terminalde çalıştırdım: {komut}': 'I ran this in the terminal: {komut}',
+  'Terminalde çalıştırdım: {komut} (çıkış kodu {kod})': 'I ran this in the terminal: {komut} (exit code {kod})',
+  'Terminal bu bilgisayarda kullanılamıyor.': 'The terminal is not available on this computer.',
+  'En çok {n} terminal açılabilir; birini kapatın.': 'You can open up to {n} terminals; close one first.',
+  'Komut tek satır olmalı ve boş olmamalı.': 'The command must be a single line and must not be empty.',
+  'Terminalde çalışan komut bitmeden yenisi başlatılamaz.': 'A new command cannot be started until the one running in the terminal finishes.',
+  // Atölye tarayıcısı (bkz. tarayici.js)
+  'Bu bilgisayarda Edge ya da Chrome bulunamadı.': 'Edge or Chrome was not found on this computer.',
+  'Tarayıcı başlatılamadı: {detail}': 'The browser could not be started: {detail}',
+  'Tarayıcı başlatılamadı.': 'The browser could not be started.',
+  'Adres geçersiz. Yalnızca http ve https adresleri açılır.': 'Invalid address. Only http and https addresses can be opened.',
+  "Atölye'nin kendi adresi bu tarayıcıda açılamaz.": "Atölye's own address cannot be opened in this browser.",
+  'Tarayıcı kapalı.': 'The browser is closed.',
+  'İndirme engellendi: {ad}': 'Download blocked: {ad}',
+  'Bu tarayıcıda dosya seçilemiyor.': 'Files cannot be chosen in this browser.',
 };
 
 export const normalizeLang = (lang) => (lang === 'en' ? 'en' : 'tr');

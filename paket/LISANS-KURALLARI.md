@@ -105,7 +105,7 @@ Kaynak: [Microsoft Store Policies](https://learn.microsoft.com/en-us/windows/app
 | 10.2.7 | Temiz kaldırma | MSIX kaldırma; `~\.atolye` verisinin kaldığı açıklamada ve gizlilik politikasında yazılır |
 | 10.3.1 / 10.3.2 | Giriş gerekiyorsa inceleme için **çalışan bir deneme hesabı** verilir; sunucu çalışır durumda olur | İnceleyiciye deneme yolu gerekir: yerel LLM ile deneme yönergesi (ör. Ollama + küçük bir model) ya da Copilot deneme hesabı. Karar kullanıcıda |
 | 10.5.1 | Win32 / tam güven uygulamalarında **gizlilik politikası her zaman** zorunlu, adresi Partner Center'a girilir, güncel tutulur | Store sürümü için ayrı gizlilik politikası sayfası (bu depoda). Yazılacak: konuşmalar yalnızca kullanıcının tanımladığı model adresine gider; kullanıcı bir bulut hizmeti tanımlarsa veriler o hizmete gider ve o hizmetin koşulları geçerlidir |
-| 10.6 | Bildirilen yetenekler işlevle ilgili olmalı | `runFullTrust` gerekçesi: yerel sunucu (Node.js), Copilot CLI, komut (PowerShell/bash) ve bağlantı (MCP) alt süreçleri |
+| 10.6 | Bildirilen yetenekler işlevle ilgili olmalı | `runFullTrust` gerekçesi: yerel sunucu (Node.js), Copilot CLI, komut (PowerShell/bash), terminal bölmesi (kullanıcının kendi kabuğu) ve bağlantı (MCP) alt süreçleri |
 
 ## 4. Paketteki diğer bileşenler
 
@@ -113,6 +113,10 @@ Kaynak: [Microsoft Store Policies](https://learn.microsoft.com/en-us/windows/app
 - `node_modules`: her paketin lisansı korunur. Derleme betiği lisans listesini (`THIRD-PARTY-NOTICES.txt`) üretir; GPL/AGPL
   ya da "yeniden dağıtılamaz" lisans çıkarsa derleme durur. Tescilli izin listesinde yalnızca GitHub Copilot CLI var;
   listede ayrıca belirtilir.
+- `src/gomulu` (depoyla gelen kütüphaneler: ws, DOMPurify, node-pty, xterm.js): hepsi MIT ya da MPL-2.0 / Apache-2.0;
+  lisans dosyaları yanlarında durur ve aynı denetimden geçip `THIRD-PARTY-NOTICES.txt` içine yazılır. node-pty'nin
+  derlenmiş dosyaları (`conpty.node`) npm paketindekiyle birebir aynıdır (`surumler.json` özetleri); macOS dosyaları
+  Store paketine girmez.
 - Atölye yerel motoru (`src/motor/`): bu depoda yazıldı, yalnızca Node.js yerleşik modüllerini kullanır.
 - WebView2: Evergreen çalışma zamanı Windows 11'de var; SDK DLL'leri Microsoft'un yeniden dağıtım koşullarıyla pakete girer.
 

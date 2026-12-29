@@ -39,8 +39,11 @@ const WEBVIEW2 = path.join(REPO, 'src', 'masaustu', 'webview2');
 const ALL = ['dosyalar', 'bagimlilik', 'node', 'baslatici', 'manifest', 'denetim', 'msix'];
 const EXTRA = ['kaydet', 'kaldir'];
 export const APP_FILES = ['src', 'public', 'chrome-eklentisi', 'package.json', 'package-lock.json', 'LICENSE', 'README.md', '.env.example'];
-/** Pakete girmeyen kaynak klasörleri (depo köküne göre): olağan kurulumun penceresi ve kurulum sihirbazı */
-export const HARIC = ['src/masaustu'];
+/**
+ * Pakete girmeyen kaynak klasörleri (depo köküne göre): olağan kurulumun penceresi ve kurulum sihirbazı; terminalin
+ * (node-pty) macOS dosyaları (Store paketi yalnızca Windows x64'tür)
+ */
+export const HARIC = ['src/masaustu', 'src/gomulu/node-pty/prebuilds/darwin-arm64', 'src/gomulu/node-pty/prebuilds/darwin-x64'];
 
 const log = (stage, text) => console.log(`[${stage}] ${text}`);
 const fail = (stage, text) => { console.error(`[${stage}] HATA: ${text}`); process.exit(1); };
@@ -152,7 +155,9 @@ const STAGES = {
   },
 
   denetim() {
-    const list = collectLicenses(path.join(APP, 'node_modules'));
+    // src/gomulu: depoyla gelen kütüphaneler (ws, dompurify, node-pty, xterm); onlar da pakettedir
+    const list = [...collectLicenses(path.join(APP, 'node_modules')), ...collectLicenses(path.join(APP, 'src', 'gomulu'))]
+      .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
     const bad = forbiddenLicenses(list);
     if (bad.length) fail('denetim', `yeniden dağıtımı sorunlu lisanslar:\n  ${bad.map((p) => `${p.name}@${p.version}: ${p.license}`).join('\n  ')}`);
     fs.writeFileSync(path.join(LAYOUT, 'THIRD-PARTY-NOTICES.txt'), noticesText(list));
