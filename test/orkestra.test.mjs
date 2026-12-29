@@ -105,6 +105,9 @@ test('plan: işçi numarayla ya da adla seçilir, yazamayan işçide Agent işi 
   assert.match(not, /1\. "Qwen" \(read-only[^)]*\): kod okuma/);
   assert.match(not, /2\. "Codex" \(may change files/);
   assert.match(not, /at most 3 rounds/);
+  // Master'ın oturumu salt okunursa dosya işi "Agent kipine geçin" denmeden yazabilen işçiye dağıtılır; yazabilen yoksa bu söylenmez
+  assert.match(not, /do not tell the user to switch modes[^.]*: delegate that work to a worker that may change files, as a task with "work": "agent"\./);
+  assert.doesNotMatch(masterNote({ ...d, isciler: d.isciler.filter((w) => !w.yazar) }), /switch modes/);
 });
 
 test('döngü: plan onay bekler, işçiler kendi motorlarında çalışır, master yeni turu onaysız açar ve sonunda derler', async () => {

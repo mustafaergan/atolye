@@ -1333,6 +1333,25 @@ a.check-update { color: var(--text-2); }
 .repo-item:hover { background: var(--surface-2); }
 .repo-empty { padding: 8px; font-size: 12.5px; color: var(--text-3); }
 .repo-ok { color: #2e9e5b; }
+/* İlk repom: indirme işinin kutusu (özet, depo depo durum, düğmeler) */
+.repo-job { display: flex; flex-direction: column; gap: 8px; }
+.repo-job[hidden] { display: none; }
+.repo-job-head { display: flex; flex-direction: column; gap: 4px; }
+.repo-job-warn { color: var(--warn); }
+.repo-job-list { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
+.repo-job-list:empty { display: none; }
+.repo-job-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 6px; align-items: baseline; padding: 3px 0; color: var(--text); }
+.repo-job-row .btn-spin { margin-right: 0; }
+.repo-job-mark { text-align: center; font-weight: 600; }
+.repo-job-row.ok .repo-job-mark { color: #2e9e5b; }
+.repo-job-row.err .repo-job-mark, .repo-job-row.err .repo-job-state, .repo-job-row.err .repo-job-detail { color: var(--err); }
+.repo-job-row.wait { color: var(--text-3); }
+.repo-job-name { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.repo-job-state { font-size: 12px; color: var(--text-3); white-space: nowrap; }
+.repo-job-detail { grid-column: 2 / -1; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+/* Bağlantılar düğmesinde işaret: bekleyen ya da olmayan depo indirmesi var */
+.links-btn.needs-look { position: relative; }
+.links-btn.needs-look::after { content: ''; position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--warn); border: 2px solid var(--bg); }
 .link-wrap.active select { border-color: var(--accent); color: var(--accent); }
 .link-wrap[hidden] { display: none; }
 .btn-spin { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
@@ -1543,29 +1562,32 @@ body.resizing { cursor: col-resize; user-select: none; }
 .task-stop svg { width: 11px; height: 11px; fill: currentColor; }
 /* Sıradaki mesajlar (yazma kutusunun hemen üstünde): yapay zekâ çalışırken yazılanlar tur bitince gönderilir */
 .queue-bar {
-  max-width: var(--content-w, 820px); margin: 0 auto 8px; background: var(--surface);
-  border: 1px solid var(--border); border-radius: 12px; padding: 4px 6px 4px 12px; font-size: 12.5px;
+  --q-bg: #eef5ff; --q-border: #cfe0fa; --q-soft: #dde9fc; /* çok açık mavi: bekleyen mesajlar sohbetten ayrışsın */
+  max-width: var(--content-w, 820px); margin: 0 auto 8px; background: var(--q-bg);
+  border: 1px solid var(--q-border); border-radius: 12px; padding: 4px 6px 4px 12px; font-size: 12.5px;
 }
+:root[data-theme="dark"] .queue-bar { --q-bg: #1f2a3b; --q-border: #33455f; --q-soft: #2b3b54; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .queue-bar { --q-bg: #1f2a3b; --q-border: #33455f; --q-soft: #2b3b54; } }
 .queue-head {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 0 4px 0 0;
   border: 0; background: none; color: var(--text-2); font: inherit; text-align: left; cursor: pointer;
 }
 .queue-title { flex: none; font-weight: 600; color: var(--text); }
-.queue-count { flex: none; min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--surface-2); color: var(--text-2); font-size: 11.5px; line-height: 18px; text-align: center; }
-.queue-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
+.queue-count { flex: none; min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--q-soft); color: var(--text-2); font-size: 11.5px; line-height: 18px; text-align: center; }
+.queue-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .queue-hint.held { color: var(--err); }
 .queue-chevron { flex: none; display: inline-flex; }
 .queue-chevron svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transform: rotate(90deg); transition: transform .15s; }
 .queue-bar.closed .queue-chevron svg { transform: none; }
 .queue-row { display: flex; align-items: center; gap: 4px; min-height: 30px; }
-.queue-row + .queue-row { border-top: 1px solid var(--border); }
+.queue-row + .queue-row { border-top: 1px solid var(--q-border); }
 .queue-text { flex: 1; min-width: 0; margin-right: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 13.5px; }
-.queue-att { flex: none; margin-right: 4px; color: var(--text-3); font-size: 11.5px; }
+.queue-att { flex: none; margin-right: 4px; color: var(--text-2); font-size: 11.5px; }
 .queue-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
   border: 0; border-radius: 7px; background: none; color: var(--text-3); cursor: pointer;
 }
-.queue-btn:hover { background: var(--surface-2); color: var(--text); }
+.queue-btn:hover { background: var(--q-soft); color: var(--text); }
 .queue-btn.del:hover { background: var(--err-soft); color: var(--err); }
 .queue-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .s-badge.run.bg .spin { border-color: var(--text-3); border-right-color: transparent; }

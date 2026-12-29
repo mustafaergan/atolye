@@ -274,10 +274,14 @@ const kuralNotu = (kurallar = [], isciler = []) => {
 
 /** Kullanıcının mesajıyla birlikte master'a giden gizli not */
 export function masterNote({ isciler, tur, gorev, asamali = false, kurallar = [] }) {
+  // Master'ın oturumu salt okunur (Ask) olabilir: o kipin kendi notu "değişiklik gerekiyorsa kullanıcıya Agent kipine
+  // geçmesini söyle" der. Gerçek motor küçük bir işte buna uyup plan yazmadan duruyordu; dosya değiştirebilen işçi
+  // varken iş ona dağıtılmalı.
+  const yazarVar = isciler.some((w) => w.yazar);
   return [
     `This session runs in Atölye's orchestration mode and you are the master agent. You can hand parts of the user's request to worker agents: each task runs in a session of its own on the worker you choose, and only the worker's final report comes back to you. You then check the results and either write the final answer or plan another round (at most ${tur} round${tur === 1 ? '' : 's'}).`,
     `Workers you can use:\n${isciSatirlari(isciler)}`,
-    'How to decide: if the request is a simple question or a small job, answer or do it yourself and write no plan. Otherwise delegate: you may first look around (read files) to plan well, then say in one to three sentences how you are dividing the work and end your reply with the plan. Do not do the delegated work yourself in this turn, and do not ask the user whether to go ahead: Atölye shows your plan to the user, who approves or edits it before any worker starts.',
+    `How to decide: if the request is a simple question or a small job that you can finish yourself in this session, answer or do it and write no plan.${yazarVar ? ' If the job needs something you may not do in this session (for example changing files or running commands while the session is read-only), do not stop at describing it and do not tell the user to switch modes, whatever another note says: delegate that work to a worker that may change files, as a task with "work": "agent".' : ''} Otherwise delegate: you may first look around (read files) to plan well, then say in one to three sentences how you are dividing the work and end your reply with the plan. Do not do the delegated work yourself in this turn, and do not ask the user whether to go ahead: Atölye shows your plan to the user, who approves or edits it before any worker starts.`,
     planBicimi(gorev, asamali),
     kuralNotu(kurallar, isciler),
   ].filter(Boolean).join('\n\n');
