@@ -18,6 +18,8 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from './gomulu/ws/wrapper.mjs'; // node_modules değil: bkz. scripts/gomulu.mjs
+import { terminaller, kosuNotu } from './terminal.js';
+import { tarayici, publishGate as tarayiciKapisi, gateRequest as tarayiciIstegi } from './tarayici.js';
 import {
   listSessions,
   getSessionMessages,
@@ -35,7 +37,8 @@ import { flowDraft, flowRevise } from './akis-taslak.js';
 import { createSplitRunner, splitDraft } from './bolme.js';
 import { cozumle, createOrchestrator, SORUN_METNI } from './orkestra.js';
 import { hazirYapilar, orkestraTaslak, ornekPlan } from './orkestra-taslak.js';
-import { LOCAL_ONLY_SERVICES } from './atlassian.js';
+import { LOCAL_ONLY_SERVICES, localOnlyLinks } from './atlassian.js';
+import * as apiler from './api-baglantilari.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
 import { applyUpdate, checkUpdate, clearRolledBack, previousVersion } from './update.js';
@@ -98,6 +101,11 @@ const WS_MAX_PAYLOAD = base64Size(MAX_SEND_FILES * MAX_FILE_BYTES) + 64 * 1024 *
 const TEACH_BODY_LIMIT = base64Size(commands.MAX_DOC_FILES * MAX_FILE_BYTES) + 1024 * 1024;
 
 let tomcatExitHook = false;
+let terminalExitHook = false;
+// Terminalde "Çalıştır" ile başlatılan komut bittiğinde oturum meşgulse çıktı en fazla bu kadar bekletilir
+const KOSU_BEKLEME_MS = 10 * 60 * 1000;
+const KOSU_YOKLAMA_MS = 2000;
+const KARE_TAMPON = 1.5 * 1024 * 1024; // tarayıcı görüntüsü: soketin gönderme kuyruğu bunu aşarsa aradaki kareler atlanır
 
 export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   await fs.mkdir(GENERAL_DIR, { recursive: true });
@@ -111,6 +119,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Chrome eklentisinin iç kapısı: adres ve bu çalışmaya özgü anahtar ortama yazılır, bütün oturumlara geçer (bkz. chrome.js)
   chrome.publishGate(port);
   chrome.setEnabledCheck(() => integrations.chromeEnabled());
+  // Atölye'nin kendi tarayıcısının iç kapısı; Atölye'nin portu da bildirilir ki o tarayıcıda Atölye'nin kendisi açılamasın
+  tarayiciKapisi(port);
   // Eski sürümle eklenmiş skill'ler Copilot'un klasörüne de kopyalanır (bkz. settings.js syncSkills)
   try { const n = settings.syncSkills(); if (n) console.log(`[ayarlar] ${n} skill Copilot klasörüne kopyalandı`); } catch (err) { console.error(`[ayarlar] skill eşitlenemedi: ${err?.message || err}`); }
   const app = express();
@@ -170,7 +180,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   const flowRunner = createFlowRunner({
     manager,
     store,
-    localOnly: LOCAL_ONLY_SERVICES,
+    localOnly: localOnlyLinks,
     general: (cwd) => samePath(cwd, GENERAL_DIR),
     canRun: async (step, run) => {
       if (samePath(run.cwd, GENERAL_DIR)) await fs.mkdir(GENERAL_DIR, { recursive: true });
@@ -185,7 +195,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Alt ajanlara bölme (bkz. bolme.js): alt görevler aynı anda, her biri kendi oturumunda çalışır; bitince sonuçlar ana
   // oturuma gönderilir. Her alt görev başlamadan önce motoru ve klasörü denetlenir.
   // Yalnızca yerel oturumlara sunulan bir bağlantı (Outlook, Teams, veritabanı…) açık mı: o veri buluta çıkmamalı
-  const yerelVeriAcik = () => LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected);
+  const yerelVeriAcik = () => apiler.localOnlyIds().length > 0 || LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected);
   const splitRunner = createSplitRunner({
     manager,
     store,
@@ -256,6 +266,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     },
   });
   const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive() && !splitRunner.isActive() && !orchestrator.isActive()
+    && !terminaller.aktif() // terminalde süren komut: sunucu yeniden başlarsa yarıda kalır
+    && !tarayici.mesgul() // yapay zekânın tarayıcıda süren işlemi
     && !repo.activeClones().length && !depoKuyrugu.calisiyorMu(); // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
   // Store paketini Store günceller: Atölye kendi güncellemesini denetlemez ve kurmaz (bkz. dagitim.js)
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT || storeMu()
@@ -321,6 +333,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   app.use('/vendor/marked', express.static(path.join(ROOT, 'node_modules/marked/lib')));
   app.use('/vendor/dompurify', express.static(path.join(ROOT, 'src/gomulu/dompurify')));
+  // Terminalin arayüzü (xterm.js): bölme ilk açıldığında yüklenir. node-pty'nin klasörü sunulmaz.
+  app.use('/vendor/xterm', express.static(path.join(ROOT, 'src/gomulu/@xterm/xterm')));
+  app.use('/vendor/xterm-fit', express.static(path.join(ROOT, 'src/gomulu/@xterm/addon-fit/lib')));
 
   const wrap = (fn) => (req, res) =>
     fn(req, res).catch((err) => {
@@ -552,6 +567,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'katalog-giris-yok': msg(lang, 'Bu ajan için giriş komutu tanımlı değil'),
     'katalog-terminal-yok': msg(lang, 'Bu işletim sisteminde terminal penceresi buradan açılamıyor. Bir terminalde şunu çalıştırın: {detail}', { detail: err.detail || '' }),
     'mcp-bad-file': msg(lang, 'Bağlantı ayar dosyası okunamadı, değiştirilmedi: {detail}', { detail: err.detail || '' }),
+    'mcp-paste-empty': msg(lang, 'Yapılandırmayı yapıştırın'),
+    'mcp-paste-unknown': msg(lang, 'Burada bir MCP sunucusu bulunamadı. JSON yapılandırmasını, sunucunun adresini ya da onu başlatan komutu yapıştırın.'),
+    'mcp-paste-sse': msg(lang, 'Bu yapılandırma eski SSE yöntemini kullanıyor. Aynı aracın HTTP (HTTP Stream) ya da stdio yapılandırmasını kopyalayın.'),
     'mcp-bad-name': msg(lang, 'Sunucu adı 1-40 karakter olmalı; yalnızca harf, rakam, - ve _ kullanılabilir'),
     'mcp-reserved': msg(lang, '"{detail}" adı Atölye\'nin kendi bağlantılarına ayrılmış; başka bir ad seçin', { detail: err.detail || '' }),
     'mcp-bad-scope': msg(lang, 'Klasörün tam yolunu yazın ya da seçin'),
@@ -646,6 +664,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   app.post('/api/settings/mcp-sunuculari/remove', guard(async (req) => { const st = mcpSunuculari.remove(req.body || {}); console.log(`[ayarlar] MCP sunucusu kaldırıldı: ${req.body?.name}`); return { ok: true, status: st }; }));
   app.post('/api/settings/mcp-sunuculari/enabled', guard(async (req) => { const st = mcpSunuculari.setEnabled(req.body || {}); console.log(`[ayarlar] MCP sunucusu ${req.body?.enabled ? 'açıldı' : 'kapatıldı'}: ${req.body?.name}`); return { ok: true, status: st }; }));
+  // Yapıştırılan yapılandırmadan form taslağı çıkarır: hiçbir şey kaydedilmez, çalıştırılmaz, log'a yazılmaz
+  app.post('/api/settings/mcp-sunuculari/oku', guard(async (req) => ({ ok: true, ...mcpSunuculari.parseConfig(req.body?.text) })));
   // Klasördeki .mcp.json sunucuları: Copilot'a ve eklenen motorlara yalnızca onaylananlar verilir
   app.get('/api/settings/mcp-sunuculari/proje', guard(async (req) => ({ ok: true, status: mcpSunuculari.projectServers(String(req.query.dir || '')) })));
   app.post('/api/settings/mcp-sunuculari/proje', guard(async (req) => {
@@ -779,6 +799,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     try { scheduler.stop(); } catch { /* kapanırken önemsiz */ }
     for (const e of [...manager.entries.values()]) { try { manager.close(e); } catch { /* kapanırken önemsiz */ } }
     for (const c of wss.clients) { try { c.terminate(); } catch { /* kapanırken önemsiz */ } }
+    try { terminaller.hepsiniKapat(); } catch { /* kapanırken önemsiz */ }
+    try { tarayici.hepsiniKapat(); } catch { /* kapanırken önemsiz */ }
     let bitti = false;
     const bitir = () => {
       if (bitti) return;
@@ -975,6 +997,26 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (err.code === 'conn-name-exists') return msg(lang, '"{detail}" adlı bir bağlantı zaten var; başka bir ad yazın', { detail: err.detail });
     if (err.code === 'conn-too-many') return msg(lang, 'Bu türden en fazla 20 bağlantı eklenebilir');
     if (err.code === 'no-token') return msg(lang, 'API anahtarı gerekli');
+    // Kılavuzla eklenen API'ler (bkz. api-baglantilari.js)
+    if (err.code === 'api-empty') return msg(lang, 'Kılavuz boş görünüyor');
+    if (err.code === 'api-too-big') return msg(lang, 'Kılavuz 15 MB\'tan büyük; yalnızca API bölümünü verin');
+    if (err.code === 'api-unreadable') return msg(lang, 'Bu dosyadan metin okunamadı (taranmış ya da şifreli olabilir). Metni kopyalayıp yapıştırmayı deneyin.');
+    if (err.code === 'api-bad-yaml') return msg(lang, 'Kılavuz OpenAPI\'ye benziyor ama biçimi bozuk: {detail}', { detail: err.detail });
+    if (err.code === 'api-no-guide') return msg(lang, 'Burada okunabilir bir API kılavuzu bulunamadı');
+    if (err.code === 'api-no-ops') return msg(lang, 'Kılavuz okundu ama içinde hiç işlem (yol) yok');
+    if (err.code === 'api-wsdl') return msg(lang, 'Bu bir SOAP servisi tanımı (WSDL); şimdilik yalnızca REST API\'ler ekleniyor');
+    if (err.code === 'api-unreachable') return msg(lang, 'Kılavuzun adresine ulaşılamadı: {detail}', { detail: err.detail });
+    if (err.code === 'api-guide-http') return msg(lang, 'Kılavuzun adresi HTTP {detail} yanıtı verdi. Sayfa giriş istiyorsa dosyayı indirip buraya bırakın.', { detail: err.detail });
+    if (err.code === 'api-page-empty') return msg(lang, 'Sayfada okunabilir bir API kılavuzu bulunamadı. OpenAPI (JSON ya da YAML) dosyasının adresini yazın ya da dosyayı indirip buraya bırakın.');
+    if (err.code === 'api-draft-gone') return msg(lang, 'Okunan kılavuzun süresi doldu; kılavuzu yeniden verin');
+    if (err.code === 'api-no-name') return msg(lang, 'API\'ye bir ad yazın');
+    if (err.code === 'api-too-many') return msg(lang, 'En fazla 50 API eklenebilir');
+    if (err.code === 'api-bad-header') return msg(lang, 'Ek başlık anlaşılamadı ya da kullanılamaz: {detail} (her satıra "Ad: değer" yazın)', { detail: err.detail });
+    if (err.code === 'api-no-secret') return err.detail === 'basic' ? msg(lang, 'Parola gerekli') : err.detail === 'oauth' ? msg(lang, 'Gizli anahtar (client secret) gerekli') : msg(lang, 'API anahtarı gerekli');
+    if (err.code === 'api-bad-secret') return msg(lang, 'Anahtar tek satır olmalı');
+    if (err.code === 'api-no-user') return msg(lang, 'Kullanıcı adı ya da istemci kimliği gerekli');
+    if (err.code === 'api-no-key-name') return msg(lang, 'Anahtarın gönderileceği alanın adını yazın (ör. X-API-Key)');
+    if (err.code === 'api-no-token-url') return msg(lang, 'Belirteç adresini (token URL) yazın');
     if (err.code === 'bad-bucket') return msg(lang, 'Geçerli bir bucket adı girin (harf, rakam, nokta ve tire)');
     if (err.code === 'bad-root') return msg(lang, 'Kök klasör ".." ya da "." içeremez');
     if (err.code === 's3-keys') return msg(lang, 'Erişim anahtarı (Access Key ID) ve gizli anahtar (Secret Access Key) gerekli');
@@ -982,6 +1024,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   };
   app.get('/api/integrations', wrap(async (_req, res) => {
     const st = integrations.status();
+    // Kullanıcının MCP sunucuları (değersiz; yalnızca adları). Ayar dosyası bozuksa diğer bağlantılar yine görünür
+    try { st.mcps = mcpSunuculari.list().servers; } catch { st.mcps = []; }
     // Tarayıcı bağlantısı kuruluysa Playwright kütüphanesinin yeri de bildirilir (betikle kullanım için)
     if (st.services.tarayici?.connected) {
       const mcp = await installedMcp();
@@ -1219,6 +1263,17 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (r.status === 200) console.log(`[bağlantı] chrome ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : `tamam (${r.body.text.length} karakter${r.body.image ? ', görsel' : ''})`}`);
     res.status(r.status).json(r.body);
   }));
+  // Atölye'nin kendi tarayıcısı (bkz. tarayici.js): yapay zekânın ictarayici_* araçları buraya gelir. Kullanıcı yapay zekânın
+  // kullanımını sonradan kapattıysa açık oturumun elindeki araç çalışmaz; yapay zekâ nedenini okur.
+  app.post('/ic/ictarayici', wrap(async (req, res) => {
+    if (!integrations.icTarayiciEnabled()) {
+      res.json({ error: 'Kullanıcı yapay zekânın Atölye tarayıcısını kullanmasını kapatmış (sağ bölme > Tarayıcı). Araç kullanılamaz; gerekiyorsa kullanıcıdan oradan açmasını isteyin.' });
+      return;
+    }
+    const r = await tarayiciIstegi(req.headers.authorization, req.body);
+    if (r.status === 200) console.log(`[tarayıcı] araç ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : `tamam (${r.body.text.length} karakter${r.body.image ? ', görsel' : ''})`}`);
+    res.status(r.status).json(r.body);
+  }));
   // Tempo (timesheet): Jira bağlantısını kullanır; burada yalnızca açılır/kapatılır ve kullanıcının kuralları kaydedilir
   app.post('/api/tempo', wrap(async (req, res) => {
     const st = integrations.setTempo(true, typeof req.body?.notes === 'string' ? req.body.notes : undefined);
@@ -1226,6 +1281,23 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json(st);
   }));
   app.delete('/api/tempo', wrap(async (_req, res) => { console.log('[bağlantı] tempo kapatıldı'); res.json(integrations.setTempo(false)); }));
+  // Kılavuzla eklenen API'ler: önce kılavuz okunur (taslak), kullanıcı gözden geçirip kaydeder. Anahtarlar geri gönderilmez.
+  const apiRoute = (fn) => wrap(async (req, res) => {
+    try { res.json(await fn(req)); } catch (err) { res.status(400).json({ error: integrationError(req.query.lang, err) }); }
+  });
+  app.post('/api/apiler/oku', apiRoute(async (req) => {
+    const d = await apiler.readGuide(req.body || {});
+    console.log(`[bağlantı] API kılavuzu okundu: ${d.kind}, ${d.ops.length} işlem`);
+    return d;
+  }));
+  app.get('/api/apiler/:id', apiRoute((req) => apiler.detail(req.params.id)));
+  app.post('/api/apiler', apiRoute((req) => { const st = integrations.saveApi(req.body); console.log(`[bağlantı] API kaydedildi: ${st.saved}`); return st; }));
+  app.delete('/api/apiler/:id', apiRoute((req) => { const st = integrations.removeApi(req.params.id); console.log(`[bağlantı] API kaldırıldı: ${req.params.id}`); return st; }));
+  app.post('/api/apiler/:id/sina', apiRoute(async (req) => {
+    const r = await apiler.test(req.params.id);
+    console.log(`[bağlantı] API sınaması ${req.params.id}: ${r.ok ? `ulaşıldı (HTTP ${r.status})` : r.error || `HTTP ${r.status}`}`);
+    return r;
+  }));
   app.post('/api/integrations/:service', wrap(async (req, res) => {
     try {
       const st = integrations.save(req.params.service, req.body || {});
@@ -1318,7 +1390,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (!previous && store.flows().length >= MAX_FLOWS) return res.status(400).json({ ok: false, error: 'too-many' });
     let flow;
     try {
-      flow = cleanFlow(req.body || {}, previous, { localOnly: LOCAL_ONLY_SERVICES });
+      flow = cleanFlow(req.body || {}, previous, { localOnly: localOnlyLinks });
     } catch (err) {
       return res.status(400).json({ ok: false, ...flowProblem(err) });
     }
@@ -1621,6 +1693,36 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
   });
 
+  // Sunucu kapanırken açık terminaller ve içlerinde çalışan programlar da kapanır (eşzamanlı olmalı: "exit" beklemez)
+  if (!terminalExitHook) {
+    terminalExitHook = true;
+    process.on('exit', () => { terminaller.hepsiniKapat(); tarayici.hepsiniKapat(); });
+  }
+  // "Çalıştır" ile başlatılan komut bitince çıktısı o oturuma gider: kullanıcı balonunda kısa bir satır görünür, çıktı
+  // yalnızca yapay zekânın gördüğü gizli nottadır. Oturum o an çalışıyorsa turun bitmesi beklenir; oturum kapanmışsa
+  // çıktı terminalde durur (yapay zekâ ReadTerminal ile okuyabilir).
+  const kosuGonder = (kosu, bekledi = 0) => {
+    const a = kosu.anahtar;
+    if (!a || (!a.liveId && !a.sessionId)) return;
+    const hedef = manager.find({ liveId: a.liveId, sessionId: a.sessionId });
+    if (!hedef || hedef.agent.closed) return;
+    if (hedef.agent.busy || hedef.agent.ready === false) {
+      if (bekledi >= KOSU_BEKLEME_MS) { console.log('[terminal] oturum meşgul kaldı; komutun çıktısı gönderilmedi'); return; }
+      setTimeout(() => kosuGonder(kosu, bekledi + KOSU_YOKLAMA_MS), KOSU_YOKLAMA_MS).unref?.();
+      return;
+    }
+    const metin = kosu.kod === null || kosu.kod === undefined
+      ? msg(a.lang, 'Terminalde çalıştırdım: {komut}', { komut: kosu.komut })
+      : msg(a.lang, 'Terminalde çalıştırdım: {komut} (çıkış kodu {kod})', { komut: kosu.komut, kod: kosu.kod });
+    try {
+      manager.send(hedef, metin, [], a.lang, [], undefined, '', kosuNotu(kosu));
+      console.log(`[terminal] komutun çıktısı oturuma gönderildi (çıkış kodu ${kosu.kod ?? '?'})`);
+    } catch (err) {
+      console.warn(`[terminal] komutun çıktısı gönderilemedi: ${String(err?.message || err).slice(0, 200)}`);
+    }
+  };
+  terminaller.onOlay((o) => { if (o.type === 'terminal_kosu') kosuGonder(o.kosu); });
+
   wss.on('connection', (ws) => {
     // Bu bağlantının o an izlediği oturum. Bağlantı kapansa da oturum çalışmaya devam eder.
     let entry = null;
@@ -1636,6 +1738,149 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Başka bir sekmede proje eklenince/kaldırılınca bu sekme de güncellensin
     const stopState = store.onChange((state) => emit({ type: 'state', state }));
     emit({ type: 'live', sessions: manager.list() });
+    // Terminal: çıktı yalnızca o terminale bağlanan sekmeye gider; durum ve kapanış bütün sekmelere (sekme listesi için)
+    const bagliTerminaller = new Set();
+    const stopTerminal = terminaller.onOlay((o) => {
+      if (o.type === 'terminal_veri') { if (bagliTerminaller.has(o.id)) emit(o); return; }
+      if (o.type === 'terminal_kapandi') { bagliTerminaller.delete(o.id); emit(o); return; }
+      if (o.type === 'terminal_durum') emit(o);
+    });
+    const terminalBagla = (id) => {
+      const b = terminaller.bagla(id);
+      if (!b) { emit({ type: 'terminal_kapandi', id }); return; }
+      bagliTerminaller.add(id);
+      emit({ type: 'terminal_acildi', terminal: b.terminal, veri: b.veri });
+    };
+    // Terminal istekleri oturumdan bağımsızdır; hataları "error" olayıyla gitmez (o olay süren turu bitmiş gösterir)
+    const terminalIstek = async (m) => {
+      try {
+        switch (m.type) {
+          case 'terminal_liste': {
+            const d = await terminaller.durum();
+            emit({ type: 'terminal_liste', var: d.var, kabuklar: d.kabuklar, terminaller: terminaller.liste() });
+            return;
+          }
+          case 'terminal_ac': {
+            await pathiYenile({ enAzMs: PATH_YENILEME_MS });
+            const t = await terminaller.ac({ cwd: m.cwd, tur: m.tur, cols: m.cols, rows: m.rows });
+            terminalBagla(t.id);
+            return;
+          }
+          case 'terminal_bagla':
+            terminalBagla(String(m.id || ''));
+            return;
+          case 'terminal_yaz':
+            terminaller.yaz(m.id, m.veri);
+            return;
+          case 'terminal_boyut':
+            terminaller.boyut(m.id, m.cols, m.rows);
+            return;
+          case 'terminal_kapat':
+            terminaller.kapat(m.id);
+            return;
+          case 'terminal_calistir': {
+            await pathiYenile({ enAzMs: PATH_YENILEME_MS });
+            // Çıktının gideceği oturum: düğmeye basıldığı anda bu sekmede açık olan
+            const anahtar = entry && !entry.agent.closed ? { liveId: entry.liveId, sessionId: entry.agent.sessionId || null, lang } : null;
+            const r = await terminaller.calistir({ cwd: m.cwd, komut: m.komut, tur: m.tur, cols: m.cols, rows: m.rows, anahtar });
+            if (!bagliTerminaller.has(r.terminal.id)) terminalBagla(r.terminal.id);
+            emit({ type: 'terminal_calisti', terminal: r.terminal, izleme: r.izleme, oturum: Boolean(anahtar) });
+            return;
+          }
+        }
+      } catch (err) {
+        emit({ type: 'terminal_hata', message: msg(lang, String(err?.message || err), err?.vars) });
+      }
+    };
+
+    // Atölye tarayıcısı (bkz. tarayici.js): görüntü ve seçim listesi yalnızca tarayıcıyı izleyen sekmeye gider, durum
+    // bütün sekmelere. Fare ve klavye yalnızca izleyen sekmeden kabul edilir.
+    let tarayiciIzliyor = false;
+    let bekleyenKare = null;
+    let kareZamani = null;
+    // Durumdaki hata metni bu sekmenin diline çevrilir
+    const durumCevir = (d) => ({ ...d, hata: d.hata ? msg(lang, d.hata) : '' });
+    const tarayiciDurumu = () => ({ type: 'tarayici_durum', durum: durumCevir(tarayici.durum()), yz: integrations.icTarayiciEnabled() });
+    // Yavaş bağlantıda kareler birikmesin: soket doluyken yalnızca en son kare bekletilir
+    const kareGonder = (o) => {
+      if (ws.readyState !== ws.OPEN || !tarayiciIzliyor) return;
+      if (ws.bufferedAmount <= KARE_TAMPON) { bekleyenKare = null; emit(o); return; }
+      bekleyenKare = o;
+      if (kareZamani) return;
+      kareZamani = setTimeout(() => { kareZamani = null; const k = bekleyenKare; bekleyenKare = null; if (k) kareGonder(k); }, 60);
+    };
+    const stopTarayici = tarayici.onOlay((o) => {
+      if (o.type === 'tarayici_durum') { emit({ ...o, durum: durumCevir(o.durum), yz: integrations.icTarayiciEnabled() }); return; }
+      if (!tarayiciIzliyor) return;
+      if (o.type === 'tarayici_kare') kareGonder(o);
+      else if (o.type === 'tarayici_bilgi') emit({ type: 'tarayici_bilgi', message: o.kod === 'indirme' ? msg(lang, 'İndirme engellendi: {ad}', { ad: o.ad }) : msg(lang, 'Bu tarayıcıda dosya seçilemiyor.') });
+      else emit(o);
+    });
+    const tarayiciBirak = () => {
+      if (!tarayiciIzliyor) return;
+      tarayiciIzliyor = false;
+      bekleyenKare = null;
+      tarayici.birak();
+    };
+    const tarayiciIstek = async (m) => {
+      try {
+        switch (m.type) {
+          case 'tarayici_durum':
+            emit(tarayiciDurumu());
+            return;
+          case 'tarayici_ac': {
+            const boyut = { w: m.w, h: m.h, dpr: m.dpr };
+            if (tarayiciIzliyor) {
+              // Bu sekme zaten izliyor: tarayıcı bu arada kapandıysa (kullanıcı kapattı ya da kendiliğinden kapandı) yeniden açılır
+              await tarayici.baslat();
+              await tarayici.boyut(boyut);
+            } else {
+              tarayiciIzliyor = true;
+              try {
+                const kare = await tarayici.izle(boyut);
+                if (kare) kareGonder(kare);
+              } catch (err) {
+                tarayiciIzliyor = false;
+                throw err;
+              }
+            }
+            emit(tarayiciDurumu());
+            return;
+          }
+          case 'tarayici_birak':
+            tarayiciBirak();
+            return;
+          case 'tarayici_kapat':
+            await tarayici.kapat();
+            return;
+          case 'tarayici_yz': {
+            integrations.setIcTarayici(Boolean(m.acik));
+            console.log(`[tarayıcı] yapay zekânın kullanımı ${m.acik ? 'açıldı' : 'kapatıldı'}`);
+            // Öbür sekmeler de düğmenin yeni hâlini görsün: yönetici durumu yeniden yayar, her sekme kendi diliyle iletir
+            tarayici.durumYay();
+            return;
+          }
+          default:
+        }
+        // Bundan sonrakiler sayfayı sürer: yalnızca tarayıcıyı izleyen sekmeden
+        if (!tarayiciIzliyor) return;
+        switch (m.type) {
+          case 'tarayici_git': await tarayici.git(String(m.url || '').slice(0, 4000)); return;
+          case 'tarayici_gezin': if (['geri', 'ileri', 'yenile', 'dur'].includes(m.yon)) await tarayici.gezin(m.yon); return;
+          case 'tarayici_fare': tarayici.fare(m); return;
+          case 'tarayici_tus': tarayici.tus(m); return;
+          case 'tarayici_metin': tarayici.metin(m.metin); return;
+          case 'tarayici_boyut': await tarayici.boyut({ w: m.w, h: m.h, dpr: m.dpr }); return;
+          case 'tarayici_sayfa': if (m.kapat) await tarayici.sayfaKapat(String(m.id || '')); else tarayici.sayfaSec(String(m.id || '')); return;
+          case 'tarayici_yeni': await tarayici.yeniSayfa(); return;
+          case 'tarayici_secim': await tarayici.secimYap(Number.isInteger(m.i) ? m.i : -1); return;
+          case 'tarayici_iletisim': await tarayici.iletisimYanit({ kabul: m.kabul !== false, metin: m.metin }); return;
+          default:
+        }
+      } catch (err) {
+        emit({ type: 'tarayici_hata', message: msg(lang, String(err?.message || err), err?.vars) });
+      }
+    };
 
     const detach = () => {
       unsubscribe?.();
@@ -1838,6 +2083,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       // Geçerli JSON ama nesne değil (ör. null): alanı okunurken fırlayan hata sunucuyu kapatmasın
       if (!m || typeof m !== 'object') return;
       const onError = (err) => emit({ type: 'error', message: String(err?.message || err), ...(err?.install ? { install: err.install } : {}) });
+      if (typeof m.type === 'string' && m.type.startsWith('terminal_')) { terminalIstek(m); return; }
+      if (typeof m.type === 'string' && m.type.startsWith('tarayici_')) { tarayiciIstek(m); return; }
       if (m.type === 'send') chain = chain.then(() => handle(m)).catch(onError);
       else handle(m).catch(onError);
     });
@@ -1845,6 +2092,10 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     ws.on('close', () => {
       stopLive();
       stopState();
+      stopTerminal();
+      stopTarayici();
+      clearTimeout(kareZamani);
+      tarayiciBirak();
       detach();
     });
   });

@@ -288,7 +288,9 @@ const kurulum = (hedef) => BOM + [
 // Kod ve kütüphaneler ikisinde de aynıdır. Hafif paket tek zip'tir (Node.js yok, iki sistemde de kurulur).
 const WIN_ONLY = ['runtime', 'Kur.bat', 'Kur-konsol.bat', 'Kaldir.bat'];
 const MAC_ONLY = ['runtime-mac', 'Kur.command'];
-const MAC_EXEC = ['Atolye/Kur.command', 'Atolye/atolye.sh', 'Atolye/runtime-mac/arm64/node', 'Atolye/runtime-mac/x64/node'];
+// spawn-helper: terminalin (node-pty) Mac'te kabuğu başlatan yardımcı programı; çalıştırılabilir olmalıdır
+const MAC_EXEC = ['Atolye/Kur.command', 'Atolye/atolye.sh', 'Atolye/runtime-mac/arm64/node', 'Atolye/runtime-mac/x64/node',
+  'Atolye/src/gomulu/node-pty/prebuilds/darwin-arm64/spawn-helper', 'Atolye/src/gomulu/node-pty/prebuilds/darwin-x64/spawn-helper'];
 const targets = full
   ? [
     { file: path.join(dist, `${name}-windows.zip`), hedef: 'windows', exclude: MAC_ONLY },

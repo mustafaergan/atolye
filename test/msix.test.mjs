@@ -10,7 +10,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { APP_FILES, fillManifest, msixVersion, pakettenHaric } from '../paket/derle.mjs';
+import { collectLicenses, forbiddenLicenses } from '../paket/lisanslar.mjs';
 
 const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
 
@@ -42,6 +44,11 @@ test('pakete kurulum betikleri ve olağan kurulumun penceresi girmez', () => {
   assert.equal(pakettenHaric('src\\masaustu\\webview2\\WebView2Loader.dll'), true);
   assert.equal(pakettenHaric('src/masaustuX.js'), false);
   assert.equal(pakettenHaric('src/server.js'), false);
+  // Terminalin macOS dosyaları Store paketine (yalnızca Windows x64) girmez; Windows dosyaları girer
+  assert.equal(pakettenHaric('src/gomulu/node-pty/prebuilds/darwin-arm64/pty.node'), true);
+  assert.equal(pakettenHaric('src/gomulu/node-pty/prebuilds/darwin-x64/spawn-helper'), true);
+  assert.equal(pakettenHaric('src/gomulu/node-pty/prebuilds/win32-x64/conpty.node'), false);
+  assert.equal(pakettenHaric('src/gomulu/node-pty/lib/index.js'), false);
   // Atölye'nin hiçbir modülü olağan kurulumun pencere klasörüne başvurmaz (pakette yok)
   for (const f of fs.readdirSync(new URL('../src/', import.meta.url))) {
     if (f.endsWith('.js') || f.endsWith('.mjs')) assert.doesNotMatch(read(`../src/${f}`), /['"`/\\]masaustu[/\\]/, `${f} src/masaustu'ya başvuruyor`);
@@ -84,4 +91,13 @@ test('Store güncellemesi: sayfanın iletileri ve başlatıcının sonuçları i
   // Sunucu, indirme bitip onay alındıktan sonra kapatılır
   const govde = cs.slice(cs.indexOf('async Task Guncelle('));
   assert.ok(govde.indexOf('StoreGuncelleme.Indir()') < govde.indexOf('Sunucu.Durdur') && govde.indexOf('Sunucu.Durdur') < govde.indexOf('StoreGuncelleme.Kur()'));
+});
+
+test('depoyla gelen kütüphaneler (src/gomulu) lisans denetiminden geçer ve bildirim listesine girer', () => {
+  const liste = collectLicenses(fileURLToPath(new URL('../src/gomulu', import.meta.url)));
+  assert.deepEqual(liste.map((p) => p.name), ['@xterm/addon-fit', '@xterm/headless', '@xterm/xterm', 'dompurify', 'js-yaml', 'node-pty', 'ws']);
+  assert.deepEqual(forbiddenLicenses(liste), []);
+  for (const p of liste) assert.ok(p.licenseText.trim().length > 200, `${p.name}: lisans metni yok`);
+  // Derleme betiği bu klasörü de tarar
+  assert.match(read('../paket/derle.mjs'), /collectLicenses\(path\.join\(APP, 'src', 'gomulu'\)\)/);
 });

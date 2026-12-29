@@ -217,6 +217,15 @@ export function parseCustomHeaders(text) {
   return out;
 }
 
+/**
+ * Bekleme süresinin hata iletisindeki yazılışı: bir saniyeden kısaysa milisaniye, değilse en çok bir ondalıkla saniye.
+ * Süre yanlışlıkla çok küçük verildiyse (ör. milisaniye yerine saniye yazılmış) ileti "0 saniye" demez, değeri gösterir.
+ */
+export function idleText(ms) {
+  if (ms < 1000) return `${Math.round(ms)} milisaniye`;
+  return `${String(Math.round(ms / 100) / 10).replace('.', ',')} saniye`;
+}
+
 export async function createMessage({ baseUrl, token, body, signal, onEvent = () => {}, fetchImpl = fetch, idleMs = IDLE_MS, auth = 'both', headers = {} }) {
   const url = `${String(baseUrl).replace(/\/+$/, '')}/v1/messages`;
   // Bekleme bekçisi: sunucu idleMs boyunca hiç veri göndermezse istek kesilir (takılan yerel sunucu oturumu kilitlemesin)
@@ -225,7 +234,7 @@ export async function createMessage({ baseUrl, token, body, signal, onEvent = ()
   let timer = null;
   const arm = () => { clearTimeout(timer); timer = setTimeout(() => { idleHit = true; idle.abort(); }, idleMs); };
   const sig = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
-  const idleError = () => new ModelError(`Model sunucusu ${Math.round(idleMs / 1000)} saniye yanıt vermedi`, { idle: true });
+  const idleError = () => new ModelError(`Model sunucusu ${idleText(idleMs)} yanıt vermedi`, { idle: true });
   arm();
   try {
     let res;
@@ -256,13 +265,16 @@ export async function createMessage({ baseUrl, token, body, signal, onEvent = ()
     if (!type.includes('text/event-stream')) {
       let text = '';
       let json;
+      // Başlıklar gelip gövde gelmezse bekçi okumayı keser: bu da "yanıt vermedi" hatasıdır. Olduğu gibi bırakılan
+      // AbortError motorda kullanıcının durdurması sayılır; tur hata göstermeden ve yeniden denenmeden biter.
+      const read = (pending) => pending.catch((err) => { throw idleHit ? idleError() : err; });
       if (typeof res.text === 'function') {
-        text = await res.text();
+        text = await read(res.text());
         try { json = JSON.parse(text); } catch {
           // 200 ile gelen ama JSON olmayan gövde: çoğu zaman aradaki proxy ya da ağ geçidinin kendi sayfasıdır
           throw new ModelError(`Model sunucusu beklenen biçimde yanıt vermedi (${type || 'içerik türü yok'}); adres bir proxy ya da ağ geçidi sayfasına gidiyor olabilir: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}`, { body: text });
         }
-      } else json = await res.json();
+      } else json = await read(res.json());
       if (json?.type === 'error') throw new ModelError(json.error?.message || 'Model sunucusu hata döndürdü', { body: text, status: ERROR_STATUS[json.error?.type] });
       return json;
     }

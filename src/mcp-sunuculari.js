@@ -238,6 +238,99 @@ export async function test(body = {}, { cwd = process.cwd(), env = process.env, 
   }
 }
 
+// ---------- Yapıştırılan yapılandırmayı anlama ----------
+/** JSON'daki açıklamaları ve sondaki virgülleri atar (VS Code'un mcp.json dosyası bunlara izin verir); metinlerin içi korunur */
+const relaxed = (t) => t
+  .replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, s) => s || '')
+  .replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, (m, s) => s || '');
+function looseJson(text) {
+  for (const t of [text, `{${text.replace(/,\s*$/, '')}}`]) { // yalnızca "ad": { … } parçası kopyalanmış olabilir
+    try { const v = JSON.parse(relaxed(t)); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch { /* sıradaki */ }
+  }
+  return null;
+}
+const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isServer = (v) => isObj(v) && (typeof v.command === 'string' || typeof v.url === 'string' || typeof v.httpUrl === 'string' || typeof v.serverUrl === 'string');
+/** Doldurulması gereken değer: ${input:x}, <token>, YOUR_TOKEN… (gerçek değer kullanıcıdan istenir) */
+const BLANK = /\$\{[^}]*\}|<[^<>]+>|\bYOUR[_-][A-Z_-]+|\{\{[^}]*\}\}/i;
+const suggestName = (n) => {
+  const s = String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  return isReserved(s) ? `${s}-mcp` : s;
+};
+const textPairs = (o, sep) => Object.entries(isObj(o) ? o : {}).filter(([, v]) => v !== null && typeof v !== 'object').map(([k, v]) => `${k}${sep}${String(v).replace(/[\r\n]+/g, ' ')}`).join('\n');
+
+function draftOf(name, cfg) {
+  const url = cfg.url || cfg.httpUrl || cfg.serverUrl || '';
+  const kind = kindOf({ ...cfg, url, type: ({ 'streamable-http': 'http', streamableHttp: 'http' })[cfg.type] || cfg.type });
+  const pairs2 = kind === 'stdio' ? cfg.env : cfg.headers;
+  const command = kind === 'stdio' ? [cfg.command, ...(Array.isArray(cfg.args) ? cfg.args : [])].filter((a) => typeof a === 'string').map(quote).join(' ') : '';
+  const missing = Object.entries(isObj(pairs2) ? pairs2 : {}).filter(([, v]) => BLANK.test(String(v))).map(([k]) => k);
+  if (BLANK.test(command) || BLANK.test(url)) missing.push(kind === 'stdio' ? 'command' : 'url');
+  return { name: suggestName(name), type: kind, command, url: kind === 'stdio' ? '' : String(url), secrets: textPairs(pairs2, kind === 'stdio' ? '=' : ': '), missing };
+}
+
+/** "claude mcp add …" komutu: [--transport t] [--header h] [-e AD=değer] ad (adres | -- komut) */
+function fromAddCommand(parts) {
+  const cfg = { type: '', env: {}, headers: {} };
+  const rest = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p === '--') { rest.push(...parts.slice(i + 1)); break; }
+    if (rest.length >= 2 && !/^https?:/i.test(rest[1])) { rest.push(p); continue; } // komutun kendi seçenekleri
+    if (p === '-t' || p === '--transport') cfg.type = parts[++i] || '';
+    else if (p === '-s' || p === '--scope') i++;
+    else if (p === '-H' || p === '--header') Object.assign(cfg.headers, parseHeaders(parts[++i]));
+    else if (p === '-e' || p === '--env') Object.assign(cfg.env, parseEnv(parts[++i]));
+    else rest.push(p);
+  }
+  const [name, target, ...args] = rest;
+  if (!name || !target) return null;
+  return /^https?:\/\//i.test(target) ? { name, cfg: { type: cfg.type || 'http', url: target, headers: cfg.headers } } : { name, cfg: { type: 'stdio', command: target, args, env: cfg.env } };
+}
+
+/**
+ * Bir aracın verdiği MCP yapılandırması → form taslakları. Tanınanlar: mcpServers / servers / context_servers içeren JSON
+ * (VS Code'un açıklamalı mcp.json'u dahil), tek sunucunun JSON'u, "claude mcp add" ve "code --add-mcp" komutları, düz adres
+ * ve sunucuyu başlatan komut. Hiçbir şey çalıştırılmaz ve kaydedilmez.
+ */
+export function parseConfig(text) {
+  const t = String(text || '').trim().replace(/^```\w*\s*|\s*```$/g, '').trim();
+  if (!t) throw fail('mcp-paste-empty');
+  if (t.length > 200_000) throw fail('mcp-paste-unknown');
+  let found = [];
+  const json = /^[{"/]/.test(t) ? looseJson(t) : null;
+  if (json) {
+    const pool = [json.mcpServers, json.servers, json.mcp?.servers, json.mcp?.mcpServers, json.context_servers, json['mcp.servers']].find((x) => isObj(x) && Object.values(x).some(isServer));
+    if (pool) found = Object.entries(pool).filter(([, v]) => isServer(v));
+    else if (isServer(json)) found = [[json.name || '', json]];
+    else found = Object.entries(json).filter(([, v]) => isServer(v));
+  } else if (!t.startsWith('{')) {
+    const one = t.replace(/[\\^`][ \t]*\r?\n\s*/g, ' ').split(/\r?\n/)[0].trim();
+    if (/^https?:\/\/\S+$/i.test(one)) {
+      let u;
+      try { u = new URL(one); } catch { throw fail('mcp-bad-url'); }
+      found = [[/^(localhost|[\d.]+|\[.*\])$/.test(u.hostname) ? '' : u.hostname.replace(/^(?:www|mcp|api)\./, '').split('.')[0], { type: /\/sse\/?$/.test(u.pathname) ? 'sse' : 'http', url: one }]];
+    } else {
+      const parts = splitCommand(one);
+      const add = parts.slice(1, 3).join(' ') === 'mcp add' ? fromAddCommand(parts.slice(3)) : null;
+      const vs = parts.indexOf('--add-mcp');
+      if (add) found = [[add.name, add.cfg]];
+      else if (vs > 0) { const raw = /--add-mcp\s+(['"]?)(\{[\s\S]*\})\1/.exec(one)?.[2]; const v = raw && looseJson(raw.replace(/\\"/g, '"')); if (isServer(v)) found = [[v.name || '', v]]; }
+      // Düz metin komut sanılmasın: bilinen bir başlatıcı ya da program yolu olmalı
+      else if (parts.length && (/^(?:npx|uvx|uv|node|python3?|py|docker|podman|deno|bunx?|java|dotnet|pipx|cmd|pwsh|powershell)(?:\.exe|\.cmd)?$/i.test(parts[0]) || /[\\/]|\.(?:exe|cmd|bat|sh|jar)$/i.test(parts[0]))) {
+        const pkg = parts.slice(1).find((p) => !p.startsWith('-') && !/^(?:run|exec|\/c)$/.test(p)) || parts[0];
+        found = [[pkg.split(/[\\/]/).pop().replace(/@[\w.^~-]+$/, '').replace(/\.\w+$/, ''), { type: 'stdio', command: parts[0], args: parts.slice(1) }]];
+      }
+    }
+  }
+  const drafts = found.slice(0, MAX_SERVERS).map(([n, c]) => draftOf(n, c));
+  if (!drafts.length) throw fail('mcp-paste-unknown');
+  // Atölye'nin motoru eski SSE taşımasını bilmez: aynı aracın HTTP seçeneği istenir
+  const ok = drafts.filter((d) => d.type !== 'sse');
+  if (!ok.length) throw fail('mcp-paste-sse');
+  return { servers: ok, sse: drafts.length - ok.length };
+}
+
 // ---------- OAuth girişi (bkz. mcp-oauth.js) ----------
 function httpServer({ name, scope } = {}, env) {
   const hit = find(load(connectionsFile(env)), String(name || ''), String(scope || ''));

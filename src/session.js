@@ -466,7 +466,7 @@ export class AgentSession {
     // Ask / Plan kipinde dosya değiştiren araçlar sorulmadan reddedilir
     if (this.work !== 'agent' && EDIT_TOOLS.has(toolName)) return Promise.resolve({ behavior: 'deny', message: denyMessage(this.work) });
     // Veritabanında değişiklik de yalnızca Agent kipinde yapılır
-    if (this.work !== 'agent' && DB_WRITE_TOOL.test(toolName)) return Promise.resolve({ behavior: 'deny', message: dbWriteDenyMessage(this.work) });
+    if (this.work !== 'agent' && DB_WRITE_TOOL.test(toolName)) return Promise.resolve({ behavior: 'deny', message: dbWriteDenyMessage(this.work, toolName) });
     // Motorun gerekçeyle sorduğu istekler grup onayının ("tüm komutlara / düzenlemelere izin ver") kapsamına girmez:
     // - Yıkıcı olabilecek komut (guarded): her seferinde sorulur, kartında "hep izin ver" sunulmaz.
     // - Çalışma klasörünün dışındaki yol: yalnızca daha önce "bu klasöre hep izin ver" denmiş klasörün içi sorulmaz.

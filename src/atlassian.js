@@ -15,6 +15,7 @@ import { outlook } from './outlook.js';
 import { teamsClient } from './teams-client.js';
 import { chromeClient } from './chrome-client.js';
 import { tomcatClient } from './tomcat-client.js';
+import { tarayiciClient } from './tarayici-client.js';
 import { tempoClient } from './tempo.js';
 import { oracle, postgres } from './database.js';
 import { couchbaseClient, kafka, mongodb, redis } from './veri-kaynaklari.js';
@@ -22,6 +23,7 @@ import { sapClient } from './sap.js';
 import { testClients } from './test-araclari.js';
 import { MULTI, usable } from './ornekler.js';
 import { agFetch } from './ag.js';
+import { apiClient, apiConfigs, localOnlyIds } from './api-baglantilari.js';
 import { s3Client, s3Config } from './s3.js';
 import * as fikirhane from './fikirhane.js';
 import { extractText, MAX_FILE_BYTES, saveAttachments } from './attachments.js';
@@ -37,11 +39,13 @@ function trustSystemCertificates() {
   } catch { /* eski Node */ }
 }
 
-export const SERVICES = ['jira', 'confluence', 'bitbucket', 'graylog', 'jenkins', 'fortify', 'weblogic', 'sonarqube', 'reportportal', 'outlook', 'teams', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'fikirhane', 'chrome', 'tomcat', 'tempo', 's3'];
+export const SERVICES = ['jira', 'confluence', 'bitbucket', 'graylog', 'jenkins', 'fortify', 'weblogic', 'sonarqube', 'reportportal', 'outlook', 'teams', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'fikirhane', 'chrome', 'tomcat', 'tempo', 's3', 'api', 'ictarayici'];
 export const envKey = (service, field) => `${service.toUpperCase()}_${field.toUpperCase()}`;
 
 /** Yalnızca yerel LLM oturumlarında (ATOLYE_YEREL_OTURUM=1) sunulan bağlantılar */
 export const LOCAL_ONLY_SERVICES = ['outlook', 'teams', 'tempo', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap'];
+/** Aynısı, kullanıcının "yalnızca yerel model" işaretlediği API'lerle birlikte; her okunuşta güncel listeyi verir */
+export const localOnlyLinks = { *[Symbol.iterator]() { yield* LOCAL_ONLY_SERVICES; yield* localOnlyIds(); } };
 /** Kullanıcının arayüzden yaptığı işler (sınama, veri getirme) için: yerel oturum işaretli ortam */
 export const asLocal = (env) => ({ ...env, ATOLYE_YEREL_OTURUM: '1' });
 
@@ -85,6 +89,12 @@ export function configFromEnv(service, env = process.env) {
     return env.CHROME_ENABLED === '1' && env.ATOLYE_CHROME_URL && env.ATOLYE_CHROME_ANAHTAR
       ? { url: env.ATOLYE_CHROME_URL, token: env.ATOLYE_CHROME_ANAHTAR, email: '' } : null;
   }
+  // Atölye'nin kendi tarayıcısı (sağ bölmedeki Tarayıcı sekmesi; bkz. tarayici.js): ayar dosyasında yalnızca "yapay zekâ
+  // kullanabilir" bilgisi durur; iç kapının adresi ve anahtarı Atölye sunucusunun ortamından gelir.
+  if (service === 'ictarayici') {
+    return env.ICTARAYICI_ENABLED === '1' && env.ATOLYE_ICTARAYICI_URL && env.ATOLYE_ICTARAYICI_ANAHTAR
+      ? { url: env.ATOLYE_ICTARAYICI_URL, token: env.ATOLYE_ICTARAYICI_ANAHTAR, email: '' } : null;
+  }
   // Uygulama sunucusu (Tomcat): ayar dosyasında yalnızca açık/kapalı; iç adres ve anahtar Atölye sunucusunun ortamından
   // gelir (bkz. tomcat.js publishGate). Atölye'nin kendi içinden çağrılırken env kayıtlı ayardır, adres process.env'dedir.
   if (service === 'tomcat') {
@@ -115,6 +125,7 @@ const toConfig = (r) => ({ url: r.url.replace(/\/+$/, ''), token: r.token, email
  * bir kayıt döner. Yalnızca yerel oturumda sunulan türler, oturum işareti yoksa boştur (configFromEnv ile aynı kural).
  */
 export function configsFromEnv(service, env = process.env) {
+  if (service === 'api') return apiConfigs(env); // kullanıcının kılavuzla eklediği API'ler
   if (!MULTI.includes(service)) {
     const cfg = configFromEnv(service, env);
     return cfg ? [{ id: '', name: '', prod: false, cfg }] : [];
@@ -1312,4 +1323,4 @@ export const reportportal = {
   },
 };
 
-export const clients = { jira, confluence, bitbucket, graylog, jenkins, fortify, weblogic, sonarqube, reportportal, outlook, teams: teamsClient, oracle, postgres, mongodb, redis, kafka, couchbase: couchbaseClient(call), sap: sapClient(call), ...testClients(call, { htmlToText }), fikirhane, chrome: chromeClient, tomcat: tomcatClient, tempo: tempoClient(call), s3: s3Client({ trust: trustSystemCertificates }) };
+export const clients = { jira, confluence, bitbucket, graylog, jenkins, fortify, weblogic, sonarqube, reportportal, outlook, teams: teamsClient, oracle, postgres, mongodb, redis, kafka, couchbase: couchbaseClient(call), sap: sapClient(call), ...testClients(call, { htmlToText }), fikirhane, chrome: chromeClient, ictarayici: tarayiciClient, tomcat: tomcatClient, tempo: tempoClient(call), s3: s3Client({ trust: trustSystemCertificates }), api: apiClient };

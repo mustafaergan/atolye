@@ -17,12 +17,13 @@ export const validWork = (w) => (WORK_MODES.includes(w) ? w : 'agent');
 export const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
 /**
- * Veritabanında değişiklik yapan araç (Atölye'nin MCP sunucusundaki oracle_execute): çalışan ifade kalıcıdır. Bu yüzden
+ * Veritabanında (oracle_execute) ya da kullanıcının eklediği bir API'de (api_yaz) değişiklik yapan araç: sonuç kalıcıdır. Bu yüzden
  * yalnızca Agent kipinde, her çağrıda kullanıcıya sorularak çalışır: "hep izin ver", izin kuralları ve izinleri atlama kipi
  * bunu sormadan geçirmez (bkz. session.js, motor/index.js).
  */
-export const DB_WRITE_TOOL = /^mcp__.+__oracle_execute$/;
-export const dbWriteDenyMessage = (work) => `${work === 'plan' ? 'Plan' : 'Ask'} mode: the database is not changed. Describe the statement instead; the user can switch to Agent mode to run it.`;
+export const DB_WRITE_TOOL = /^mcp__.+__(?:oracle_execute|api_yaz)$/;
+export const isApiWrite = (toolName) => /__api_yaz$/.test(String(toolName));
+export const dbWriteDenyMessage = (work, toolName = '') => `${work === 'plan' ? 'Plan' : 'Ask'} mode: ${isApiWrite(toolName) ? 'nothing is changed through the API. Describe the request' : 'the database is not changed. Describe the statement'} instead; the user can switch to Agent mode to run it.`;
 
 /** Ask / Plan kipinde yapay zekâya giden mesaja eklenen yönerge (ekranda görünmez) */
 export function workInstruction(work) {
