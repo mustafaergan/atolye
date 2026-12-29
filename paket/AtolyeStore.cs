@@ -39,6 +39,12 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
+// Program dosyasının Özellikler > Ayrıntılar sekmesinde görünen sahiplik bilgisi
+[assembly: System.Reflection.AssemblyTitle("Atölye")]
+[assembly: System.Reflection.AssemblyProduct("Atölye")]
+[assembly: System.Reflection.AssemblyCompany("Optona")]
+[assembly: System.Reflection.AssemblyCopyright("© 2026 Mustafa Ergan")]
+
 static class Program
 {
     [DllImport("user32.dll")]

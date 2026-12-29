@@ -51,7 +51,7 @@ const server = http.createServer(async (req, res) => {
   }
   assert.equal(req.headers['x-amz-content-sha256'], crypto.createHash('sha256').update(body).digest('hex'));
   const [, bucket, ...rest] = url.pathname.split('/');
-  if (bucket !== 'quickres') { res.writeHead(404); return res.end('<Error><Code>NoSuchBucket</Code></Error>'); }
+  if (bucket !== 'ornek-kova') { res.writeHead(404); return res.end('<Error><Code>NoSuchBucket</Code></Error>'); }
   const key = rest.map(decodeURIComponent).join('/');
   if (!key && req.method === 'GET') {
     const prefix = url.searchParams.get('prefix') || '';
@@ -70,7 +70,7 @@ const server = http.createServer(async (req, res) => {
     const page = all.slice(0, max);
     const truncated = all.length > max;
     res.writeHead(200, { 'content-type': 'application/xml' });
-    return res.end(`<?xml version="1.0"?><ListBucketResult><Name>quickres</Name><IsTruncated>${truncated}</IsTruncated>${
+    return res.end(`<?xml version="1.0"?><ListBucketResult><Name>ornek-kova</Name><IsTruncated>${truncated}</IsTruncated>${
       page.map(([t, k]) => (t === 'c' ? `<Contents><Key>${xmlEsc(k)}</Key><LastModified>2026-12-01T10:00:00.000Z</LastModified><Size>${Buffer.byteLength(store.get(k))}</Size></Contents>` : `<CommonPrefixes><Prefix>${xmlEsc(k)}</Prefix></CommonPrefixes>`)).join('')
     }</ListBucketResult>`);
   }
@@ -88,7 +88,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const endpoint = `http://127.0.0.1:${server.address().port}`;
 after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-const env = { S3_ENDPOINT: endpoint, S3_REGION: 'defaultRegion', S3_BUCKET: 'quickres', S3_ROOT: 'test', S3_ACCESS_KEY_ID: ACCESS, S3_SECRET_ACCESS_KEY: SECRET };
+const env = { S3_ENDPOINT: endpoint, S3_REGION: 'defaultRegion', S3_BUCKET: 'ornek-kova', S3_ROOT: 'test', S3_ACCESS_KEY_ID: ACCESS, S3_SECRET_ACCESS_KEY: SECRET };
 const text = async (name, args, e = env) => {
   const r = await callTool(name, args, e);
   return { ok: !r.isError, text: r.content[0].text };
@@ -104,7 +104,7 @@ test('araçlar: okuma her zaman, yükleme ve silme yalnızca izin açıkken sunu
 test('listeleme kökün altında kalır, yollar köke göre yazılır', async () => {
   const root = await text('s3_list', {});
   assert.ok(root.ok, root.text);
-  assert.match(root.text, /^s3:\/\/quickres\/test\n/);
+  assert.match(root.text, /^s3:\/\/ornek-kova\/test\n/);
   assert.match(root.text, /^raporlar\/ \| klasör$/m);
   assert.match(root.text, /^kok\.json \| 1 KB \| 2026-12-01 10:00:00$/m);
   assert.doesNotMatch(root.text, /gizli/);
@@ -131,7 +131,7 @@ test('indirme: dosya kaydedilir ve metni döner', async () => {
 
 test('yükleme ve silme: üstüne yazma ayrıca istenir, olmayan nesne silinmez', async () => {
   const w = { ...env, S3_WRITE: '1' };
-  assert.equal((await text('s3_put', { key: 'yeni/not.txt', content: 'merhaba' }, w)).text, 'Yüklendi: s3://quickres/test/yeni/not.txt (1 KB)');
+  assert.equal((await text('s3_put', { key: 'yeni/not.txt', content: 'merhaba' }, w)).text, 'Yüklendi: s3://ornek-kova/test/yeni/not.txt (1 KB)');
   assert.equal(store.get('test/yeni/not.txt'), 'merhaba');
   const again = await text('s3_put', { key: 'yeni/not.txt', content: 'ikinci' }, w);
   assert.equal(again.ok, false);
@@ -146,7 +146,7 @@ test('yükleme ve silme: üstüne yazma ayrıca istenir, olmayan nesne silinmez'
   // İzin kapalıyken yazma araçları çalışmaz
   assert.equal((await text('s3_delete', { key: 'yeni/not.txt' })).ok, false);
   assert.match((await text('s3_delete', { key: 'yeni/olmayan.txt' }, w)).text, /bulunamadı; silinmedi/);
-  assert.equal((await text('s3_delete', { key: 'yeni/not.txt' }, w)).text, 'Silindi: s3://quickres/test/yeni/not.txt (1 KB)');
+  assert.equal((await text('s3_delete', { key: 'yeni/not.txt' }, w)).text, 'Silindi: s3://ornek-kova/test/yeni/not.txt (1 KB)');
   assert.equal(store.has('test/yeni/not.txt'), false);
 });
 
@@ -157,21 +157,21 @@ test('hatalı anahtar anlaşılır bir hata verir', async () => {
 });
 
 test('kayıt: anahtarlar arayüze dönmez, boş bırakılınca korunur, kaldırınca silinir', async () => {
-  assert.throws(() => integrations.save('s3', { endpoint: 'ftp://x', bucket: 'quickres', accessKeyId: 'a', secretAccessKey: 'b' }), { code: 'bad-url' });
+  assert.throws(() => integrations.save('s3', { endpoint: 'ftp://x', bucket: 'ornek-kova', accessKeyId: 'a', secretAccessKey: 'b' }), { code: 'bad-url' });
   assert.throws(() => integrations.save('s3', { endpoint, bucket: 'a b', accessKeyId: 'a', secretAccessKey: 'b' }), { code: 'bad-bucket' });
-  assert.throws(() => integrations.save('s3', { endpoint, bucket: 'quickres', root: '../x', accessKeyId: 'a', secretAccessKey: 'b' }), { code: 'bad-root' });
-  assert.throws(() => integrations.save('s3', { endpoint, bucket: 'quickres' }), { code: 's3-keys' });
-  let st = integrations.save('s3', { endpoint: `${endpoint}/`, region: 'defaultRegion', bucket: 'quickres', root: '/test/', accessKeyId: ACCESS, secretAccessKey: SECRET });
-  assert.deepEqual(st.services.s3, { endpoint, region: 'defaultRegion', bucket: 'quickres', root: 'test', hasAccessKey: true, hasSecret: true, write: false, connected: true });
+  assert.throws(() => integrations.save('s3', { endpoint, bucket: 'ornek-kova', root: '../x', accessKeyId: 'a', secretAccessKey: 'b' }), { code: 'bad-root' });
+  assert.throws(() => integrations.save('s3', { endpoint, bucket: 'ornek-kova' }), { code: 's3-keys' });
+  let st = integrations.save('s3', { endpoint: `${endpoint}/`, region: 'defaultRegion', bucket: 'ornek-kova', root: '/test/', accessKeyId: ACCESS, secretAccessKey: SECRET });
+  assert.deepEqual(st.services.s3, { endpoint, region: 'defaultRegion', bucket: 'ornek-kova', root: 'test', hasAccessKey: true, hasSecret: true, write: false, connected: true });
   assert.doesNotMatch(JSON.stringify(st), new RegExp(SECRET.replace(/\//g, '\\/')));
   // Anahtarlar boş gönderilince kayıtlı olanlar kalır; izin yeniden belirlenir
-  st = integrations.save('s3', { endpoint, region: 'defaultRegion', bucket: 'quickres', root: 'test', write: true });
+  st = integrations.save('s3', { endpoint, region: 'defaultRegion', bucket: 'ornek-kova', root: 'test', write: true });
   assert.equal(st.services.s3.write, true);
   const saved = JSON.parse(fs.readFileSync(process.env.ATOLYE_CLAUDE_JSON, 'utf8')).mcpServers.atolye.env;
   assert.equal(saved.S3_SECRET_ACCESS_KEY, SECRET);
   assert.equal(saved.S3_ROOT, 'test');
   const r = await integrations.test('s3');
-  assert.deepEqual(r, { ok: true, user: `s3://quickres/test (127.0.0.1:${server.address().port})` });
+  assert.deepEqual(r, { ok: true, user: `s3://ornek-kova/test (127.0.0.1:${server.address().port})` });
   assert.ok(integrations.readTools('s3').some((t) => t.name === 's3_list'));
   st = integrations.remove('s3');
   assert.equal(st.services.s3.connected, false);

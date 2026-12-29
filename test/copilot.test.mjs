@@ -354,7 +354,7 @@ test('bağlam penceresi: Copilot seçenek sunmuyorsa "--context long_context" il
 });
 
 test('mesajdaki yollar: ağ paylaşımının kökü, sürücü yolu ve bağlanmış disk adayları bulunur', () => {
-  assert.deepEqual(mentionedPaths('Loglar \\\\192.168.248.248\\uygulama_loglari_prod\\a\\b.log altında', 'win32'), ['\\\\192.168.248.248\\uygulama_loglari_prod']);
+  assert.deepEqual(mentionedPaths('Loglar \\\\192.0.2.10\\ornek_loglar\\a\\b.log altında', 'win32'), ['\\\\192.0.2.10\\ornek_loglar']);
   assert.deepEqual(mentionedPaths('UNC yolu (`\\\\srv\\pay`) ve //srv2/pay2/x', 'win32'), ['\\\\srv\\pay', '\\\\srv2\\pay2']);
   assert.deepEqual(mentionedPaths('bkz. https://srv/pay/x ve D:\\loglar\\x.txt, sonra', 'win32'), ['D:\\loglar\\x.txt']);
   assert.deepEqual(mentionedPaths('//srv/pay ve /Volumes/Pay/log.txt.', 'darwin'), ['/Volumes/Pay/log.txt']);
