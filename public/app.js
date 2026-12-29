@@ -541,14 +541,14 @@ state.listEngines = new Set((() => {
 
 // Orkestrasyon (sunucu: src/orkestra.js): Ayarlar > Orkestrasyon'da seçilen master ve işçiler. Seçicide ayrı bir satırdır;
 // seçilince yeni oturum master motorda açılır ve mesajlar master'a plan yönergesiyle gider.
-state.orkestra = { ayar: { master: '', isciler: [], tur: 3, gorev: 6 }, durum: { kurulu: false, sorun: 'kurulmadi', mesaj: '', isciler: [], master: null } };
+state.orkestra = { ayar: { master: '', isciler: [], tur: 3, gorev: 6, asamali: true, kurallar: [] }, durum: { kurulu: false, sorun: 'kurulmadi', mesaj: '', isciler: [], master: null, kurallar: [] }, hazir: [], ornek: null };
 state.orkestraYeni = false;     // yeni oturumlar orkestrasyonla açılsın (seçicide Orkestrasyon seçili)
 state.sessionOrkestra = false;  // açık oturum bir orkestrasyon oturumu (master)
 const ORKESTRA_ICON = '<circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M12 11.5l-5.6 5.3M12 11.5l5.6 5.3"/>';
 const orkestraIcon = () => el('span', { class: 'e-icon e-orkestra', title: T('Orkestrasyon') }, icon(ORKESTRA_ICON));
 async function loadOrkestra() {
   const r = await fetch(`/api/orkestra?lang=${getLang()}`).then((x) => x.json()).catch(() => null);
-  if (r?.ok) state.orkestra = { ayar: r.ayar, durum: r.durum };
+  if (r?.ok) state.orkestra = { ayar: r.ayar, durum: r.durum, hazir: r.hazir || [], ornek: r.ornek || null };
   renderEngineButton();
 }
 /** Seçicideki Orkestrasyon satırının yazısı: kurulu değilse kurmaya, bozuksa düzeltmeye götürür */
@@ -3501,7 +3501,7 @@ function settingsOrkestra() {
   const opts = engineOptions().filter((o) => engineUsable(o.engine, o.local));
   const kaydet = async (degisen) => {
     const r = await sCall('/api/orkestra', { ...a, ...degisen });
-    if (r.ok) state.orkestra = { ayar: r.ayar, durum: r.durum };
+    if (r.ok) state.orkestra = { ayar: r.ayar, durum: r.durum, hazir: r.hazir || [], ornek: r.ornek || null };
     renderEngineButton();
     setNote(r.ok ? T('Kaydedildi.') : (r.error || T('Kaydedilemedi')), r.ok ? 'ok' : 'err');
   };
@@ -3530,27 +3530,361 @@ function settingsOrkestra() {
   };
   const yoklar = a.isciler.filter((i) => !opts.some((o) => o.key === i.motor));
   const sayilar = (n) => Array.from({ length: n }, (_, i) => [String(i + 1), String(i + 1)]);
+  const asamali = el('input', { type: 'checkbox' });
+  asamali.checked = a.asamali !== false;
+  asamali.onchange = () => kaydet({ asamali: asamali.checked });
   return [
     el('p', { class: 'links-intro', text: T('Orkestrasyonda bir master yapay zekâ işi planlar, alt görevleri seçtiğiniz işçi motorlara dağıtır, sonuçları denetler ve gerekirse yeni bir tur açar. Motor seçicide "Orkestrasyon" satırıyla yeni oturum açılır; ilk planı siz onaylarsınız.') }),
     !opts.length ? sNote(T('Önce bir motor ekleyin: GitHub Copilot, yerel bir model (Ayarlar > Yerel LLM) ya da başka bir motor (Ayarlar > Motorlar).'), 'warn')
       : !d.kurulu ? sNote(T('Orkestrasyon kurulu değil: bir master ve en az bir işçi seçin.'))
         : d.sorun ? sNote(d.mesaj || T('Orkestrasyon çalışamıyor.'), 'err')
           : sNote(T('Orkestrasyon hazır: master {master}, {n} işçi.', { master: d.master.name, n: d.isciler.length }), 'ok'),
+    opts.length ? bolum(T('Hızlı kurulum'), ...orkestraHizli(a, kaydet, opts)) : null,
     bolum(T('Master'),
       sField(T('İşi planlayan ve sonuçları denetleyen motor'), secim(a.master, masterlar, (v) => kaydet({ master: v })),
         T('Orkestrasyon oturumu bu motorda açılır; konuşma onunla sürer. Plan yapabilecek güçlü bir model seçin.'))),
     bolum(T('İşçiler'),
       el('small', { class: 'orkestra-hint', text: T('Master alt görevleri bu motorlara verir. Kısa bir not yazarsanız hangi işi kime vereceğini ona göre seçer. Master\'ın motoru da işçi olabilir.') }),
       ...opts.map((o) => isciSatiri(o.key, o.name, true)), ...yoklar.map((i) => isciSatiri(i.motor, i.motor, false))),
+    bolum(T('Plan tasarımı'),
+      el('label', { class: 'settings-toggle' }, asamali, el('span', {}, el('strong', { text: T('Aşamalı plan') }),
+        el('small', { text: T('Master alt görevleri birbirine bağlayabilir: bir alt görev başkalarının bitmesini bekler ve onların sonucunu alır (ör. araştır → değiştir → doğrula). Kapalıyken bütün alt görevler aynı anda başlar.') })))),
+    bolum(T('Kurallar'),
+      el('small', { class: 'orkestra-hint', text: T('Kurallar master\'ın planını yönlendirir: master\'a bildirilir, ama uygulayan Atölye\'dir. Master planı yazınca kurallar yukarıdan aşağıya sırayla plana işlenir ve neyin değiştiği plan kartında gösterilir.') }),
+      ...kuralKurucu(a, d, kaydet)),
+    state.orkestra.ornek ? bolum(T('Örnek plan'),
+      el('small', { class: 'orkestra-hint', text: T('Kurallarınız örnek bir planda ne yapar? Master böyle bir plan yazsaydı Atölye onu aşağıdaki hâle getirirdi. Hiçbir şey çalışmaz; kuralları değiştirdikçe yenilenir.') }),
+      ornekPlanGorunumu(state.orkestra.ornek)) : null,
+    bolum(T('Şema'),
+      el('small', { class: 'orkestra-hint', text: T('Kurduğunuz yapı: istek master\'a gider, plan kurallardan geçer, alt görevler işçilere dağılır. Numaralı rozetler kurallarınızdır.') }),
+      orkestraSema(a, d)),
     bolum(T('Sınırlar'),
-      sField(T('En çok tur'), secim(a.tur, sayilar(5), (v) => kaydet({ tur: Number(v) })), T('Master sonuçları denetledikten sonra eksikler için yeni tur açabilir. İlk turdan sonrakiler onay beklemez.')),
+      sField(T('En çok tur'), secim(a.tur, sayilar(5), (v) => kaydet({ tur: Number(v) })), T('Master sonuçları denetledikten sonra eksikler için yeni tur açabilir. İlk turdan sonrakiler, bir kuralınız istemedikçe onay beklemez.')),
       sField(T('Tur başına en çok alt görev'), secim(a.gorev, sayilar(6), (v) => kaydet({ gorev: Number(v) })),
         T('Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master\'a da bir istek gönderir.'))),
-    sNote(T('Okuyan (Ask) alt görevler aynı anda çalışır; dosya değiştirenler sırayla. Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıksa yerel işçinin çıktısı buluta çıkmasın diye master\'ın da yerel olması gerekir.')),
+    sNote(T('Okuyan (Ask) alt görevler aynı anda çalışır; dosya değiştirenler sırayla. Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıksa yerel işçinin çıktısı buluta çıkmasın diye master\'ın da yerel olması gerekir; yerel işçinin çıktısı, onu bekleyen yerel olmayan işçiye de verilmez.')),
     el('div', { class: 'links-actions' },
       el('button', { type: 'button', class: 'btn primary', text: T('Orkestrasyonla yeni oturum aç'), disabled: Boolean(d.sorun), onclick: () => { settingsDlg.close(); pickOrkestra(); } }),
       el('button', { type: 'button', class: 'btn ghost', text: T('Orkestrasyonu kaldır'), disabled: !a.master && !a.isciler.length, onclick: () => kaydet({ master: '', isciler: [] }) })),
   ];
+}
+
+// ----- Orkestrasyon kuralları: "EĞER … İSE …" bloklarıyla kurulur (sunucu: src/orkestra.js kurallariUygula) -----
+const ORK_KURAL_EN_COK = 12;
+const ORK_KOSUL_EN_COK = 3;
+const kuralUi = { suruklenen: null };
+const kSecim = (deger, secenekler, onchange, attrs = {}) => {
+  const s = el('select', { class: 'kural-secim', ...attrs, onchange: () => onchange(s.value) }, secenekler.map(([v, t]) => el('option', { value: v, text: t })));
+  s.value = secenekler.some(([v]) => v === String(deger)) ? String(deger) : secenekler[0][0];
+  return s;
+};
+const isciAdiOf = (d) => (key) => (d?.isciler || []).find((w) => w.key === key)?.name || key;
+const kuralEksikMetni = (eksik) => ({
+  'kosul-metin': T('Aranacak sözcükleri yazın; o zamana kadar bu kural uygulanmaz.'),
+  'kosul-isci': T('Koşuldaki işçiyi seçin; o zamana kadar bu kural uygulanmaz.'),
+  'eylem-isci': T('Kuralın işçisini seçin; o zamana kadar bu kural uygulanmaz.'),
+  'eylem-metin': T('Eklenecek metni yazın; o zamana kadar bu kural uygulanmaz.'),
+  'isci-yok': T('Kuraldaki işçi artık işçiler arasında değil; bu kural uygulanmaz.'),
+}[eksik] || '');
+/** Kuralın koşullarının kısa özeti (şemadaki rozetlerde): "dosya değiştirenler + 2. tur ve sonrası" */
+function kosulOzeti(k, adi = isciAdiOf(state.orkestra.durum)) {
+  if (!k.kosullar.length) return T('bütün alt görevler');
+  return k.kosullar.map((c) => (c.alan === 'kip' ? (c.deger === 'agent' ? T('dosya değiştirenler') : T('yalnızca okuyanlar'))
+    : c.alan === 'metin' ? T('“{w}” geçenler', { w: c.deger })
+      : c.alan === 'isci' ? T('{name} işçisine verilenler', { name: adi(c.deger) })
+        : T('{n}. tur ve sonrası', { n: c.deger }))).join(' + ');
+}
+/** Kuralın tek satırlık okunuşu (taslak önizlemesinde): "EĞER dosya değiştirenler → bitince Qwen denetler" */
+function kuralMetni(k, adi) {
+  const e = k.eylem;
+  const eylem = e.tur === 'ata' ? T('{name} işçisine verilir', { name: adi(e.isci) })
+    : e.tur === 'denetle' ? (e.metin ? T('bitince {name} denetler ({metin})', { name: adi(e.isci), metin: e.metin }) : T('bitince {name} denetler', { name: adi(e.isci) }))
+      : e.tur === 'salt' ? T('salt okunur çalışır')
+        : e.tur === 'ekle' ? T('isteme eklenir: “{metin}”', { metin: e.metin })
+          : T('başlamadan onayınız istenir');
+  return `${k.ad ? `${k.ad}: ` : ''}${T('EĞER')} ${kosulOzeti(k, adi)} → ${eylem}`;
+}
+
+// ----- Hızlı kurulum: hazır yapılar ve tarifle kurma (sunucu: src/orkestra-taslak.js). İkisi de önce önizleme gösterir -----
+const orkUi = { tarif: '', mesgul: false, hata: '', taslak: null, istek: 0 };
+const HAZIR_RESIM = {
+  'uygula-denetle': '<circle cx="4" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="20" cy="12" r="2.5"/><path d="M6.5 12h3M14.5 12h3"/>',
+  guvenli: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M8.8 12.2l2.3 2.3 4.2-4.6"/>',
+  arastirma: '<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12h9M7.2 10.8l9.5-4.6M7.2 13.2l9.5 4.6"/>',
+  'ikinci-goz': '<circle cx="7.5" cy="12" r="4.5"/><circle cx="16.5" cy="12" r="4.5"/><path d="M7.5 12h.01M16.5 12h.01"/>',
+  serbest: '<path d="M12 2v6M12 16v6M2 12h6M16 12h6M5 5l4 4M15 15l4 4M5 19l4-4M15 9l4-4"/>',
+};
+const hazirYapiMetni = (id) => ({
+  'uygula-denetle': [T('Araştır → uygula → denetle'), T('Master işi aşamalara böler; dosya değiştiren her işi başka bir işçi denetler.')],
+  guvenli: [T('Güvenli değişiklik'), T('Dosyaları tek işçi değiştirir, her değişiklik denetlenir, ikinci turdan itibaren onayınız istenir.')],
+  arastirma: [T('Paralel araştırma'), T('Bütün alt görevler aynı anda ve salt okunur çalışır; hızlı tarama ve inceleme için.')],
+  'ikinci-goz': [T('Her işe ikinci göz'), T('Her alt görevin sonucunu başka bir işçi denetler; önemli kararlar için.')],
+  serbest: [T('Serbest'), T('Kural yok: işi nasıl böleceğine master karar verir.')],
+}[id] || [id, '']);
+function orkTaslakNeden(r) {
+  if (r.reason === 'error') return r.detail ? T('Model hata verdi: {detail}.', { detail: r.detail.replace(/[\s.]+$/, '') }) : T('Modele ulaşılamadı.');
+  if (r.reason === 'empty') return T('Model boş yanıt verdi.');
+  return T('Modelin yanıtı bir ekip yapısı olarak okunamadı.');
+}
+/** Tarifi yapay zekâya gönderir; dönen yapı önizlemede açılır. kuran: isteği işleyecek motor seçeneği */
+async function orkestraTarifle(kuran) {
+  if (!orkUi.tarif.trim()) { orkUi.hata = T('Nasıl bir ekip istediğinizi yazın.'); return renderSettings(); }
+  const istek = ++orkUi.istek;
+  Object.assign(orkUi, { mesgul: true, hata: '', taslak: null });
+  renderSettings();
+  const r = await sCall('/api/orkestra/taslak', { tarif: orkUi.tarif, engine: kuran.engine, local: kuran.local || null, cwd: state.cwd, model: kuran.key === activeEngineKey() ? state.model || '' : '' });
+  if (istek !== orkUi.istek) return; // kullanıcı beklemedi
+  orkUi.mesgul = false;
+  if (r.ok) orkUi.taslak = { kaynak: 'tarif', ad: T('Tarifinizden çıkan yapı'), ...r.taslak };
+  else orkUi.hata = r.error || T('{model} yapıyı çıkaramadı. {why} Ayarınız değişmedi: yeniden deneyin, hazır bir yapı seçin ya da aşağıdan elle kurun.', { model: kuran.name, why: orkTaslakNeden(r) });
+  if (settingsDlg.open && settingsUi.tab === 'orkestra') { renderSettings(); if (r.ok) onizlemeyeGit(); }
+}
+// Önizleme hazır yapı kartlarının ve tarif kutusunun altında açılır: görünsün diye oraya kaydırılır
+const onizlemeyeGit = () => requestAnimationFrame(() => $('.ork-onizleme')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+function orkestraHizli(a, kaydet, opts) {
+  // Tarifi master işler (plan yapabilecek model odur); master yoksa açık oturumun motoru
+  const kuran = opts.find((o) => o.key === a.master) || opts.find((o) => o.key === activeEngineKey()) || opts[0];
+  const tarif = el('textarea', { class: 'ork-tarif-kutu', rows: 3, maxlength: 2000, disabled: orkUi.mesgul, 'aria-label': T('Nasıl bir ekip istediğinizi yazın'),
+    placeholder: T('Ör. Kodu en güçlü model yazsın, başka bir model denetlesin. Testle ilgili işler yerel modele gitsin. İkinci turdan sonra bana sor.') });
+  tarif.value = orkUi.tarif;
+  tarif.oninput = () => { orkUi.tarif = tarif.value; };
+  tarif.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); orkestraTarifle(kuran); } };
+  const sec = (taslak) => { Object.assign(orkUi, { taslak, hata: '' }); renderSettings(); if (taslak) onizlemeyeGit(); };
+  const t = orkUi.taslak;
+  const hazir = state.orkestra.hazir || [];
+  return [
+    el('small', { class: 'orkestra-hint', text: T('Ekibi tek tek kurmak yerine hazır bir yapı seçin ya da ne istediğinizi yazın. İkisi de önce önizleme gösterir; siz "Bu yapıyı kur" demeden hiçbir şey değişmez.') }),
+    hazir.length ? el('div', { class: 'ork-hazir' }, ...hazir.map((h) => {
+      const [ad, ne] = hazirYapiMetni(h.id);
+      return el('button', { class: `ork-hazir-kart ${t?.kaynak === `hazir:${h.id}` ? 'secili' : ''}`, type: 'button', 'aria-pressed': String(t?.kaynak === `hazir:${h.id}`), disabled: orkUi.mesgul,
+        onclick: () => sec({ kaynak: `hazir:${h.id}`, ad, ayar: h.ayar, durum: h.durum, aciklama: ne }) },
+      el('span', { class: 'ork-hazir-resim' }, icon(HAZIR_RESIM[h.id] || HAZIR_RESIM.serbest)), el('b', { text: ad }), el('small', { text: ne }));
+    })) : null,
+    el('div', { class: 'ork-tarif' },
+      el('div', { class: 'ork-tarif-bas' }, icon(ICONS.spark), el('b', { text: T('Ya da tarif edin, yapay zekâ kursun') })),
+      tarif,
+      el('div', { class: 'ork-tarif-alt' },
+        el('small', { class: 'orkestra-hint', text: a.master || a.isciler.length
+          ? T('Yapıyı {model} çıkarır. Kurulu yapıyı değiştirmek için de yazabilirsiniz: "ayrıca testleri şu işçi yazsın".', { model: kuran.name })
+          : T('Yapıyı {model} çıkarır; bu bilgisayardaki motorlardan master, işçiler ve kurallar önerir.', { model: kuran.name }) }),
+        el('button', { class: 'btn primary', type: 'button', disabled: orkUi.mesgul, onclick: () => orkestraTarifle(kuran) }, orkUi.mesgul ? el('span', { class: 'btn-spin' }) : null, orkUi.mesgul ? T('Yapı çıkarılıyor…') : T('Yapıyı çıkar')))),
+    orkUi.hata ? sNote(orkUi.hata, 'err') : null,
+    t ? el('div', { class: 'ork-onizleme' },
+      el('div', { class: 'ork-onizleme-bas' }, el('b', { text: T('Önizleme: {ad}', { ad: t.ad }) }), el('span', { class: 'orkestra-etiket', text: T('henüz kurulmadı') })),
+      t.aciklama ? el('p', { class: 'ork-aciklama', text: t.aciklama }) : null,
+      orkestraSema(t.ayar, t.durum),
+      t.ayar.kurallar.length ? el('ol', { class: 'ork-kurallar' }, ...t.ayar.kurallar.map((k) => el('li', { text: kuralMetni(k, isciAdiOf(t.durum)) })))
+        : el('small', { class: 'orkestra-hint', text: T('Bu yapıda kural yok.') }),
+      t.atilan ? sNote(T('Tarifteki {n} kural kullanılamadı (işçisi ekipte yok ya da eksik yazılmış); kurduktan sonra aşağıdan ekleyebilirsiniz.', { n: t.atilan }), 'warn') : null,
+      t.durum.sorun && t.durum.mesaj ? sNote(t.durum.mesaj, 'err') : null,
+      el('small', { class: 'orkestra-hint', text: T('Kurunca master, işçiler, plan tasarımı, sınırlar ve kurallar bu yapıyla değişir; sonra aşağıdan dilediğiniz gibi düzenlersiniz.') }),
+      el('div', { class: 'links-actions' },
+        el('button', { class: 'btn primary', type: 'button', text: T('Bu yapıyı kur'), onclick: () => { const yapi = t.ayar; if (t.kaynak === 'tarif') orkUi.tarif = ''; orkUi.taslak = null; kaydet(yapi); } }),
+        el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => sec(null) }))) : null,
+  ];
+}
+
+/** Kural kartları ve "kural ekle" satırı. kaydet({ kurallar }) ayarı hemen kaydeder ve bölümü yeniden çizer. */
+function kuralKurucu(a, d, kaydet) {
+  const kurallar = a.kurallar || [];
+  const isciler = d.isciler || [];
+  const yaz = (yeni) => kaydet({ kurallar: yeni });
+  const isciSec = (deger, onchange, etiket) => {
+    const sec = [['', T('işçi seçin…')], ...isciler.map((w) => [w.key, w.var ? w.name : T('{name} (artık yok)', { name: w.name })])];
+    if (deger && !sec.some(([v]) => v === deger)) sec.push([deger, T('{name} (artık işçi değil)', { name: deger })]);
+    return kSecim(deger, sec, onchange, { 'aria-label': etiket });
+  };
+  const metinGir = (deger, onchange, attrs) => { const i = sInput(deger, { class: 'kural-metin', ...attrs }); i.onchange = () => onchange(i.value); return i; };
+  const tasi = (from, to) => { const yeni = [...kurallar]; const [x] = yeni.splice(from, 1); yeni.splice(to, 0, x); yaz(yeni); };
+
+  const kart = (k, i) => {
+    const eksik = d.kurallar?.[i]?.eksik || '';
+    const degis = (yeni) => yaz(kurallar.map((x, n) => (n === i ? yeni : x)));
+    const kosulDegis = (n, c) => degis({ ...k, kosullar: c ? k.kosullar.map((x, m) => (m === n ? c : x)) : k.kosullar.filter((_, m) => m !== n) });
+    const kosul = (c, n) => {
+      const tur = c.alan === 'kip' ? `kip:${c.deger}` : c.alan;
+      const yeni = (v) => (v.startsWith('kip:') ? { alan: 'kip', deger: v.slice(4) } : v === 'tur' ? { alan: 'tur', deger: 2 } : { alan: v, deger: '' });
+      return el('span', { class: 'kural-blok kosul' },
+        kSecim(tur, [['kip:agent', T('dosya değiştiriyor ya da komut çalıştırıyor')], ['kip:ask', T('yalnızca okuyor')], ['metin', T('şu sözcüklerden biri geçiyor:')], ['isci', T('master şu işçiye verdi:')], ['tur', T('şu tur ya da sonrası:')]],
+          (v) => kosulDegis(n, yeni(v)), { 'aria-label': T('Koşul') }),
+        c.alan === 'metin' ? metinGir(c.deger, (v) => kosulDegis(n, { ...c, deger: v }), { maxlength: 120, placeholder: T('test, sınama'), 'aria-label': T('Aranacak sözcükler (virgülle ayırın)') })
+          : c.alan === 'isci' ? isciSec(c.deger, (v) => kosulDegis(n, { ...c, deger: v }), T('Koşuldaki işçi'))
+            : c.alan === 'tur' ? kSecim(c.deger, [2, 3, 4, 5].map((x) => [String(x), T('{n}. tur', { n: x })]), (v) => kosulDegis(n, { ...c, deger: Number(v) }), { 'aria-label': T('Tur') }) : null,
+        el('button', { class: 'kural-x', type: 'button', title: T('Koşulu kaldır'), 'aria-label': T('Koşulu kaldır'), text: '×', onclick: () => kosulDegis(n, null) }));
+    };
+    const e = k.eylem;
+    // İşçiye verme kuralı salt okunur bir işçiyi gösteriyor ve koşulu yalnızca okuyan işlerle sınırlı değil
+    const hedef = e.tur === 'ata' ? isciler.find((w) => w.key === e.isci) : null;
+    const salt = hedef && !hedef.yazar && !k.kosullar.some((c) => c.alan === 'kip' && c.deger === 'ask') ? hedef : null;
+    const eylem = el('span', { class: 'kural-blok eylem' },
+      kSecim(e.tur, [['ata', T('şu işçiye ver:')], ['denetle', T('bitince şu işçi denetlesin:')], ['salt', T('salt okunur çalıştır (dosya değiştiremez)')], ['ekle', T('isteme şunu ekle:')], ['onay', T('başlamadan onayımı iste')]],
+        (v) => degis({ ...k, eylem: { tur: v, isci: e.isci || '', metin: '' } }), { 'aria-label': T('Eylem') }),
+      e.tur === 'ata' || e.tur === 'denetle' ? isciSec(e.isci, (v) => degis({ ...k, eylem: { ...e, isci: v } }), T('Kuralın işçisi')) : null,
+      e.tur === 'ekle' ? metinGir(e.metin, (v) => degis({ ...k, eylem: { ...e, metin: v } }), { class: 'kural-metin genis', maxlength: 400, placeholder: T('Ör. Değişiklikten önce testleri çalıştır.'), 'aria-label': T('Eklenecek metin') }) : null,
+      e.tur === 'denetle' ? metinGir(e.metin, (v) => degis({ ...k, eylem: { ...e, metin: v } }), { class: 'kural-metin genis', maxlength: 400, placeholder: T('Neye baksın? (isteğe bağlı)'), 'aria-label': T('Denetçi neye baksın') }) : null);
+    const ad = sInput(k.ad, { class: 'kural-ad', maxlength: 60, placeholder: T('{n}. kural', { n: i + 1 }), 'aria-label': T('Kuralın adı (isteğe bağlı)') });
+    ad.onchange = () => degis({ ...k, ad: ad.value });
+    const acik = el('input', { type: 'checkbox' });
+    acik.checked = k.acik;
+    acik.onchange = () => degis({ ...k, acik: acik.checked });
+    const arac = (simge, baslik, onclick, disabled) => el('button', { class: 'icon-btn kural-arac', type: 'button', title: baslik, 'aria-label': baslik, disabled, onclick }, icon(simge));
+    const tutamak = el('span', { class: 'kural-tutamak', title: T('Sıralamak için sürükleyin: kurallar yukarıdan aşağıya uygulanır') }, el('span', { class: 'kural-noktalar', 'aria-hidden': 'true', text: '⋮⋮' }), el('b', { text: String(i + 1) }));
+    const kutu = el('div', { class: `kural-kart ${k.acik ? '' : 'kapali'} ${eksik ? 'eksik' : ''}` },
+      tutamak,
+      el('div', { class: 'kural-govde' },
+        el('div', { class: 'kural-bas' }, ad,
+          el('label', { class: 'kural-acik', title: T('Kapalı kural saklanır ama uygulanmaz') }, acik, el('span', { text: k.acik ? T('Açık') : T('Kapalı') })),
+          arac(ICONS.up, T('Yukarı taşı'), () => tasi(i, i - 1), i === 0), arac(ICONS.down, T('Aşağı taşı'), () => tasi(i, i + 1), i === kurallar.length - 1),
+          arac(ICONS.trash, T('Kuralı sil'), () => yaz(kurallar.filter((_, n) => n !== i)))),
+        el('div', { class: 'kural-akis' },
+          el('div', { class: 'kural-yan' }, el('span', { class: 'kural-soz', text: T('EĞER') }),
+            ...(k.kosullar.length ? k.kosullar.flatMap((c, n) => [n ? el('span', { class: 'kural-ve', text: T('VE') }) : null, kosul(c, n)]) : [el('span', { class: 'kural-blok kosul her', text: T('her alt görevde') })]),
+            k.kosullar.length < ORK_KOSUL_EN_COK ? el('button', { class: 'kural-arti', type: 'button', text: T('+ koşul'), title: T('Koşul ekle: bütün koşullar birlikte sağlanmalıdır'), onclick: () => degis({ ...k, kosullar: [...k.kosullar, { alan: 'kip', deger: 'agent' }] }) }) : null),
+          el('span', { class: 'kural-ok', 'aria-hidden': 'true' }, icon(ICONS.sag)),
+          el('div', { class: 'kural-yan' }, el('span', { class: 'kural-soz ise', text: T('İSE') }), eylem)),
+        eksik ? el('small', { class: 'kural-uyari', text: kuralEksikMetni(eksik) }) : null,
+        !eksik && salt ? el('small', { class: 'kural-uyari', text: T('{name} yalnızca okuyabiliyor: dosya değiştiren alt görevler bu kuralla ona verilmez. Vermek için İşçiler bölümünde "Dosya değiştirebilir" kutusunu işaretleyin.', { name: salt.name }) }) : null));
+    // Sürükle bırak: kart yalnızca tutamağından tutulunca sürüklenir (alanlardaki metin seçimi bozulmasın)
+    tutamak.onmousedown = () => { kutu.draggable = true; };
+    tutamak.onmouseup = () => { kutu.draggable = false; };
+    kutu.ondragstart = (ev) => { kuralUi.suruklenen = i; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(i)); kutu.classList.add('surukleniyor'); };
+    kutu.ondragend = () => { kuralUi.suruklenen = null; kutu.draggable = false; kutu.classList.remove('surukleniyor'); };
+    kutu.ondragover = (ev) => {
+      if (kuralUi.suruklenen == null || kuralUi.suruklenen === i) return;
+      ev.preventDefault();
+      const r = kutu.getBoundingClientRect();
+      const alt = ev.clientY > r.top + r.height / 2;
+      kutu.classList.toggle('birak-ust', !alt);
+      kutu.classList.toggle('birak-alt', alt);
+    };
+    kutu.ondragleave = () => kutu.classList.remove('birak-ust', 'birak-alt');
+    kutu.ondrop = (ev) => {
+      ev.preventDefault();
+      const from = kuralUi.suruklenen;
+      if (from == null || from === i) return;
+      const to = i + (kutu.classList.contains('birak-alt') ? 1 : 0);
+      kuralUi.suruklenen = null;
+      tasi(from, from < to ? to - 1 : to);
+    };
+    return kutu;
+  };
+
+  const yazar = isciler.find((w) => w.yazar)?.key || '';
+  const okur = isciler.find((w) => !w.yazar)?.key || isciler.find((w) => w.key !== yazar)?.key || '';
+  const hazir = [
+    [T('Boş kural'), { kosullar: [], eylem: { tur: 'ata', isci: '' } }],
+    [T('Dosya değiştiren işi denetlet'), { kosullar: [{ alan: 'kip', deger: 'agent' }], eylem: { tur: 'denetle', isci: okur, metin: '' } }],
+    [T('Dosya değiştiren işi tek işçiye ver'), { kosullar: [{ alan: 'kip', deger: 'agent' }], eylem: { tur: 'ata', isci: yazar } }],
+    [T('Sözcüğe göre işçiye yönlendir'), { kosullar: [{ alan: 'metin', deger: '' }], eylem: { tur: 'ata', isci: '' } }],
+    [T('Sonraki turlarda da onay iste'), { kosullar: [{ alan: 'tur', deger: 2 }], eylem: { tur: 'onay' } }],
+    [T('Her alt göreve not ekle'), { kosullar: [], eylem: { tur: 'ekle', metin: '' } }],
+  ];
+  const dolu = kurallar.length >= ORK_KURAL_EN_COK;
+  return [
+    kurallar.length ? el('div', { class: 'kural-liste' }, ...kurallar.map(kart),
+      el('div', { class: 'kural-yoksa' }, el('span', { class: 'kural-soz', text: T('YOKSA') }), el('span', { text: T('hiçbir kurala uymayan alt görev master\'ın yazdığı gibi çalışır') })))
+      : el('div', { class: 'kural-bos', text: T('Henüz kural yok: master planı kendi bildiği gibi yapar. Aşağıdan bir kural ekleyin.') }),
+    el('div', { class: 'kural-hazir' }, el('span', { class: 'kural-hazir-ad', text: dolu ? T('En çok {n} kural eklenebilir.', { n: ORK_KURAL_EN_COK }) : T('Kural ekle:') }),
+      ...(dolu ? [] : hazir.map(([ad, k], n) => el('button', { class: `btn small ${n ? '' : 'primary'}`, type: 'button', text: n ? ad : `+ ${ad}`, onclick: () => yaz([...kurallar, { ...k, acik: true }]) })))),
+  ];
+}
+
+/** Kurulan yapının şeması: Siz → Master → Plan (genel kurallar) → işçiler (işçiye yönlenen kurallar) */
+function orkestraSema(a, d) {
+  const kurallar = (d.kurallar || []).map((k, n) => ({ ...k, sira: n + 1 })).filter((k) => k.acik && !k.eksik);
+  const adi = isciAdiOf(d);
+  const rozet = (k, metin) => el('span', { class: `sema-rozet ${k.eylem.tur}`, title: k.ad || T('{n}. kural', { n: k.sira }) }, el('b', { text: String(k.sira) }), el('span', { text: metin }));
+  const rozetler = (liste, metin) => (liste.length ? el('div', { class: 'sema-rozetler' }, ...liste.map((k) => rozet(k, metin(k)))) : null);
+  const dugum = (cls, ust, ad, alt, ek) => el('div', { class: `sema-dugum ${cls}` }, el('small', { class: 'sema-ust', text: ust }), el('b', { text: ad }), alt ? el('small', { text: alt }) : null, ek);
+  const genel = kurallar.filter((k) => ['salt', 'ekle', 'onay'].includes(k.eylem.tur));
+  const isci = (w) => el('div', { class: 'sema-dal' }, dugum(`isci ${w.yazar ? 'yazar' : ''} ${w.var ? '' : 'yok'}`, w.yazar ? T('İşçi · dosya değiştirebilir') : T('İşçi · yalnızca okur'), w.name, w.not,
+    rozetler(kurallar.filter((k) => k.eylem.isci === w.key), (k) => (k.eylem.tur === 'ata' ? T('buraya gelir: {ozet}', { ozet: kosulOzeti(k, adi) }) : T('denetler: {ozet}', { ozet: kosulOzeti(k, adi) })))));
+  return el('div', { class: 'sema', role: 'group', 'aria-label': T('Orkestrasyonun şeması') },
+    dugum('sen', T('Siz'), T('İstek'), ''),
+    el('span', { class: 'sema-bag' }),
+    dugum('master', T('Master'), d.master?.name || T('seçilmedi'), T('planlar ve denetler · en çok {n} tur', { n: a.tur })),
+    el('span', { class: 'sema-bag' }),
+    dugum('plan', T('Plan'), a.asamali !== false ? T('Aşamalı: alt görevler birbirini bekleyebilir') : T('Yan yana: alt görevler aynı anda başlar'), T('tur başına en çok {n} alt görev', { n: a.gorev }),
+      rozetler(genel, (k) => (k.eylem.tur === 'salt' ? T('salt okunur: {ozet}', { ozet: kosulOzeti(k, adi) }) : k.eylem.tur === 'ekle' ? T('isteme not: {ozet}', { ozet: kosulOzeti(k, adi) }) : T('onay istenir: {ozet}', { ozet: kosulOzeti(k, adi) })))),
+    d.isciler?.length ? el('div', { class: 'sema-dallar' }, ...d.isciler.map(isci)) : el('small', { class: 'orkestra-hint', text: T('Henüz işçi seçilmedi.') }),
+    el('small', { class: 'sema-donus', text: T('Sonuçlar master\'a döner: master ya sonucu derler ya da yeni bir tur planlar.') }));
+}
+
+/**
+ * Planın akış çizimi: alt görevler aşamalara (sütunlara) dizilir, bekleme bağları okla gösterilir. Hiçbir alt görev
+ * başkasını beklemiyorsa çizilmez (liste yeter). plan.tasks[].after: beklenen alt görevlerin numaraları (1'den).
+ */
+function planGrafigi(plan, isciAdi) {
+  const seviye = [];
+  plan.tasks.forEach((t, i) => { seviye[i] = (t.after || []).reduce((m, n) => Math.max(m, (seviye[n - 1] ?? -1) + 1), 0); });
+  if (!seviye.some(Boolean)) return null;
+  const SVG = 'http://www.w3.org/2000/svg';
+  const cizim = document.createElementNS(SVG, 'svg');
+  cizim.setAttribute('class', 'plan-oklar');
+  cizim.setAttribute('aria-hidden', 'true');
+  const kutular = new Map();
+  const kutu = (t, i) => {
+    const k = el('div', { class: `plan-dugum ${t.work === 'agent' ? 'yazar' : ''} ${t.kural ? 'kuraldan' : ''}`, title: t.prompt },
+      el('span', { class: 'flow-dot', text: String(i + 1) }),
+      el('span', { class: 'plan-dugum-yazi' }, el('b', { text: t.name }), el('small', { text: `${isciAdi(t)} · ${t.work === 'agent' ? 'Agent' : 'Ask'}` }),
+        t.role ? el('small', { class: 'plan-rol', text: t.role }) : null,
+        t.kural ? el('small', { class: 'plan-kural', text: T('kuralınız ekledi') }) : null));
+    kutular.set(i + 1, k);
+    return k;
+  };
+  const asamalar = Array.from({ length: Math.max(...seviye) + 1 }, (_, s) => el('div', { class: 'plan-asama' },
+    el('small', { class: 'plan-asama-ad', text: T('{n}. aşama', { n: s + 1 }) }), ...plan.tasks.map((t, i) => (seviye[i] === s ? kutu(t, i) : null))));
+  const govde = el('div', { class: 'plan-grafik-ic' }, cizim, ...asamalar);
+  const kap = el('div', { class: 'plan-grafik', role: 'group', 'aria-label': T('Planın akışı: aşamalar ve bekleme bağları') }, govde);
+  const ciz = () => {
+    if (!govde.isConnected) return;
+    const o = govde.getBoundingClientRect();
+    cizim.setAttribute('width', govde.scrollWidth);
+    cizim.setAttribute('height', govde.scrollHeight);
+    const yollar = [];
+    plan.tasks.forEach((t, i) => (t.after || []).forEach((n) => {
+      const a = kutular.get(n)?.getBoundingClientRect();
+      const b = kutular.get(i + 1)?.getBoundingClientRect();
+      if (!a || !b) return;
+      const x1 = a.right - o.left, y1 = a.top + a.height / 2 - o.top, x2 = b.left - o.left - 5, y2 = b.top + b.height / 2 - o.top;
+      const orta = Math.max(12, (x2 - x1) / 2);
+      yollar.push(`<path class="plan-ok" d="M${x1},${y1} C${x1 + orta},${y1} ${x2 - orta},${y2} ${x2},${y2}"/><path class="plan-ok-ucu" d="M${x2 + 5},${y2} l-7,-4 v8 z"/>`);
+    }));
+    cizim.innerHTML = yollar.join('');
+  };
+  requestAnimationFrame(ciz);
+  if (window.ResizeObserver) new ResizeObserver(ciz).observe(govde);
+  return kap;
+}
+
+/** Kuralların (ve Atölye'nin) planda değiştirdiği bir şeyin okunuşu: plan kartında ve örnek planda */
+function izMetni(iz) {
+  const kural = iz.ad ? T('“{ad}” kuralı', { ad: iz.ad }) : T('{n}. kural', { n: iz.sira });
+  const v = { kural, n: iz.gorev, isci: iz.isci || '', ek: iz.ek || '' };
+  if (iz.eylem === 'yazamaz') return T('{n}. alt görev salt okunur çalışacak: master dosya değiştirmesini istedi ama {isci} yalnızca okuyabiliyor.', v);
+  if (iz.eylem === 'ata') return T('{kural}: {n}. alt görev {isci} işçisine verildi.', v);
+  if (iz.eylem === 'salt') return T('{kural}: {n}. alt görev salt okunur yapıldı.', v);
+  if (iz.eylem === 'ekle') return T('{kural}: {n}. alt görevin istemine not eklendi.', v);
+  if (iz.eylem === 'denetle') return T('{kural}: {n}. alt görev için denetim eklendi ({ek}. alt görev, {isci}).', v);
+  if (iz.eylem === 'onay') return T('{kural}: bu plan onayınızı bekliyor.', v);
+  return iz.neden === 'yazamaz' ? T('{kural}: {n}. alt görev {isci} işçisine verilmedi; dosya değiştirecek ve o işçi yalnızca okuyabiliyor.', v)
+    : T('{kural}: {n}. alt görev için denetim eklenemedi; tur başına alt görev sınırı doldu.', v);
+}
+
+/** Alt görevin kısa satırı (örnek planda): "1. Kodu incele … 2. bitince başlar · Qwen · Ask" */
+const planSatiri = (t, i) => el('div', { class: 'orkestra-gorev ornek' }, el('div', { class: 'orkestra-gorev-ozet' }, el('b', { text: `${i + 1}. ${t.name}` }),
+  el('span', { class: 'orkestra-kime' },
+    t.after?.length ? el('span', { class: 'orkestra-etiket bekler', text: T('{list} bitince başlar', { list: t.after.map((n) => `${n}.`).join(', ') }) }) : null,
+    t.kural ? el('span', { class: 'orkestra-etiket kural', text: T('kuralınız ekledi') }) : null, `${t.isci || t.motor} · ${t.work === 'agent' ? 'Agent' : 'Ask'}`)));
+/** Kuralların örnek bir plandaki etkisi (sunucu: ornekPlan): çizim, alt görevler ve neyin değiştiği. Hiçbir şey çalışmaz. */
+function ornekPlanGorunumu(o) {
+  const liste = (baslik, izler) => (izler.length ? el('div', { class: 'orkestra-izler' }, el('b', { text: baslik }),
+    el('ul', {}, ...izler.map((iz) => el('li', { class: iz.eylem === 'atlandi' || iz.eylem === 'yazamaz' ? 'warn' : '', text: izMetni(iz) })))) : null);
+  return el('div', { class: 'ornek-plan' },
+    planGrafigi(o.plan, (t) => t.isci || t.motor),
+    el('div', { class: 'orkestra-gorevler' }, ...o.plan.tasks.map(planSatiri)),
+    liste(T('Kurallarınızın bu plana etkisi'), o.izler), liste(T('Sonraki turlarda ayrıca'), o.sonra || []),
+    o.izler.length || o.sonra?.length ? null : el('small', { class: 'orkestra-hint', text: T('Açık kurallarınız bu örnek planı değiştirmiyor: plan master\'ın yazdığı gibi çalışır.') }));
 }
 
 // Master'ın planı ve turun durumu (sunucu olayı "orkestra"): oturumda tek kart; her yeni olay öncekinin yerini alır.
@@ -3564,19 +3898,34 @@ function renderOrkestraCard(ev, duzenle = false) {
   }
   if (ev.asama !== 'onay' || !ev.plan) return;
   const plan = ev.plan;
+  const izler = ev.izler || [];
   const isciler = state.orkestra.durum.isciler || [];
   const kip = (t) => (t.work === 'agent' ? 'Agent' : 'Ask');
+  const isciAdi = (t) => t.isci || isciler.find((w) => w.key === t.motor)?.name || t.motor;
+  const sonra = (t) => (t.after?.length ? T('{list} bitince başlar', { list: t.after.map((n) => `${n}.`).join(', ') }) : '');
   const yanit = async (yol, govde) => {
     const r = await sCall(yol, { liveId: state.liveId, ...govde });
     if (!r.ok) return notice(r.error === 'no-plan' ? T('Bu plan artık geçerli değil; isteğinizi yeniden gönderin.') : r.error === 'bad-plan' ? T('Planda en az bir alt görev olmalı.') : T('Orkestrasyon başlatılamadı: {error}', { error: r.error || '?' }));
     if (r.run) applySplitRun(r.run);
   };
+  // Alt görev kaldırılınca onu denetlemek için kuralın eklediği alt görev de kalkar; bekleme numaraları kayar
+  const kalkacaklar = (i) => new Set([i + 1, ...plan.tasks.map((t, m) => (t.kural && (t.after || []).includes(i + 1) ? m + 1 : 0)).filter(Boolean)]);
+  const kaldir = (i) => {
+    const sil = kalkacaklar(i);
+    const yeniNo = new Map();
+    plan.tasks.forEach((_, m) => { if (!sil.has(m + 1)) yeniNo.set(m + 1, yeniNo.size + 1); });
+    plan.tasks = plan.tasks.filter((_, m) => !sil.has(m + 1)).map((t) => ({ ...t, after: (t.after || []).map((n) => yeniNo.get(n)).filter(Boolean) }));
+    renderOrkestraCard(ev, true);
+  };
   const satirlar = plan.tasks.map((t, i) => {
     if (!duzenle) return el('details', { class: 'orkestra-gorev' },
-      el('summary', {}, el('b', { text: `${i + 1}. ${t.name}` }), el('span', { class: 'orkestra-kime', text: `${t.isci || t.motor} · ${kip(t)}` })),
+      el('summary', {}, el('b', { text: `${i + 1}. ${t.name}` }),
+        el('span', { class: 'orkestra-kime' }, sonra(t) ? el('span', { class: 'orkestra-etiket bekler', text: sonra(t) }) : null, t.kural ? el('span', { class: 'orkestra-etiket kural', text: T('kuralınız ekledi') }) : null, `${isciAdi(t)} · ${kip(t)}`)),
+      t.role ? el('div', { class: 'orkestra-rol', text: T('Rol: {role}', { role: t.role }) }) : null,
       el('div', { class: 'orkestra-istem', text: t.prompt }));
     const ad = el('input', { type: 'text', class: 'input', maxlength: 60 }); ad.value = t.name; ad.oninput = () => { t.name = ad.value; };
     const istem = el('textarea', { class: 'input', rows: 4, maxlength: 8000 }); istem.value = t.prompt; istem.oninput = () => { t.prompt = istem.value; };
+    const rol = el('input', { type: 'text', class: 'input', maxlength: 80, placeholder: T('Ör. güvenlik denetçisi (isteğe bağlı)') }); rol.value = t.role || ''; rol.oninput = () => { t.role = rol.value; };
     const yazabilir = () => Boolean(isciler.find((w) => w.key === t.motor)?.yazar);
     const isci = el('select', { class: 'input' }, ...isciler.map((w) => el('option', { value: w.key, text: w.name, ...(w.key === t.motor ? { selected: '' } : {}) })));
     isci.onchange = () => { t.motor = isci.value; t.isci = isciler.find((w) => w.key === t.motor)?.name; if (!yazabilir()) t.work = 'ask'; renderOrkestraCard(ev, true); };
@@ -3585,17 +3934,31 @@ function renderOrkestraCard(ev, duzenle = false) {
       el('option', { value: 'agent', text: T('Agent: dosya değiştirir, komut çalıştırır'), disabled: !yazabilir(), ...(t.work === 'agent' ? { selected: '' } : {}) }));
     is.onchange = () => { t.work = is.value; };
     const alan = (etiket, girdi) => el('label', { class: 'split-field' }, el('span', { text: etiket }), girdi);
+    // Bir alt görev yalnızca kendinden önce yazılmış alt görevleri bekleyebilir
+    const bekle = i ? el('div', { class: 'split-field' }, el('span', { text: T('Şunlar bitince başlasın (sonuçları bu alt göreve verilir)') }),
+      el('div', { class: 'orkestra-bekle' }, ...plan.tasks.slice(0, i).map((o, n) => {
+        const kutu = el('input', { type: 'checkbox' });
+        kutu.checked = (t.after || []).includes(n + 1);
+        kutu.onchange = () => { t.after = [...new Set([...(t.after || []).filter((x) => x !== n + 1), ...(kutu.checked ? [n + 1] : [])])].sort((x, y) => x - y); };
+        return el('label', {}, kutu, el('span', { text: `${n + 1}. ${o.name}` }));
+      }))) : null;
     return el('div', { class: 'split-task' },
       el('div', { class: 'split-task-head' }, el('b', { text: T('{n}. alt görev', { n: i + 1 }) }),
-        plan.tasks.length > 1 ? el('button', { class: 'btn small ghost', type: 'button', text: T('Kaldır'), onclick: () => { plan.tasks.splice(i, 1); renderOrkestraCard(ev, true); } }) : null),
-      alan(T('Ad'), ad), alan(T('Ne yapacak'), istem), el('div', { class: 'split-row' }, alan(T('İşçi'), isci), alan(T('Kip'), is)));
+        plan.tasks.length > kalkacaklar(i).size ? el('button', { class: 'btn small ghost', type: 'button', text: T('Kaldır'), onclick: () => kaldir(i) }) : null),
+      alan(T('Ad'), ad), alan(T('Ne yapacak'), istem), el('div', { class: 'split-row' }, alan(T('İşçi'), isci), alan(T('Kip'), is)), alan(T('Rol'), rol), bekle);
   });
   const yazarlar = plan.tasks.filter((t) => t.work === 'agent').length;
+  const baslik = ev.tur > 1 ? T('Master\'ın {tur}. tur planı: {name}', { tur: ev.tur, name: plan.name || T('Orkestrasyon') }) : T('Master\'ın planı: {name}', { name: plan.name || T('Orkestrasyon') });
   append(el('div', { class: 'orkestra-card' },
-    el('div', { class: 'orkestra-baslik' }, orkestraIcon(), el('b', { text: T('Master\'ın planı: {name}', { name: plan.name || T('Orkestrasyon') }) })),
+    el('div', { class: 'orkestra-baslik' }, orkestraIcon(), el('b', { text: baslik })),
     plan.goal ? el('div', { class: 'orkestra-amac', text: plan.goal }) : null,
+    duzenle ? null : planGrafigi(plan, isciAdi),
     el('div', { class: 'orkestra-gorevler' }, ...satirlar),
-    el('small', { class: 'orkestra-hint', text: T('Onaylayınca {n} alt görev işçilerde başlar; siz onaylamadan hiçbir şey çalışmaz. Master sonuçları denetler ve gerekirse en çok {max} tura kadar kendisi yeni tur açar.', { n: plan.tasks.length, max: ev.enCok }) }),
+    !duzenle && izler.length ? el('div', { class: 'orkestra-izler' }, el('b', { text: T('Atölye\'nin planda değiştirdikleri') }),
+      el('ul', {}, ...izler.map((iz) => el('li', { class: iz.eylem === 'atlandi' || iz.eylem === 'yazamaz' ? 'warn' : '', text: izMetni(iz) })))) : null,
+    el('small', { class: 'orkestra-hint', text: ev.tur > 1
+      ? T('Bu turun planı, bir kuralınız istediği için onayınızı bekliyor. Onaylayınca {n} alt görev işçilerde başlar.', { n: plan.tasks.length })
+      : T('Onaylayınca {n} alt görev işçilerde başlar; siz onaylamadan hiçbir şey çalışmaz. Master sonuçları denetler ve gerekirse en çok {max} tura kadar kendisi yeni tur açar.', { n: plan.tasks.length, max: ev.enCok }) }),
     yazarlar && NO_ASK_MODES.includes(state.agentMode) ? el('small', { class: 'orkestra-hint warn', text: T('Agent alt görevleri bu oturumda seçili izin moduyla (İzinleri atla) çalışır: dosya ve komut işlemleri size sorulmadan yapılır.') }) : null,
     el('div', { class: 'orkestra-dugmeler' },
       el('button', { class: 'btn primary', type: 'button', text: T('Onayla ve başlat'), onclick: (e) => { e.target.disabled = true; yanit('/api/orkestra/onay', duzenle ? { plan } : {}); } }),
@@ -8579,7 +8942,10 @@ function renderSplitStrip() {
   const hit = splitOf(state.sessionId, state.liveId);
   if (!hit) { box.hidden = true; box.replaceChildren(); delete box.dataset.sig; return; }
   const { run, index } = hit;
-  const sig = JSON.stringify([run.id, run.status, run.error, run.compiled, index, getLang(), run.tasks.map((t) => [t.name, t.status, t.sessionId, t.liveId, t.error])]);
+  const sig = JSON.stringify([run.id, run.status, run.error, run.compiled, index, getLang(), run.tasks.map((t) => [t.name, t.status, t.sessionId, t.liveId, t.error, t.after])]);
+  // Aşamalı tur (orkestrasyon): alt görev, `after` ile gösterdiği alt görevler bitince başlar (sıralar 0'dan)
+  const staged = run.tasks.some((t) => t.after?.length);
+  const bekledigi = (t) => (t.after?.length && t.status === 'pending' ? `\n${T('{list} bitince başlar', { list: t.after.map((n) => `${n + 1}.`).join(', ') })}` : '');
   if (!box.hidden && box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const act = (text, onclick, cls = 'btn small') => el('button', { class: cls, type: 'button', text, onclick });
@@ -8588,7 +8954,7 @@ function renderSplitStrip() {
     if (i) steps.append(el('span', { class: 'flow-line' }));
     steps.append(el('button', {
       class: `flow-step ${t.status} ${i === index ? 'current' : ''}`, type: 'button', disabled: !(t.sessionId || t.liveId),
-      title: `${t.name}\n${T(SPLIT_STATE[t.status] || SPLIT_STATE.pending)}${t.error ? `: ${t.error}` : ''}`, onclick: () => openSplitPart(run, i),
+      title: `${t.name}\n${T(SPLIT_STATE[t.status] || SPLIT_STATE.pending)}${t.error ? `: ${t.error}` : ''}${bekledigi(t)}`, onclick: () => openSplitPart(run, i),
     }, splitDot(t, i), el('span', { class: 'flow-step-text' }, el('b', { text: t.name }), el('small', { text: splitTaskMeta(t) }))));
   });
   const done = run.tasks.filter((t) => t.status === 'done').length;
@@ -8600,7 +8966,8 @@ function renderSplitStrip() {
   let kind = '';
   if (run.status === 'running') {
     title = T('Alt ajanlar çalışıyor: {done}/{total} bitti', { done, total });
-    hint = T('Alt görevler aynı anda, her biri kendi oturumunda çalışıyor. Hepsi bitince sonuçlar ana oturuma gönderilir.');
+    hint = staged ? T('Alt görevler aşamalarla, her biri kendi oturumunda çalışıyor: bekleyen alt görev, beklediği bitince başlar. Hepsi bitince sonuçlar ana oturuma gönderilir.')
+      : T('Alt görevler aynı anda, her biri kendi oturumunda çalışıyor. Hepsi bitince sonuçlar ana oturuma gönderilir.');
     buttons.push(act(T('Durdur'), () => splitAction(run, 'stop')));
   } else if (run.status === 'compiling') {
     title = T('Sonuçlar ana oturuma gönderiliyor');

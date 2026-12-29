@@ -34,6 +34,7 @@ import { cleanFlow, createFlowRunner, flowProblem, isWait, MAX_FLOWS } from './a
 import { flowDraft, flowRevise } from './akis-taslak.js';
 import { createSplitRunner, splitDraft } from './bolme.js';
 import { cozumle, createOrchestrator, SORUN_METNI } from './orkestra.js';
+import { hazirYapilar, orkestraTaslak, ornekPlan } from './orkestra-taslak.js';
 import { LOCAL_ONLY_SERVICES } from './atlassian.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
@@ -181,10 +182,14 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   // Alt ajanlara bölme (bkz. bolme.js): alt görevler aynı anda, her biri kendi oturumunda çalışır; bitince sonuçlar ana
   // oturuma gönderilir. Her alt görev başlamadan önce motoru ve klasörü denetlenir.
+  // Yalnızca yerel oturumlara sunulan bir bağlantı (Outlook, Teams, veritabanı…) açık mı: o veri buluta çıkmamalı
+  const yerelVeriAcik = () => LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected);
   const splitRunner = createSplitRunner({
     manager,
     store,
     general: (cwd) => samePath(cwd, GENERAL_DIR),
+    // Aşamalı turda bekleyen alt görev, beklediğinin çıktısını alır: yerel modelin çıktısı yerel olmayan modele verilmez
+    canShare: (from, to) => !(yerelVeriAcik() && from.engine === 'yerel' && to.engine !== 'yerel'),
     canRun: async (task, run) => {
       if (samePath(run.cwd, GENERAL_DIR)) await fs.mkdir(GENERAL_DIR, { recursive: true });
       if (!(await fs.stat(run.cwd).catch(() => null))?.isDirectory()) return msg(run.lang, 'Klasör bulunamadı: {dir}', { dir: run.cwd });
@@ -200,16 +205,24 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   let copilotHazir = false;
   const copilotDenetle = async (force = false) => { copilotHazir = Boolean((await detectCopilot({ force }).catch(() => null))?.available); };
   copilotDenetle().catch(() => {});
-  const orkestraDurumu = () => cozumle(store.get().orkestra, [
+  const orkestraMotorlari = () => [
     ...(copilotHazir ? [{ key: 'copilot', name: 'GitHub Copilot' }] : []),
     ...settings.localStatus().models.map((m) => ({ key: `yerel:${m.id}`, name: m.name })),
     ...motorlar.status().motorlar.map((m) => ({ key: `acp:${m.id}`, name: m.ad })),
-  ], { yerelVeri: LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected) });
-  const orchestrator = createOrchestrator({ manager, store, splitRunner, durum: orkestraDurumu });
-  const orkestraYaniti = (lang) => {
-    const d = orkestraDurumu();
-    return { ok: true, ayar: store.get().orkestra, durum: { ...d, mesaj: d.sorun ? msg(lang, SORUN_METNI[d.sorun]) : '' } };
+  ];
+  // Bir ayarın (kayıtlı olan ya da taslak) bu bilgisayardaki motorlarla durumu
+  const orkestraDurumuOf = (ayar, lang) => {
+    const d = cozumle(ayar, orkestraMotorlari(), { yerelVeri: yerelVeriAcik() });
+    return lang ? { ...d, mesaj: d.sorun ? msg(lang, SORUN_METNI[d.sorun]) : '' } : d;
   };
+  const orkestraDurumu = () => orkestraDurumuOf(store.get().orkestra);
+  const orchestrator = createOrchestrator({ manager, store, splitRunner, durum: orkestraDurumu });
+  // hazir: tek tıkla kurulabilen yapılar (bkz. orkestra-taslak.js); her biri şemasıyla gösterilebilsin diye durumuyla gelir
+  // ornek: kuralların örnek bir plandaki etkisi (hiçbir şey çalışmaz); ayarlar ekranı her kayıttan sonra yeniden çizer
+  const orkestraYaniti = (lang) => ({
+    ok: true, ayar: store.get().orkestra, durum: orkestraDurumuOf(store.get().orkestra, lang), ornek: ornekPlan(orkestraDurumu(), lang),
+    hazir: hazirYapilar(store.get().orkestra, orkestraMotorlari(), lang).map((h) => ({ ...h, durum: orkestraDurumuOf(h.ayar, lang) })),
+  });
 
   // Güncelleme yolculuğu (bkz. guncelleme-yolu.js): adımlar kaydedilir, kesilirse kaldığı yerden sürer; "otomatik"
   // işaretli sürüm Atölye boştayken kendiliğinden kurulur. Boşta: sohbet turu, onay bekleyen soru, arka plan işi ve
@@ -1373,8 +1386,23 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     store.setOrkestra(req.body || {});
     await copilotDenetle();
     const d = orkestraDurumu();
-    console.log(`[orkestra] ayar kaydedildi: master ${d.master?.key || '-'}, ${d.isciler.length} işçi, en çok ${d.tur} tur${d.sorun ? ` (sorun: ${d.sorun})` : ''}`);
+    console.log(`[orkestra] ayar kaydedildi: master ${d.master?.key || '-'}, ${d.isciler.length} işçi, en çok ${d.tur} tur, ${d.asamali ? 'aşamalı plan' : 'yan yana plan'}, ${d.kurallar.filter((k) => k.acik && !k.eksik).length}/${d.kurallar.length} kural${d.sorun ? ` (sorun: ${d.sorun})` : ''}`);
     res.json(orkestraYaniti(normalizeLang(req.query.lang)));
+  }));
+  // Tarifle kurma: kullanıcının tarifi seçilen yapay zekâya gider, dönen yapı TASLAK olarak gösterilir; arayüzde
+  // "Bu yapıyı kur" denmeden hiçbir şey kaydedilmez. Yapay zekâ yazamazsa ayar değişmez, neden (reason) bildirilir.
+  app.post('/api/orkestra/taslak', wrap(async (req, res) => {
+    const lang = normalizeLang(req.query.lang);
+    await copilotDenetle();
+    try {
+      const r = await orkestraTaslak({ tarif: req.body?.tarif, ayar: store.get().orkestra, motorlar: orkestraMotorlari(), lang, ask: oneShot, target: askTarget(req.body) });
+      console.log(r.ok
+        ? `[orkestra] tariften taslak çıkarıldı${r.retried ? ' (ikinci istekte)' : ''}: master ${r.ayar.master}, ${r.ayar.isciler.length} işçi, ${r.ayar.kurallar.length} kural${r.atilan ? `, ${r.atilan} kural kullanılamadı` : ''}`
+        : `[orkestra] tariften taslak çıkarılamadı; neden: ${r.reason || 'bilinmiyor'}${r.detail ? ` (${r.detail})` : ''}${r.retried ? ', iki kez denendi' : ''}`);
+      res.json(r.ok ? { ok: true, taslak: { ayar: r.ayar, durum: orkestraDurumuOf(r.ayar, lang), aciklama: r.aciklama, atilan: r.atilan } } : r);
+    } catch (err) {
+      res.json({ ok: false, error: err.code === 'no-tarif' ? msg(lang, 'Nasıl bir ekip istediğinizi yazın.') : err.code === 'no-motor' ? msg(lang, 'Önce bir motor ekleyin: GitHub Copilot, yerel bir model ya da başka bir motor.') : String(err?.message || err) });
+    }
   }));
   app.post('/api/orkestra/onay', wrap(async (req, res) => {
     const r = await orchestrator.approve(req.body?.liveId, req.body?.plan);
