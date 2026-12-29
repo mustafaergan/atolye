@@ -115,6 +115,9 @@ export const EN = {
     'Switched to long context: Copilot was restarted and the conversation was loaded where it left off. The new limit shows in the Context panel after the first reply; if it does not change, this model does not support long context.',
   'Varsayılan bağlama dönüldü: Copilot yeniden başlatıldı ve konuşma kaldığı yerden yüklendi.':
     'Back to the default context: Copilot was restarted and the conversation was loaded where it left off.',
+  '"{name}" MCP sunucusuna ulaşılamadı: {detail}\nProgramın (ör. IDE) açık ve MCP sunucusunun çalışır olduğunu denetleyip mesajı yeniden gönderin; oturum kendiliğinden bağlanır.': 'Could not reach the "{name}" MCP server: {detail}\nCheck that the program (e.g. the IDE) is open and its MCP server is running, then send the message again; the session connects by itself.',
+  '"{name}" MCP sunucusu bu oturuma bağlandı; konuşma kaldığı yerden sürüyor.': 'The "{name}" MCP server is now connected to this session; the conversation continues where it was.',
+  '"{name}" MCP sunucusu çalışıyor ama Copilot ona bağlanmadı ({detail}). Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmış olabilir; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.': 'The "{name}" MCP server is running but Copilot did not connect to it ({detail}). Your organization\'s Copilot policy may have turned off third-party tools; in that case choose a local model at the top right and open a new session.',
   "Mesajdaki klasörlere Copilot'un erişimi açıldı: {dirs}": 'Copilot was given access to the folders in your message: {dirs}',
   'Oturum yanıt vermiyordu ve kapatıldı. Listeden yeniden açabilirsiniz.': 'The session was not responding and was closed. You can reopen it from the list.',
   'Geçerli bir adres girin (https://… ile başlamalı)': 'Enter a valid address (it must start with https://…)',

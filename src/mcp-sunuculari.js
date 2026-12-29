@@ -238,6 +238,21 @@ export async function test(body = {}, { cwd = process.cwd(), env = process.env, 
   }
 }
 
+/** Oturuma verilen bir sunucu (acpServers biçimi) şu anda yanıt veriyor mu: { ok, tools, error } */
+export async function probe(server, { cwd = process.cwd(), env = process.env, timeoutMs = 8000 } = {}) {
+  const obj = (list) => Object.fromEntries((list || []).map((x) => [x.name, x.value]));
+  const cfg = server.url ? { type: server.type, url: server.url, headers: obj(server.headers) } : { type: 'stdio', command: server.command, args: server.args, env: obj(server.env) };
+  const client = new McpClient(server.name, cfg, { cwd, authEnv: env, fetchImpl: (u, o) => agFetch(u, o, env) });
+  try {
+    await client.connect(timeoutMs);
+    return { ok: client.status === 'connected', tools: client.tools?.length || 0, error: String(client.error || '').slice(0, 200) };
+  } catch (err) {
+    return { ok: false, tools: 0, error: String(err?.message || err).slice(0, 200) };
+  } finally {
+    client.close();
+  }
+}
+
 // ---------- Yapıştırılan yapılandırmayı anlama ----------
 /** JSON'daki açıklamaları ve sondaki virgülleri atar (VS Code'un mcp.json dosyası bunlara izin verir); metinlerin içi korunur */
 const relaxed = (t) => t

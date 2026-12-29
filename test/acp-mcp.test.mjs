@@ -13,6 +13,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -133,4 +134,80 @@ test('Copilot: atolye ve tarayici gönderilmez; eski oturum yüklenirken de sunu
   assert.ok(names.includes('ornek') && names.includes('yerel') && names.includes('onayli'));
   const resumed = await ask({ cwd: PROJE, resume: 'eski-oturum', acp: acpMotor() }, 'MCPLER');
   assert.ok(JSON.parse(lastText(resumed).replace(/^önceki cevap/, '')).some((s) => s.name === 'ornek'));
+});
+
+// ---------- Copilot: seçili MCP sunucusu oturuma gerçekten bağlı mı ----------
+/** IDE'nin MCP sunucusu gibi küçük bir HTTP sunucusu; kapatılıp aynı adreste yeniden açılabilir */
+async function ide(port = 0) {
+  const srv = http.createServer((q, r) => {
+    let b = '';
+    q.on('data', (d) => { b += d; }).on('end', () => {
+      if (q.method !== 'POST') { r.writeHead(405); r.end(); return; }
+      const m = JSON.parse(b);
+      if (m.id === undefined) { r.writeHead(202); r.end(); return; }
+      const result = m.method === 'initialize' ? { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ide', version: '1' } } : { tools: [{ name: 'calistir', inputSchema: { type: 'object' } }] };
+      r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));
+    });
+  });
+  await new Promise((r) => { srv.listen(port, '127.0.0.1', r); });
+  return { port: srv.address().port, close: () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }) };
+}
+const ASK = 'MCPLER ("ide" MCP sunucusunun araçlarını kullan)';
+const saveIde = (port) => fs.writeFileSync(FILE, JSON.stringify({ mcpServers: port ? { ide: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } } : {} }));
+async function withCopilot(mode, run) {
+  Object.assign(process.env, { FAKE_MCP_HTTP: '1', FAKE_MCP_EVENTS: mode });
+  const events = [];
+  const s = new CopilotSession({ cwd: BASKA, emit: (e) => events.push(e) });
+  const turn = async (text) => { const n = sdk(events, 'result').length; s.send(text); await until(() => sdk(events, 'result').length > n, 30_000); };
+  try { s.start(); await s.ready; await run({ events, turn, s }); } finally { s.close(); delete process.env.FAKE_MCP_HTTP; delete process.env.FAKE_MCP_EVENTS; }
+}
+
+test('Copilot: oturum açıldıktan sonra eklenen MCP sunucusu seçilince oturum yeniden yüklenir ve bağlanır', async () => {
+  const a = await ide();
+  try {
+    saveIde(0);
+    await withCopilot('bagla', async ({ events, turn, s }) => {
+      await turn('MCPLER');
+      const id = s.sessionId;
+      saveIde(a.port);
+      await turn(ASK);
+      assert.match(notes(events), /"ide" MCP sunucusu bu oturuma bağlandı/);
+      assert.match(lastText(events), /"name":"ide"/);
+      assert.equal(s.sessionId, id, 'aynı konuşma sürer');
+      await turn(ASK);
+      assert.equal(notes(events).match(/bu oturuma bağlandı/g).length, 1, 'bağlıyken yeniden yüklenmez');
+    });
+  } finally { await a.close(); }
+});
+
+test('Copilot: IDE oturum açılırken kapalıysa sebep söylenir; açılınca sonraki mesajda bağlanır', async () => {
+  const a = await ide();
+  await a.close();
+  saveIde(a.port);
+  let b;
+  try {
+    await withCopilot('bagla', async ({ events, turn, s }) => {
+      await turn(ASK);
+      assert.match(notes(events), /"ide" MCP sunucusuna ulaşılamadı/);
+      assert.doesNotMatch(notes(events), /bağlandı/);
+      await until(() => s.mcp.get('ide').status === 'failed'); // ajanın açılıştaki denemesi bitti
+      b = await ide(a.port);
+      await turn(ASK);
+      assert.match(notes(events), /"ide" MCP sunucusu bu oturuma bağlandı/);
+    });
+  } finally { await b?.close(); }
+});
+
+test('Copilot: sunucu çalıştığı hâlde Copilot bağlanmıyorsa politika söylenir, oturum bir kez yeniden yüklenir', async () => {
+  const a = await ide();
+  try {
+    saveIde(a.port);
+    await withCopilot('politika', async ({ events, turn, s }) => {
+      await turn(ASK);
+      assert.match(notes(events), /çalışıyor ama Copilot ona bağlanmadı \(disabled\)/);
+      const conn = s.conn;
+      await turn(ASK);
+      assert.equal(s.conn, conn, 'ikinci mesajda yeniden başlatılmaz');
+    });
+  } finally { await a.close(); }
 });

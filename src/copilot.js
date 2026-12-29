@@ -25,12 +25,14 @@ import { validWork, denyMessage, deniedInstruction } from './workmode.js';
 import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
 import { ensureInstalled, spawnMotor } from './motorlar.js';
-import { acpServers, withTokens } from './mcp-sunuculari.js';
+import { acpServers, probe, withTokens } from './mcp-sunuculari.js';
 import * as izinler from './izinler.js';
 import { storeMu } from './dagitim.js';
 
 export const PROTOCOL_VERSION = 1;
 const isWin = process.platform === 'win32';
+// Seçili MCP sunucusunun bağlanması en çok bu kadar beklenir (Copilot üç kez dener; kapalı sunucuda ~15 sn sürer)
+const MCP_WAIT_MS = 20_000;
 // Oturum sürerken beklenmedik biçimde kapanan ajan yeniden başlatılır ve aynı oturum yüklenir. Sonsuz döngü olmasın diye:
 // yeniden başlatmadan sonraki bu süre içinde yine kapanırsa vazgeçilir; bir oturumda en çok REVIVE_MAX kez denenir.
 const REVIVE_GAP_MS = Number(process.env.ATOLYE_ACP_YENIDEN_ARALIK) || 60_000;
@@ -434,6 +436,8 @@ export class CopilotSession {
     this.deniedIdle = false; // son redden sonra ajan yeni bir şey yapmadı mı
     this.interrupted = false; // süren turu kullanıcı mı durdurdu
     this.prompted = false; // bu süreçte Copilot'a en az bir istem gönderildi mi (yeniden başlatmada konuşma var sayılır)
+    this.mcp = new Map(); // bu sürece verilen MCP sunucuları: ad → { sig, status, error, tools } (durumu yalnızca Copilot bildirir)
+    this.mcpRefused = new Set(); // çalıştığı hâlde Copilot'un bağlanmadığı sunucular: her mesajda yeniden başlatılmaz
     this.ready = null;
   }
 
@@ -485,8 +489,8 @@ export class CopilotSession {
     this.conn = conn;
     const init = await this.conn.request('initialize', {
       protocolVersion: PROTOCOL_VERSION,
-      // _meta: Copilot'un oturum harcaması (AI kredisi) olaylarına abonelik; tanımayan sürümler yok sayar
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { 'github.com/copilot': { events: ['session.usage_checkpoint'] } } },
+      // _meta: Copilot'un oturum harcaması (AI kredisi) ve MCP sunucularının durumu olaylarına abonelik; tanımayan sürümler yok sayar
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { 'github.com/copilot': { events: ['session.usage_checkpoint', 'session.mcp_server_status_changed', 'session.mcp_server_tools_loaded'] } } },
       clientInfo: { name: 'atolye', version: '2' },
     });
     this.promptCaps = init?.agentCapabilities?.promptCapabilities || {};
@@ -548,6 +552,7 @@ export class CopilotSession {
    */
   async #mcpServers(caps) {
     const { servers, skipped, unapproved } = acpServers(this.cwd, { copilot: !this.acp, caps: caps || {} });
+    this.mcp = new Map(servers.map((s) => [s.name, { sig: JSON.stringify(s), status: '', error: '', tools: 0 }]));
     if (servers.length) console.log(`${this.tag} MCP sunucuları: ${servers.map((s) => s.name).join(', ')}`);
     const notes = [];
     if (skipped.length) {
@@ -619,6 +624,15 @@ export class CopilotSession {
   // Copilot'a özgü olaylar. usage_checkpoint: oturumun birikimli harcaması (1 AI kredisi = 10^9 nano AIU).
   // Kalan plan kotası Copilot tarafından bildirilmez.
   #onSessionEvent(p) {
+    if (p?.type === 'session.mcp_server_status_changed' || p?.type === 'session.mcp_server_tools_loaded') {
+      const m = this.mcp.get(p.data?.serverName);
+      if (!m) return;
+      if (p.type === 'session.mcp_server_tools_loaded') { m.tools = Number(p.data.toolCount) || 0; return; }
+      m.status = String(p.data.status || '');
+      m.error = String(p.data.error || '').slice(0, 200);
+      if (m.status !== 'pending') console.log(`${this.tag} MCP ${p.data.serverName}: ${m.status}${m.error ? ` (${m.error})` : ''}`);
+      return;
+    }
     if (p?.type !== 'session.usage_checkpoint') return;
     const nano = Number(p.data?.totalNanoAiu ?? p.data?.accountingSnapshot?.totalNanoAiu);
     if (!Number.isFinite(nano)) return;
@@ -845,6 +859,59 @@ export class CopilotSession {
   }
 
   /**
+   * Mesajda seçili MCP sunucuları (arayüzün eklediği `"<ad>" MCP` notu) bu oturumda gerçekten bağlı mı. Copilot sunuculara
+   * yalnızca oturum açılırken bağlanır: sunucu sonradan eklendiyse ya da o sırada kapalıysa (ör. IDE açılmamıştı) araçları
+   * hiç gelmez. Sunucu şimdi yanıt veriyorsa Copilot yeniden başlatılıp aynı konuşma yüklenir; vermiyorsa sebebi söylenir.
+   * Modele eklenecek not döner (bağlantı tamamsa boş). Durumu bildirmeyen eski sürümlerde yalnızca verilmemiş sunucuya bakılır.
+   */
+  async #ensureMcp(text) {
+    if (this.acp || !text.includes('" MCP')) return '';
+    const wanted = () => acpServers(this.cwd, { copilot: true, caps: { http: true, sse: true } }).servers.filter((s) => text.includes(`"${s.name}" MCP`));
+    const stop = () => this.closed || this.interrupted;
+    const settle = async (names) => {
+      const end = Date.now() + MCP_WAIT_MS;
+      while (!stop() && this.conn && Date.now() < end && names.some((n) => this.mcp.get(n)?.status === 'pending')) await new Promise((r) => setTimeout(r, 100));
+    };
+    const missing = (s) => { const m = this.mcp.get(s.name); return !m || m.sig !== JSON.stringify(s) || (m.status && m.status !== 'connected'); };
+    const say = (content) => this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content } });
+    const list = wanted();
+    const check = (servers) => Promise.all(servers.map(async (s) => ({ s, ...(await probe(s, { cwd: this.cwd })) })));
+    // Copilot kapalı adresi ~15 sn boyunca yeniden dener: hâlâ bağlanıyorsa sunucuya kendimiz bakarız, kapalıysa beklenmez
+    const early = await check(list.filter((s) => s.url && this.mcp.get(s.name)?.status === 'pending'));
+    const down = early.filter((p) => !p.ok && this.mcp.get(p.s.name)?.status !== 'connected');
+    await settle(list.filter((s) => !down.some((p) => p.s === s)).map((s) => s.name));
+    const bad = list.filter((s) => missing(s) && !down.some((p) => p.s === s));
+    if ((!bad.length && !down.length) || stop()) return '';
+    const probes = [...down, ...(await check(bad))];
+    if (stop()) return '';
+    const up = probes.filter((p) => p.ok).map((p) => p.s);
+    const failed = [];
+    for (const p of probes.filter((x) => !x.ok)) {
+      failed.push(p.s.name);
+      say(msg(this.lang, '"{name}" MCP sunucusuna ulaşılamadı: {detail}\nProgramın (ör. IDE) açık ve MCP sunucusunun çalışır olduğunu denetleyip mesajı yeniden gönderin; oturum kendiliğinden bağlanır.', { name: p.s.name, detail: [p.s.url?.replace(/[?#].*$/, ''), p.error || '?'].filter(Boolean).join(' · ') }));
+    }
+    const fresh = up.filter((s) => !this.mcpRefused.has(JSON.stringify(s)));
+    if (fresh.length && !(this.prompted && !this.canLoad)) {
+      await this.#reload();
+      if (this.closed || !this.booted) return '';
+      await settle(fresh.map((s) => s.name));
+      if (stop()) return '';
+    }
+    for (const s of up) {
+      const m = this.mcp.get(s.name);
+      if (!missing(s)) {
+        console.log(`${this.tag} MCP ${s.name}: oturum yeniden yüklenerek bağlandı`);
+        say(msg(this.lang, '"{name}" MCP sunucusu bu oturuma bağlandı; konuşma kaldığı yerden sürüyor.', { name: s.name }));
+        continue;
+      }
+      failed.push(s.name);
+      this.mcpRefused.add(JSON.stringify(s));
+      say(msg(this.lang, '"{name}" MCP sunucusu çalışıyor ama Copilot ona bağlanmadı ({detail}). Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmış olabilir; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.', { name: s.name, detail: m?.error || m?.status || '?' }));
+    }
+    return failed.length ? `\n\n[Atölye: MCP server not connected in this session: ${failed.join(', ')}. The user has already been told why. Do not inspect or edit MCP configuration files; say briefly what you could not do.]` : '';
+  }
+
+  /**
    * Bağlam penceresini değiştirir. Copilot bunu bir seçenek olarak sunuyorsa hemen uygulanır. Sunmuyorsa Copilot
    * "--context <seviye>" ile yeniden başlatılır ve aynı oturum yüklenir: konuşma Copilot'ta kaldığı yerden sürer.
    */
@@ -1061,11 +1128,17 @@ export class CopilotSession {
     try {
       while (this.queue.length && !this.closed && this.booted) {
         const { text, images } = this.queue.shift();
+        this.interrupted = false;
         const granted = await this.#grantMentioned(text);
         if (this.closed || !this.booted) break;
+        const mcpNote = await this.#ensureMcp(text);
+        if (this.closed || !this.booted) break;
+        if (this.interrupted) { // kullanıcı bağlantı beklenirken durdurdu: istem gönderilmez
+          this.emit({ type: 'sdk', msg: { type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 0, num_turns: 0, terminal_reason: 'interrupted', result: '' } });
+          continue;
+        }
         // Modele kısa not: klasöre erişim açıldı (yoksa önceki denemesinden "erişilemiyor" sonucuna varabilir)
         const note = granted.length ? `\n\n[Atölye: ${granted.join(', ')} — access granted; read it with your file/shell tools.]` : '';
-        this.interrupted = false;
         await this.#leavePlanMode();
         if (this.closed || !this.booted) break;
         // Önceki turdan kalan, ajana iletilememiş ret notu bu istemle gider
@@ -1074,7 +1147,7 @@ export class CopilotSession {
         this.deniedIdle = false;
         let prompt = [
           ...(this.promptCaps.image ? images.map((i) => ({ type: 'image', mimeType: i.mediaType, data: i.data })) : []),
-          { type: 'text', text: text + note + late },
+          { type: 'text', text: text + note + mcpNote + late },
         ];
         const started = Date.now();
         let stopReason = 'end_turn';

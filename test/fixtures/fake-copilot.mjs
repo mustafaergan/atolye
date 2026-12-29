@@ -82,6 +82,21 @@ const initResult = {
     agentInfo: { name: 'sahte-copilot', version: '1.0.0' },
 };
 let usageEvents = false;
+let mcpEvents = false;
+// Gerçek Copilot gibi: MCP sunucularına yalnızca oturum açılırken/yüklenirken bağlanır ve durumu olayla bildirir.
+// FAKE_MCP_EVENTS: 'bagla' (adres yanıt veriyorsa connected, vermiyorsa failed), 'politika' (hep disabled)
+async function connectMcp(cx, sessionId, servers) {
+  if (!mcpEvents || !process.env.FAKE_MCP_EVENTS) return;
+  const event = (type, data) => cx.notify('github.com/copilot/sessionEvent', { sessionId, type, data });
+  for (const s of servers || []) {
+    await event('session.mcp_server_status_changed', { serverName: s.name, status: 'pending' });
+    setTimeout(async () => {
+      if (process.env.FAKE_MCP_EVENTS === 'politika') { event('session.mcp_server_status_changed', { serverName: s.name, status: 'disabled' }); return; }
+      const ok = s.url ? await fetch(s.url).then(() => true, () => false) : true;
+      event('session.mcp_server_status_changed', { serverName: s.name, status: ok ? 'connected' : 'failed', ...(ok ? {} : { error: 'connection refused' }) });
+    }, 150);
+  }
+}
 // FAKE_MODES: gerçek Copilot gibi kendi oturum kiplerini bildirir; değeri açılıştaki kiptir (agent / plan)
 const MODE = 'https://agentclientprotocol.com/protocol/session-modes#';
 const sessionModes = () => (process.env.FAKE_MODES ? { modes: { currentModeId: MODE + process.env.FAKE_MODES, availableModes: ['agent', 'plan', 'autopilot'].map((m) => ({ id: MODE + m, name: m })) } } : {});
@@ -97,6 +112,7 @@ acp.agent({ name: 'sahte-copilot' })
   .onRequest('initialize', (ctx) => {
     // Gerçek Copilot gibi: harcama olayları yalnızca istemci abone olduysa gönderilir
     usageEvents = Boolean(ctx.params?.clientCapabilities?._meta?.['github.com/copilot']?.events?.includes('session.usage_checkpoint'));
+    mcpEvents = Boolean(ctx.params?.clientCapabilities?._meta?.['github.com/copilot']?.events?.includes('session.mcp_server_status_changed'));
     return initResult;
   })
   .onRequest('session/new', (ctx) => {
@@ -106,6 +122,7 @@ acp.agent({ name: 'sahte-copilot' })
       sessionId,
       update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Konuşmayı özetle' }, { name: 'review', description: 'Kod incelemesi' }] },
     });
+    connectMcp(ctx.client, sessionId, ctx.params.mcpServers);
     sessions.get(sessionId).effort = 'medium';
     // FAKE_STARTUP_TEXT: gerçek Copilot CLI 1.0.122 gibi oturum açılırken, hiçbir tur yokken ajan metni gönderir (ör. "Warning:
     // Run /login again…"). İki parça hâlinde, session/new cevabından önce; FAKE_STARTUP_LATE varsa tek parça, cevaptan sonra.
@@ -146,6 +163,7 @@ acp.agent({ name: 'sahte-copilot' })
     const s = sessions.get(sessionId) || { cwd, history: [{ role: 'user', text: 'önceki soru' }, { role: 'agent', text: 'önceki cevap' }] };
     s.mcp = ctx.params.mcpServers || [];
     sessions.set(sessionId, s);
+    connectMcp(ctx.client, sessionId, s.mcp);
     for (const h of s.history) {
       await send(ctx.client, sessionId, { sessionUpdate: h.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text: h.text } });
     }

@@ -6178,7 +6178,8 @@ function warnOneLink(activeLink) {
   if (currentEngine() === 'copilot') {
     // Copilot hangi araçların yüklendiğini bildirmez; veri bağlantılarında Atölye REST ile getirir, tarayıcıda getiremez
     if (LINKS[activeLink].custom && !LINKS[activeLink].mcp && links.status?.services?.tarayici?.library) text = T('Copilot\'ta tarayıcı araçları kuruluş politikasıyla kapalı olabilir. Bu durumda Copilot, bağlantı kurulurken yüklenen Playwright\'ı bir betikle kullanır; yeni bir şey kurması gerekmez.');
-    else if (LINKS[activeLink].custom) text = T('{name} bağlantısı yapay zekânın kendi aracıyla çalışır. Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmışsa Copilot bunu kullanamaz; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.', { name });
+    // MCP sunucusunda tahmin yazılmaz: bağlı değilse sebebini oturum bildirir (copilot.js #ensureMcp)
+    else if (LINKS[activeLink].custom && !LINKS[activeLink].mcp) text = T('{name} bağlantısı yapay zekânın kendi aracıyla çalışır. Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmışsa Copilot bunu kullanamaz; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.', { name });
   } else if (state.mcpServers) {
     const status = state.mcpServers[linkServer(activeLink)];
     if (!status) text = T('{name} bağlantısı bu oturuma yüklenmemiş: bağlantı oturum açıldıktan sonra kurulmuş olabilir. Yeni bir oturum açıp yeniden deneyin.', { name });
