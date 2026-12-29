@@ -16,6 +16,7 @@
 import net from 'node:net';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
+import { loadDriver } from './suruculer.js';
 import { formatRows } from './database.js';
 import { decompressors } from './kafka-sikistirma.js';
 
@@ -25,16 +26,7 @@ const TEXT_MAX = 60_000;
 const clamp = (n, def, max) => Math.min(Math.max(Math.floor(Number(n)) || def, 1), max);
 const cut = (s, max = TEXT_MAX) => (s.length > max ? `${s.slice(0, max)}\n… (kısaltıldı: ${s.length - max} karakter daha var)` : s);
 
-async function load(name) {
-  try { return await import(name); } catch (err) {
-    if (err?.code === 'ERR_MODULE_NOT_FOUND') throw new Error(`Bu bağlantı için gereken "${name}" paketi kurulu değil. Atölye'nin tam paketini kurun ya da kurulum klasöründe "npm install" çalıştırın.`);
-    throw err;
-  }
-}
-const drivers = {
-  mongodb: () => load('mongodb'),
-  kafka: async () => { const m = await load('kafkajs'); return m.default || m; },
-};
+const drivers = { mongodb: () => loadDriver('mongodb'), kafka: () => loadDriver('kafka') };
 /** Testler için: sürücüyü değiştirir */
 export function setDriver(kind, loader) { drivers[kind] = loader; }
 

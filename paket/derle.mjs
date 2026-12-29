@@ -98,11 +98,14 @@ const STAGES = {
     log('dosyalar', `Atölye ${pkg().version} → ${APP}`);
   },
 
-  bagimlilik() {
+  async bagimlilik() {
     const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
     execFileSync(npm, ['ci', '--omit=dev', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: APP, stdio: 'inherit', shell: process.platform === 'win32' });
     if (fs.existsSync(path.join(APP, 'node_modules', '@anthropic-ai'))) fail('bagimlilik', 'pakette @anthropic-ai bileşeni var (Store sürümü Claude bileşeni içermez; paket/LISANS-KURALLARI.md 1)');
-    log('bagimlilik', 'üretim bağımlılıkları kuruldu');
+    // MongoDB ve Kafka sürücüleri öbür paketlerde sonradan iner; Store sürümü kod indiremez (LISANS-KURALLARI.md 3, 10.2.2)
+    const { DRIVERS, installDriver } = await import('../src/suruculer.js');
+    for (const id of Object.keys(DRIVERS)) await installDriver(id, { dir: path.join(APP, 'suruculer') });
+    log('bagimlilik', 'üretim bağımlılıkları ve veri sürücüleri kuruldu');
   },
 
   node() {
@@ -193,5 +196,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const todo = asked.length ? asked : ALL;
   const unknown = todo.filter((s) => !STAGES[s]);
   if (unknown.length) fail('derle', `bilinmeyen aşama: ${unknown.join(', ')} (geçerli: ${[...ALL, ...EXTRA].join(', ')})`);
-  for (const s of [...ALL, ...EXTRA].filter((x) => todo.includes(x))) STAGES[s]();
+  for (const s of [...ALL, ...EXTRA].filter((x) => todo.includes(x))) await STAGES[s]();
 }

@@ -153,7 +153,7 @@ test('veri kaynakları ve SAP yalnızca yerel oturumda sunulur; adreste kullanı
 test('MongoDB: yazan ve kod çalıştıran işleçler reddedilir, sonuçlar sınırlanır, bağlantı kapatılır', async () => {
   for (const bad of [[{ $out: 'x' }], [{ $merge: { into: 'x' } }], [{ $facet: { a: [{ $match: { $where: '1' } }] } }], { a: { $function: {} } }]) assert.throws(() => v.checkMongo(bad), /yalnızca okuma/);
   let closed = 0; let opts; let pipeline;
-  const { BSON } = await import('mongodb');
+  const BSON = { EJSON: { parse: (x) => JSON.parse(x), stringify: (x) => JSON.stringify(x) } }; // sürücü pakette gelmez (src/suruculer.js)
   const cursor = (list) => ({ toArray: async () => list });
   class MongoClient {
     constructor(url, o) { opts = o; }

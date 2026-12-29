@@ -59,6 +59,7 @@ import * as chrome from './chrome.js';
 import * as tomcat from './tomcat.js';
 import { scanProject } from './intellij.js';
 import * as oracleClient from './oracle-client.js';
+import * as suruculer from './suruculer.js';
 import { bridge, bridgeHandlers } from './kopru.js';
 import { searchSessions } from './search.js';
 import { validWork } from './workmode.js';
@@ -1126,6 +1127,22 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (status.phase === 'download' && !status.received) console.log('[oracle] istemci indirme başlatıldı');
     done.then((st) => console.log(`[oracle] istemci indirme: ${st.phase === 'done' ? `tamam (${st.installed})` : st.error}`)).catch(() => {});
     res.json(oracleClient.status());
+  }));
+  // MongoDB ve Kafka sürücüleri pakette gelmez, kullanıcı istediğinde iner (bkz. suruculer.js); arayüz durumu aralıklarla sorar
+  app.get('/api/suruculer/:id', wrap(async (req, res) => {
+    const st = suruculer.status(req.params.id);
+    res.status(st ? 200 : 404).json(st || { error: 'not-found' });
+  }));
+  app.post('/api/suruculer/:id', wrap(async (req, res) => {
+    const { id } = req.params;
+    const before = suruculer.status(id);
+    if (!before) return res.status(404).json({ error: 'not-found' });
+    const done = suruculer.start(id);
+    if (before.phase !== 'download' && !before.installed && before.supported) {
+      console.log(`[sürücü] ${id} indirme başlatıldı`);
+      done.then((st) => console.log(`[sürücü] ${id} indirme: ${st.phase === 'done' ? 'tamam' : st.error}`));
+    }
+    res.json(suruculer.status(id));
   }));
   // Teams: Graph Explorer'dan alınan erişim anahtarı yalnızca bellekte tutulur (yukarıda); araçlar yalnızca yerel LLM
   // oturumlarına sunulur ve isteklerini aşağıdaki iç kapıdan geçirir (bkz. teams.js)

@@ -6096,7 +6096,9 @@ function renderLinks() {
 
   const needsClient = id === 'oracle' && (oracleClientUi.active || Object.entries(links.result).some(([k, r]) => k.startsWith('oracle|') && r?.needsClient));
   const retest = () => { const failed = items.find((r) => links.result[resultKey(r.id)]?.needsClient) || items[0]; if (failed) runTest(failed.id); };
-  const body = [list];
+  // MongoDB / Kafka: sürücü pakette gelmez; inmemişse kutusu en üstte durur
+  const driver = ['mongodb', 'kafka'].includes(id) ? driverBox(id, () => { if (links.edit === null) items.filter((r) => r.connected).forEach((r) => runTest(r.id)); }) : null;
+  const body = [driver, list];
   if (editing === null) {
     body.push(
       el('div', { class: 'links-actions' }, el('button', { class: 'btn', type: 'button', text: T('+ Yeni ekle'), onclick: () => open(NEW_LINK) }), helpButton(id)),
@@ -8837,6 +8839,40 @@ $('#handoffClose').onclick = () => handoffDlg().close();
 // buradan indirir: paket Oracle'ın sitesinden gelir (bkz. src/oracle-client.js). İndirme bitince bağlantı yeniden sınanır.
 const oracleClientUi = { status: null, timer: null, active: false };
 const mb = (n) => Math.round((n || 0) / 1e6);
+/** Pakette gelmeyen sürücünün (MongoDB, Kafka) indirme kutusu; sürücü hazırsa görünmez */
+function driverBox(id, onDone) {
+  const box = el('div', { class: 'links-steps oracle-client', role: 'status', hidden: true });
+  let timer = null;
+  let started = false; // kutu bu ekranda bir indirmeyi izledi: bitince bağlantılar yeniden sınanır
+  const draw = (st) => {
+    if (!st?.id) return;
+    const busy = st.phase === 'download';
+    box.hidden = st.installed && !started;
+    const text = busy ? T('{name} sürücüsü indiriliyor… %{p}', { name: st.name, p: st.size ? Math.min(100, Math.floor((st.received / st.size) * 100)) : 0 })
+      : st.installed ? T('{name} sürücüsü hazır.', { name: st.name })
+        : !st.supported ? T('{name} sürücüsü bu sürümde yok.', { name: st.name })
+          : st.phase === 'error' ? T('Sürücü indirilemedi: {error}', { error: st.error })
+            : T('{name} bağlantısı için küçük bir sürücü gerekiyor ({size} MB). Atölye\'yi büyütmemek için pakette gelmez; npm\'den bir kez iner ve bu bilgisayarda kalır.', { name: st.name, size: (st.size / 1048576).toLocaleString(getLang(), { maximumFractionDigits: 1 }) });
+    box.replaceChildren(...[
+      el('span', { text }),
+      !busy && !st.installed && st.supported ? el('div', { class: 'links-actions' },
+        el('button', { class: 'btn', type: 'button', text: st.phase === 'error' ? T('Yeniden dene') : T('Sürücüyü indir'), onclick: () => ask('POST') }),
+        el('a', { href: st.page, target: '_blank', rel: 'noopener noreferrer', text: T('Paket sayfası ({license} lisansı)', { license: st.license }) })) : null,
+    ].filter(Boolean));
+  };
+  const ask = async (method = 'GET') => {
+    clearTimeout(timer);
+    const st = await fetch(`/api/suruculer/${id}`, { method }).then((r) => r.json()).catch(() => null);
+    if (st?.phase === 'download') started = true;
+    if (st) draw(st);
+    if (started && st?.installed) onDone?.();
+    // İndirme sürerken saniyede bir sorulur; kutu ekrandan kalkınca durur
+    else if (started && (!st || st.phase === 'download') && box.isConnected) timer = setTimeout(ask, 1000);
+  };
+  ask();
+  return box;
+}
+
 function oracleClientBox(onDone) {
   const box = el('div', { class: 'links-steps oracle-client' });
   const draw = () => {

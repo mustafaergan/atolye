@@ -706,7 +706,9 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
     modlarda) ve yalnızca okuma. MongoDB'de `$out`, `$merge` ve JavaScript işleçleri reddedilir. Redis'te serbest komut
     yoktur. Kafka'da ileti yazılmaz, konum (offset) kaydedilmez; adres `sunucu:9092,sunucu2:9092`, TLS için başına
     `kafkas://`, SCRAM için sonuna `?mechanism=scram-sha-512`. Couchbase sorguları sunucuya "readonly" gider. SAP'de yalnızca
-    GET kullanılır ve yalnızca hizmetin tanımındaki varlık kümeleri okunur.
+    GET kullanılır ve yalnızca hizmetin tanımındaki varlık kümeleri okunur. MongoDB (1,5 MB) ve Kafka (0,1 MB) sürücüleri
+    pakette gelmez: bağlantı ekranındaki **Sürücüyü indir** düğmesi onları npm'den (varsa `~/.npmrc` içindeki şirket
+    yansısından) bir kez indirir, özetini doğrular ve `~/.atolye/suruculer` altına koyar.
   - **WebLogic** (REST yönetim arayüzü; kullanıcı adı + parola, yalnızca okuma): `weblogic_servers`,
     `weblogic_applications`, `weblogic_deployments`, `weblogic_datasources`. Parola düz metin saklandığı için
     yönetici hesabı yerine "Monitor" rolünde bir kullanıcı kullanın.
