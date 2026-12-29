@@ -29,7 +29,7 @@ const readPkg = (root = ROOT) => JSON.parse(fs.readFileSync(path.join(root, 'pac
 
 /**
  * Güncelleme dalı: kurulu sürümün package.json'ındaki "guncelleme.dal" (yoksa main). Basamaklı güncelleme bununla
- * yapılır: ör. 0.52 "surum-1" dalını izler; 1.0 orada yayınlanır ve ona yalnızca 0.52 geçer (bkz. atolye.ps1
+ * yapılır: ör. 1.0.x "surum-1.0" dalını izler (bkz. atolye.ps1
  * Get-UpdateBranch). ATOLYE_UPDATE_BRANCH ile değiştirilebilir.
  */
 export function updateBranch(pkg = (() => { try { return readPkg(); } catch { return {}; } })(), env = process.env) {

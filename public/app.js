@@ -3483,21 +3483,17 @@ function renderOrkestraCard(ev, duzenle = false) {
   scrollDown();
 }
 
-// Atölye 1.0 geçişine hazırlık raporu (sunucu: src/gecis/onrapor.js). Geçişin bu bilgisayarda ne bulacağını gösterir;
-// diske rapor dışında hiçbir şey yazılmamıştır. "Raporu kopyala" sorun bildirmek içindir (gizli değer içermez).
+// Ayarlar > Uygulama'daki "Atölye 1.0 geçişi" bölümü
 function settingsGecis() {
   if (!settingsUi.gecisDurum) {
     settingsUi.gecisDurum = { loading: true };
     fetch('/api/gecis').then((r) => r.json()).catch(() => ({})).then((d) => { settingsUi.gecisDurum = d || {}; if (settingsUi.tab === 'app') renderSettings(); });
   }
   const gd = settingsUi.gecisDurum;
-  if (gd.loading) return [];
+  if (gd.loading || !gd.durum) return [];
   // Yeni kurulumda geçiş bölümü gösterilmez (taşınan bir şey yok); geçiş durduysa nedeni yine görünür
-  if (isV1(gd.surum)) return gd.yeniKurulum && gd.durum !== 'hata' ? [] : settingsGecisSonuc(gd);
-  return settingsGecisHazirlik();
+  return gd.yeniKurulum && gd.durum !== 'hata' ? [] : settingsGecisSonuc(gd);
 }
-
-function isV1(v) { return Boolean(v) && String(v).localeCompare('1.0.0', undefined, { numeric: true }) >= 0; }
 
 // Atölye 1.0 geçişinin sonucu (sunucu: src/gecis/gecis.js): ne aktarıldı, yedek ne zaman silinecek
 function settingsGecisSonuc(g) {
@@ -3525,46 +3521,6 @@ function settingsGecisSonuc(g) {
         settingsUi.gecisDurum = d.ok ? { ...g, ...d } : g;
         setNote(d.ok ? T('Geçiş öncesi yedek silindi.') : T('Yedek silinemedi.'), d.ok ? 'ok' : 'err');
         renderSettings();
-      } })),
-  ];
-}
-
-// Atölye 1.0 geçişine hazırlık (0.5x sürümlerinde)
-function settingsGecisHazirlik() {
-  if (!settingsUi.gecis) {
-    settingsUi.gecis = { loading: true };
-    fetch('/api/gecis/on-rapor').then((r) => r.json()).catch(() => ({})).then((d) => { settingsUi.gecis = { rapor: d.rapor || null }; if (settingsUi.tab === 'app') renderSettings(); });
-  }
-  const g = settingsUi.gecis;
-  const r = g.rapor;
-  const head = el('div', { class: 'command-head', text: T('Atölye 1.0 geçişine hazırlık') });
-  const run = el('button', { type: 'button', class: 'btn ghost', text: g.running ? T('Hazırlanıyor…') : r ? T('Yeniden denetle') : T('Şimdi denetle'), disabled: g.running, onclick: async () => {
-    settingsUi.gecis = { ...g, running: true }; renderSettings();
-    const d = await fetch('/api/gecis/on-rapor', { method: 'POST' }).then((x) => x.json()).catch(() => ({}));
-    settingsUi.gecis = { rapor: d.rapor || r }; renderSettings();
-  } });
-  if (g.loading) return [head, sNote(T('Yükleniyor…'))];
-  if (!r) return [head, sNote(T('Atölye 1.0\'a geçişte sohbetleriniz ve ayarlarınız yeni yapıya aktarılacak. Bu denetim geçişi hiçbir şeyi değiştirmeden dener ve bu bilgisayarda ne bulduğunu gösterir. Birkaç dakika içinde kendiliğinden yapılır.')), el('div', { class: 'links-actions' }, run)];
-  const access = { gateway: T('şirket gateway\'i ({host})', { host: r.claude.sunucu }), 'api-anahtari': T('API anahtarı'), abonelik: T('claude.ai aboneliği'), 'bulut-saglayici': T('bulut sağlayıcı (Bedrock / Vertex)'), yok: T('kullanılmıyor') }[r.claude.tur] || r.claude.tur;
-  const o = r.oturumlar;
-  const lines = [
-    T('Claude erişimi: {v}', { v: access }),
-    T('Claude sohbetleri: {n} (aktarılabilir: {ok}, sorunlu: {bad}{unread})', { n: o.toplam, ok: o.donusturulebilen + o.bos, bad: o.sorunlu, unread: o.okunamayan ? `, ${T('okunamayan: {n}', { n: o.okunamayan })}` : '' }),
-    T('Bağlantılar: {v}', { v: r.baglantilar.servisler.join(', ') || T('yok') }),
-    r.disk.yeterli === false ? T('Disk: geçiş için yaklaşık {need} MB gerekiyor, {free} MB boş. Yer açmanız gerekecek.', { need: r.disk.gerekenMB, free: r.disk.bosMB }) : T('Disk: yeterli'),
-  ];
-  const warn = r.claude.tur === 'abonelik'
-    ? T('claude.ai aboneliği Atölye 1.0\'da kullanılamayacak. Sohbetleriniz yine aktarılacak; Claude\'u bir API anahtarı ya da şirket gateway\'iyle kullanmaya devam edebilir, GitHub Copilot ya da yerel bir model seçebilirsiniz.')
-    : r.claude.tur === 'bulut-saglayici' ? T('Bedrock / Vertex ayarı 1.0\'a kendiliğinden aktarılamayacak; geçişten sonra Ayarlar\'dan bağlantı eklemeniz gerekecek.') : '';
-  return [
-    head,
-    el('div', { class: 'links-result' }, lines.map((t) => el('div', { text: t }))),
-    warn && sNote(warn, 'err'),
-    el('div', { class: 'links-actions' },
-      el('span', { class: 'settings-version', text: T('Son denetim: {at}', { at: fmtDateTime(r.olusturma) }) }),
-      run,
-      el('button', { type: 'button', class: 'btn ghost', text: T('Raporu kopyala'), onclick: async () => {
-        try { await navigator.clipboard.writeText(JSON.stringify(r, null, 2)); setNote(T('Rapor kopyalandı. Gizli bilgi (token, parola, sohbet içeriği) içermez.'), 'ok'); } catch { setNote(T('Kopyalanamadı.'), 'err'); }
       } })),
   ];
 }
@@ -4824,7 +4780,6 @@ $('#settingsBtn').onclick = async () => {
   settingsUi.mcpDraft = null;
   Object.assign(proxyUi, { status: null, result: null }); // proxy ayarı da
   benefitUi.status = null;
-  settingsUi.gecis = null;
   settingsUi.gecisDurum = null;
   $('#settingsFilter').value = '';
   settingsUi.filter = '';
@@ -9723,7 +9678,7 @@ async function refreshJourney() {
   clearTimeout(journeyUi.timer);
   const j = await fetch('/api/guncelleme').then((r) => (r.ok ? r.json() : null)).catch(() => null);
   // 1.0'da sohbetlerin aktarımı arka planda sürer; şerit ilerlemeyi gösterir, bitince karşılama ekranı bir kez açılır
-  journeyUi.gecis = j && isV1(j.current) ? await fetch('/api/gecis').then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+  journeyUi.gecis = j ? await fetch('/api/gecis').then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
   // Geçiş bu sayfa açılırken ya da açıkken bitti: Claude kaydı ve aktarılan sohbetler sayfaya yansısın (yeni oturumlar
   // Claude ile açılır). Bir kez yapılır; geçiş sayfa yüklenmeden çok önce bittiyse de zararsızdır.
   if (journeyUi.gecis?.kutlama && !journeyUi.refreshedAfterMigration) {
@@ -9759,7 +9714,7 @@ async function refreshJourney() {
   renderJourney(j);
   // Güncelleme sürerken sık, değilse seyrek bakılır
   const g = journeyUi.gecis;
-  const active = !j || j.bekleyen?.durum === 'suruyor' || g?.durum === 'suruyor' || (isV1(j.current) && g?.durum === 'yok');
+  const active = !j || j.bekleyen?.durum === 'suruyor' || g?.durum === 'suruyor' || g?.durum === 'yok';
   journeyUi.timer = setTimeout(refreshJourney, active ? 4000 : 60_000);
 }
 
