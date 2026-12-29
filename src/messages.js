@@ -12,6 +12,8 @@ export const EN = {
   'Son yanıtını e-posta olarak yaz.': 'Write your last answer as an e-mail.',
   'Son yanıtını Teams mesajı olarak yaz.': 'Write your last answer as a Teams message.',
   'Adsız oturum': 'Untitled session',
+  'Nasıl bir ekip istediğinizi yazın.': 'Describe the team you want.',
+  'Önce bir motor ekleyin: GitHub Copilot, yerel bir model ya da başka bir motor.': 'Add an engine first: GitHub Copilot, a local model or another engine.',
   'Orkestrasyon kurulu değil. Ayarlar > Orkestrasyon bölümünden bir master ve en az bir işçi seçin.': 'Orchestration is not set up. Choose a master and at least one worker under Settings > Orchestration.',
   'Orkestrasyonda seçili bir motor artık yok. Ayarlar > Orkestrasyon bölümünden düzeltin.': 'An engine chosen for orchestration no longer exists. Fix it under Settings > Orchestration.',
   'Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo ya da veritabanı) açık ve yerel bir işçi seçili: işçinin çıktısı master\'a gider. Master\'ı yerel bir model yapın ya da yerel işçiyi çıkarın (Ayarlar > Orkestrasyon).': 'A connection that is only read by the local model (Outlook, Teams, Tempo or a database) is on and a local worker is chosen: the worker\'s output goes to the master. Make the master a local model or remove the local worker (Settings > Orchestration).',

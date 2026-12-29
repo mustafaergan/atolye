@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSplitRunner } from '../src/bolme.js';
-import { cozumle, createOrchestrator, masterNote, normalizeOrkestra, parsePlan, SORUN_METNI } from '../src/orkestra.js';
+import { cozumle, createOrchestrator, kuralCumlesi, kuralEksigi, kurallariUygula, masterNote, normalizeOrkestra, parsePlan, SORUN_METNI } from '../src/orkestra.js';
 import { EN } from '../src/messages.js';
 import { normalizeKisisel, StateStore } from '../src/store.js';
 
@@ -48,12 +48,12 @@ function fakeManager() {
   return m;
 }
 
-async function setup(ayar = AYAR, { yerelVeri = false } = {}) {
+async function setup(ayar = AYAR, { yerelVeri = false, canShare } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-orkestra-'));
   const store = new StateStore(path.join(dir, 'durum.json'));
   store.setOrkestra(ayar);
   const m = fakeManager();
-  const runner = createSplitRunner({ manager: m, store, baseDir: () => path.join(dir, 'bolmeler'), log: quiet });
+  const runner = createSplitRunner({ manager: m, store, baseDir: () => path.join(dir, 'bolmeler'), log: quiet, ...(canShare ? { canShare } : {}) });
   const ork = createOrchestrator({ manager: m, store, splitRunner: runner, durum: () => cozumle(store.get().orkestra, MOTORLAR, { yerelVeri }), log: quiet });
   const master = await m.open({ engine: 'copilot', cwd: 'C:/proje', mode: 'default', work: 'agent' });
   ork.isaretle(master, true);
@@ -66,7 +66,8 @@ async function setup(ayar = AYAR, { yerelVeri = false } = {}) {
 
 test('ayar: geçersiz motorlar ve yinelenen işçiler atılır, sınırlar düzeltilir', () => {
   const a = normalizeOrkestra({ master: 'claude', isciler: [{ motor: 'copilot', not: ' hızlı ', yazar: 1 }, { motor: 'copilot' }, { motor: 'x' }, null], tur: 9, gorev: 0 });
-  assert.deepEqual(a, { master: '', isciler: [{ motor: 'copilot', not: 'hızlı', yazar: true }], tur: 3, gorev: 6 });
+  assert.deepEqual(a, { master: '', isciler: [{ motor: 'copilot', not: 'hızlı', yazar: true }], tur: 3, gorev: 6, asamali: true, kurallar: [] });
+  assert.equal(normalizeOrkestra({ asamali: false }).asamali, false);
   assert.equal(normalizeKisisel({ motor: 'orkestra' }).motor, 'orkestra');
 });
 
@@ -216,4 +217,234 @@ test('düz cevap, vazgeçme, düzenlenmiş plan, komut ve bozuk kurulum', async 
   const y = await setup(AYAR, { yerelVeri: true });
   assert.throws(() => y.ork.beforeSend(y.master, 'İncele', 'tr'), { code: 'yerel-veri' });
   t.clean(); b.clean(); y.clean();
+});
+
+// ---------- Aşamalı plan ----------
+test('aşamalı plan: after yalnızca önce yazılmış alt görevleri gösterir, atılan alt görevle numaralar kayar, rol okunur', () => {
+  const d = cozumle(AYAR, MOTORLAR);
+  const p = parsePlan(plan([
+    { name: 'Araştır', prompt: 'hatayı bul', worker: 1, role: ' Hata avcısı ' },
+    { name: 'Boş', prompt: '' },
+    { name: 'Düzelt', prompt: 'düzelt', worker: 2, work: 'agent', after: [1, 2, 3, 9, 'x'] },
+    { name: 'Doğrula', prompt: 'testleri çalıştır', worker: 1, after: 3 },
+  ]), d);
+  assert.deepEqual(p.tasks.map((t) => [t.name, t.after, t.role]), [['Araştır', undefined, 'Hata avcısı'], ['Düzelt', [1], undefined], ['Doğrula', [2], undefined]]);
+  // Ayarda kapalıysa master'a anlatılmaz ve okunmaz
+  const duz = cozumle({ ...AYAR, asamali: false }, MOTORLAR);
+  assert.equal(parsePlan(plan([{ prompt: 'a' }, { prompt: 'b', after: [1] }]), duz).tasks[1].after, undefined);
+  assert.match(masterNote(d), /lists their numbers in "after"/);
+  assert.match(masterNote(d), /"role": optional/);
+  assert.doesNotMatch(masterNote(duz), /"after"/);
+  assert.match(masterNote(duz), /Tasks must be independent/);
+});
+
+test('aşamalı tur: bekleyen alt görev bekledikleri bitince başlar ve çıktılarını alır; beklediği düşerse çalışmaz', async () => {
+  const t = await setup();
+  t.sor('Hatayı bul ve düzelt');
+  t.m.answer(t.master, plan([
+    { name: 'Araştır', prompt: 'hatayı bul', worker: 1 },
+    { name: 'Düzelt', prompt: 'düzelt', worker: 2, work: 'agent', after: [1], role: 'Bakımcı' },
+    { name: 'Doğrula', prompt: 'doğrula', worker: 1, after: [2] },
+  ]), 'ana-10');
+  assert.deepEqual(t.son().plan.tasks.map((x) => x.after || []), [[], [1], [2]]);
+  const r = await t.ork.approve(t.master.liveId);
+  assert.deepEqual(r.run.tasks.map((x) => [x.status, x.after]), [['running', undefined], ['pending', [0]], ['pending', [1]]]);
+  assert.equal(t.isciler().length, 1, 'yalnızca kimseyi beklemeyen başlar');
+  const gonderilen = () => t.m.sent.filter((s) => s.entry !== t.master);
+  t.m.answer(gonderilen()[0].entry, 'Hata src/a.js 12. satırda', 'i-1');
+  await tick();
+  assert.equal(t.isciler().length, 2);
+  assert.match(gonderilen()[1].note, /started after sub-agent 1 \("Araştır"\) finished/);
+  assert.match(gonderilen()[1].note, /<subagent-output n="1">\nHata src\/a\.js 12\. satırda/);
+  assert.match(gonderilen()[1].note, /Your role in this subtask: Bakımcı\./);
+  assert.match(gonderilen()[1].note, /run in stages/);
+  // Düzeltme hata verir: onu bekleyen doğrulama çalıştırılmaz, master'a bitenle birlikte bildirilir
+  t.m.emit(gonderilen()[1].entry, { type: 'sdk', msg: { type: 'result', is_error: true, result: 'derlenmedi' } });
+  await tick();
+  const run = t.store.splitRuns()[0];
+  assert.deepEqual(run.tasks.map((x) => x.status), ['done', 'error', 'error']);
+  assert.match(run.tasks[2].error, /Beklediği 2\. alt görev sonuç üretmedi/);
+  assert.equal(t.isciler().length, 2);
+  assert.match(t.m.sent.filter((s) => s.entry === t.master).at(-1).text, /İşçiler bitti \(1\/3, 1\. tur\)/);
+  t.clean();
+});
+
+test('aşamalı tur: yeniden denemede düşen alt görev ve onu bekleyenler sırayla yeniden çalışır', async () => {
+  const t = await setup();
+  t.sor('İki aşamalı iş');
+  t.m.answer(t.master, plan([{ name: 'A', prompt: 'a', worker: 1 }, { name: 'B', prompt: 'b', worker: 1, after: [1] }]), 'ana-11');
+  const r = await t.ork.approve(t.master.liveId);
+  const gonderilen = () => t.m.sent.filter((s) => s.entry !== t.master);
+  await t.runner.stop(r.run.id);
+  await tick();
+  assert.deepEqual(t.store.splitRuns()[0].tasks.map((x) => x.status), ['stopped', 'stopped']);
+  await t.runner.retry(r.run.id);
+  assert.deepEqual(t.store.splitRuns()[0].tasks.map((x) => x.status), ['running', 'pending']);
+  t.m.answer(gonderilen().at(-1).entry, 'A bitti', 'i-a');
+  await tick();
+  assert.deepEqual(t.store.splitRuns()[0].tasks.map((x) => x.status), ['done', 'running']);
+  assert.match(gonderilen().at(-1).note, /A bitti/);
+  t.clean();
+});
+
+test('aşamalı tur: paylaşılamayan çıktı bekleyen alt ajana verilmez ve çıktı klasörü ona açılmaz', async () => {
+  // Yerel işçinin çıktısı yerel olmayan işçiye gitmez (server.js canShare)
+  const t = await setup({ ...AYAR, master: 'yerel:qwen' }, { canShare: (from, to) => !(from.engine === 'yerel' && to.engine !== 'yerel') });
+  t.sor('Postayı oku, özetle');
+  t.m.answer(t.master, plan([{ name: 'Oku', prompt: 'postayı oku', worker: 1 }, { name: 'Yaz', prompt: 'rapor yaz', worker: 2, after: [1] }]), 'ana-12');
+  await t.ork.approve(t.master.liveId);
+  const gonderilen = () => t.m.sent.filter((s) => s.entry !== t.master);
+  t.m.answer(gonderilen()[0].entry, 'GİZLİ: müşteri listesi', 'i-1');
+  await tick();
+  assert.equal(gonderilen().length, 2);
+  assert.match(gonderilen()[1].note, /its report is not passed to you/);
+  assert.doesNotMatch(gonderilen()[1].note, /GİZLİ/);
+  assert.deepEqual(t.isciler().map((o) => o.extraDirs.length), [1, 0]);
+  t.clean();
+});
+
+// ---------- Kurallar ----------
+const KURAL = (kosullar, eylem, over = {}) => ({ kosullar, eylem, ...over });
+
+test('kurallar: ayar düzeltilir, eksik kural saklanır ama uygulanmaz', () => {
+  const a = normalizeOrkestra({ ...AYAR, kurallar: [
+    KURAL([{ alan: 'kip', deger: 'x' }, { alan: 'metin', deger: ' test , sınama ' }, { alan: 'tur', deger: 99 }, { alan: 'isci', deger: 'bozuk' }, { alan: 'yok' }], { tur: 'ata', isci: 'acp:codex', metin: 'atılır' }, { id: 'k1', ad: ' Yazanlar ' }),
+    KURAL([], { tur: 'denetle', isci: 'bozuk', metin: 'güvenliğe bak' }, { id: 'k1', acik: false }),
+    KURAL([], { tur: 'ekle' }),
+    KURAL([], { tur: 'bilinmeyen' }), null,
+  ] });
+  assert.deepEqual(a.kurallar, [
+    { id: 'k1', ad: 'Yazanlar', acik: true, kosullar: [{ alan: 'kip', deger: 'agent' }, { alan: 'metin', deger: 'test , sınama' }, { alan: 'tur', deger: 2 }], eylem: { tur: 'ata', isci: 'acp:codex' } },
+    { id: 'k2', ad: '', acik: false, kosullar: [], eylem: { tur: 'denetle', isci: '', metin: 'güvenliğe bak' } },
+    { id: 'k3', ad: '', acik: true, kosullar: [], eylem: { tur: 'ekle', metin: '' } },
+  ]);
+  const d = cozumle(a, MOTORLAR);
+  assert.deepEqual(d.kurallar.map((k) => k.eksik), ['', 'eylem-isci', 'eylem-metin']);
+  assert.equal(kuralEksigi({ kosullar: [{ alan: 'metin', deger: ' , ' }], eylem: { tur: 'onay' } }, d.isciler), 'kosul-metin');
+  assert.equal(kuralEksigi({ kosullar: [{ alan: 'isci', deger: 'copilot' }], eylem: { tur: 'onay' } }, d.isciler), 'isci-yok');
+  assert.equal(kuralEksigi({ kosullar: [], eylem: { tur: 'ata', isci: 'copilot' } }, d.isciler), 'isci-yok', 'master işçi değilse hedef olamaz');
+  assert.equal(kuralEksigi({ kosullar: [], eylem: { tur: 'salt' } }, d.isciler), '');
+});
+
+test('kurallar: plana sırayla işlenir (işçi, salt okunur, ek istem, denetim, onay) ve neyin değiştiği izlenir', () => {
+  const kur = (kurallar) => cozumle({ ...AYAR, kurallar }, MOTORLAR);
+  const p = () => parsePlan(plan([
+    { name: 'Oku', prompt: 'src/ oku', worker: 1 },
+    { name: 'Düzelt', prompt: 'hatayı düzelt', worker: 2, work: 'agent' },
+    { name: 'TEST yaz', prompt: 'birim sınaması ekle', worker: 2, work: 'agent' },
+  ]), cozumle(AYAR, MOTORLAR));
+  const uygula = (kurallar, tur = 1) => { const d = kur(kurallar); return kurallariUygula(p(), d.kurallar, { isciler: d.isciler, tur }); };
+
+  // İşçiye ver: sözcük eşleşmesi büyük/küçük harfe bakmaz; dosya değiştiren iş yazamayan işçiye verilmez
+  let r = uygula([KURAL([{ alan: 'metin', deger: 'test' }], { tur: 'ata', isci: 'yerel:qwen' }), KURAL([{ alan: 'metin', deger: 'oku' }], { tur: 'ata', isci: 'acp:codex' })]);
+  assert.deepEqual(r.plan.tasks.map((t) => [t.motor, t.work]), [['acp:codex', 'ask'], ['acp:codex', 'agent'], ['acp:codex', 'agent']]);
+  assert.deepEqual(r.izler.map((i) => [i.sira, i.eylem, i.gorev, i.neden || i.isci]), [[1, 'atlandi', 3, 'yazamaz'], [2, 'ata', 1, 'Codex']]);
+
+  // Salt okunur + sonraki kural öncekinin sonucunu görür: artık "dosya değiştiren" olmayan iş Qwen'e verilebilir
+  r = uygula([KURAL([{ alan: 'metin', deger: 'sınama' }], { tur: 'salt' }), KURAL([{ alan: 'kip', deger: 'ask' }, { alan: 'isci', deger: 'acp:codex' }], { tur: 'ata', isci: 'yerel:qwen' })]);
+  assert.deepEqual(r.plan.tasks.map((t) => [t.motor, t.work]), [['yerel:qwen', 'ask'], ['acp:codex', 'agent'], ['yerel:qwen', 'ask']]);
+  assert.deepEqual(r.izler.map((i) => [i.eylem, i.gorev]), [['salt', 3], ['ata', 3]]);
+
+  // İsteme ekle + denetim: denetim planın sonuna gelir, denetlenen alt görevi bekler; kurallar denetime uygulanmaz
+  r = uygula([KURAL([{ alan: 'kip', deger: 'agent' }], { tur: 'denetle', isci: 'yerel:qwen', metin: 'Güvenlik açığı var mı bak.' }, { id: 'denetim' }), KURAL([], { tur: 'ekle', metin: 'Türkçe raporla.' })]);
+  assert.deepEqual(r.plan.tasks.map((t) => [t.name, t.motor, t.work, t.after, t.kural]), [
+    ['Oku', 'yerel:qwen', 'ask', undefined, undefined], ['Düzelt', 'acp:codex', 'agent', undefined, undefined], ['TEST yaz', 'acp:codex', 'agent', undefined, undefined],
+    ['Denetim: Düzelt', 'yerel:qwen', 'ask', [2], 'denetim'], ['Denetim: TEST yaz', 'yerel:qwen', 'ask', [3], 'denetim'],
+  ]);
+  assert.match(r.plan.tasks[3].prompt, /Güvenlik açığı var mı bak\.[^]*hatayı düzelt/);
+  assert.ok(r.plan.tasks.slice(0, 3).every((t) => t.prompt.endsWith('Türkçe raporla.')));
+  assert.ok(!r.plan.tasks[3].prompt.endsWith('Türkçe raporla.'));
+  assert.deepEqual(r.izler.filter((i) => i.eylem === 'denetle').map((i) => [i.gorev, i.ek, i.isci]), [[2, 4, 'Qwen'], [3, 5, 'Qwen']]);
+  assert.equal(r.onay, false);
+
+  // Onay: koşul tura bakar; kapalı ve eksik kurallar atlanır
+  const onay = [KURAL([{ alan: 'tur', deger: 2 }, { alan: 'kip', deger: 'agent' }], { tur: 'onay' }), KURAL([], { tur: 'salt' }, { acik: false }), KURAL([], { tur: 'ata', isci: '' })];
+  assert.deepEqual([uygula(onay, 1).onay, uygula(onay, 1).izler.length], [false, 0]);
+  r = uygula(onay, 2);
+  assert.deepEqual([r.onay, r.izler.map((i) => [i.eylem, i.gorev])], [true, [['onay', 0]]]);
+  assert.deepEqual(r.plan.tasks.map((t) => t.work), ['ask', 'agent', 'agent'], 'kapalı kural uygulanmaz');
+
+  // Denetimler tur başına alt görev sınırını aşamaz
+  const d = kur([KURAL([], { tur: 'denetle', isci: 'yerel:qwen' })]);
+  r = kurallariUygula(p(), d.kurallar, { isciler: d.isciler, enCok: 4 });
+  assert.deepEqual([r.plan.tasks.length, r.izler.map((i) => i.eylem)], [4, ['denetle', 'atlandi', 'atlandi']]);
+});
+
+test('kurallar: master dosya işini salt okunur işçiye verdiyse kural onu yazabilen işçiye verebilir; vermezse izlenir', () => {
+  const GOREVLER = [{ name: 'Düzelt', prompt: 'hatayı düzelt', worker: 1, work: 'agent' }, { name: 'Oku', prompt: 'src/ oku', worker: 1 }];
+  const d0 = cozumle(AYAR, MOTORLAR);
+  // İşaret yalnızca istenince yazılır (düzenlenmiş plan ve eski çağrılar etkilenmez)
+  assert.deepEqual(parsePlan(plan(GOREVLER), d0).tasks.map((t) => [t.work, t.istenen]), [['ask', undefined], ['ask', undefined]]);
+  const yazilan = (d = d0) => parsePlan(plan(GOREVLER), { ...d, niyet: true });
+  assert.deepEqual(yazilan().tasks.map((t) => [t.work, t.istenen]), [['ask', 'agent'], ['ask', undefined]]);
+
+  // Kural yok: alt görev salt okunur çalışır, bu izlenir ve işaret silinir
+  let r = kurallariUygula(yazilan(), [], { isciler: d0.isciler });
+  assert.deepEqual(r.plan.tasks.map((t) => [t.motor, t.work, 'istenen' in t]), [['yerel:qwen', 'ask', false], ['yerel:qwen', 'ask', false]]);
+  assert.deepEqual(r.izler, [{ kural: '', sira: 0, ad: '', eylem: 'yazamaz', gorev: 1, isci: 'Qwen' }]);
+  assert.equal(r.onay, false);
+
+  // "Dosya değiştiren işi Codex'e ver" kuralı işi kurtarır; ardından gelen denetim kuralı da onu dosya değiştiren iş olarak görür
+  const d = cozumle({ ...AYAR, kurallar: [KURAL([{ alan: 'kip', deger: 'agent' }], { tur: 'ata', isci: 'acp:codex' }), KURAL([{ alan: 'kip', deger: 'agent' }], { tur: 'denetle', isci: 'yerel:qwen' })] }, MOTORLAR);
+  r = kurallariUygula(yazilan(d), d.kurallar, { isciler: d.isciler });
+  assert.deepEqual(r.plan.tasks.map((t) => [t.name, t.motor, t.work, 'istenen' in t]), [['Düzelt', 'acp:codex', 'agent', false], ['Oku', 'yerel:qwen', 'ask', false], ['Denetim: Düzelt', 'yerel:qwen', 'ask', false]]);
+  assert.deepEqual(r.izler.map((i) => [i.eylem, i.gorev]), [['ata', 1], ['denetle', 1]]);
+
+  // Denetim kuralı önce geliyorsa o sırada iş salt okunurdur: denetim eklenmez (kurallar sırayla uygulanır)
+  const ters = cozumle({ ...AYAR, kurallar: [...d.kurallar].reverse() }, MOTORLAR);
+  r = kurallariUygula(yazilan(ters), ters.kurallar, { isciler: ters.isciler });
+  assert.deepEqual(r.plan.tasks.map((t) => [t.name, t.motor, t.work]), [['Düzelt', 'acp:codex', 'agent'], ['Oku', 'yerel:qwen', 'ask']]);
+
+  // Salt okunur işçiye veren kural kurtarmaz: iş dosya değiştiremeyeceği için "dosya değiştiriyor" koşuluna uymaz
+  const d2 = cozumle({ ...AYAR, isciler: [...AYAR.isciler, { motor: 'copilot' }], kurallar: [KURAL([{ alan: 'kip', deger: 'agent' }], { tur: 'ata', isci: 'copilot' })] }, MOTORLAR);
+  r = kurallariUygula(yazilan(d2), d2.kurallar, { isciler: d2.isciler });
+  assert.deepEqual(r.plan.tasks.map((t) => [t.motor, t.work]), [['yerel:qwen', 'ask'], ['yerel:qwen', 'ask']]);
+  assert.deepEqual(r.izler.map((i) => [i.eylem, i.gorev, i.isci]), [['yazamaz', 1, 'Qwen']]);
+});
+
+test('kurallar: master\'a İngilizce cümle olarak bildirilir', () => {
+  const d = cozumle({ ...AYAR, kurallar: [
+    KURAL([{ alan: 'kip', deger: 'agent' }, { alan: 'metin', deger: 'test, sınama' }], { tur: 'denetle', isci: 'yerel:qwen', metin: 'Kapsamı ölç.' }),
+    KURAL([{ alan: 'tur', deger: 2 }], { tur: 'onay' }),
+    KURAL([], { tur: 'ata', isci: '' }),
+    KURAL([], { tur: 'salt' }, { acik: false }),
+  ] }, MOTORLAR);
+  const not = masterNote(d);
+  assert.match(not, /Rules the user has set[^]*\n1\. When a task meets all of these: it changes files or runs commands \("agent"\); its name, prompt or role mentions any of: "test", "sınama", Atölye adds a review task for "Qwen"[^]*Kapsamı ölç\.[^]*\n2\. When a task meets this: it is planned in round 2 or later, the user is asked to approve the plan before it starts\./);
+  assert.doesNotMatch(not, /\n3\. /, 'eksik ve kapalı kurallar söylenmez');
+  assert.equal(kuralCumlesi({ kosullar: [], eylem: { tur: 'salt' } }), 'For every task, it runs read-only ("ask"): it cannot change files or run commands.');
+  assert.doesNotMatch(masterNote(cozumle(AYAR, MOTORLAR)), /Rules the user has set/);
+});
+
+test('kurallar döngüde: denetim alt görevi beklediği bitince çalışır; kural isterse sonraki turun planı da onay bekler', async () => {
+  const t = await setup({ ...AYAR, kurallar: [
+    KURAL([{ alan: 'kip', deger: 'agent' }], { tur: 'denetle', isci: 'yerel:qwen' }, { ad: 'Yazanı denetle' }),
+    KURAL([{ alan: 'tur', deger: 2 }], { tur: 'onay' }),
+  ] });
+  const not = t.sor('Hatayı düzelt');
+  assert.match(not, /Rules the user has set/);
+  t.m.answer(t.master, plan([{ name: 'Düzelt', prompt: 'hatayı düzelt', worker: 2, work: 'agent' }]), 'ana-20');
+  assert.deepEqual(t.son().plan.tasks.map((x) => [x.name, x.isci, x.after]), [['Düzelt', 'Codex', undefined], ['Denetim: Düzelt', 'Qwen', [1]]]);
+  assert.deepEqual(t.son().izler.map((i) => [i.sira, i.ad, i.eylem, i.gorev, i.ek]), [[1, 'Yazanı denetle', 'denetle', 1, 2]]);
+  // Düzenlenmiş plan onaylanır: denetim ve bağı korunur, kurallar ikinci kez uygulanmaz
+  const duzenli = { ...t.son().plan, tasks: t.son().plan.tasks.map((x) => ({ ...x })) };
+  const r = await t.ork.approve(t.master.liveId, duzenli);
+  assert.deepEqual(r.run.tasks.map((x) => [x.name, x.status, x.after, x.role]), [['Düzelt', 'running', undefined, undefined], ['Denetim: Düzelt', 'pending', [0], 'Denetçi']]);
+  const gonderilen = () => t.m.sent.filter((s) => s.entry !== t.master);
+  t.m.answer(gonderilen()[0].entry, 'a.js düzeltildi', 'i-1');
+  await tick();
+  assert.match(gonderilen()[1].note, /a\.js düzeltildi/);
+  t.m.answer(gonderilen()[1].entry, 'Denetim: sorun yok', 'i-2');
+  await tick();
+  assert.equal(t.son().asama, 'degerlendiriyor');
+  assert.match(t.m.sent.filter((s) => s.entry === t.master).at(-1).note, /unless one of the user's rules asks for approval[^]*Rules the user has set/);
+  // Master ikinci turu planlar: kural gereği kendiliğinden başlamaz
+  t.m.answer(t.master, plan([{ name: 'Test yaz', prompt: 'test ekle', worker: 1 }], 'Eksikler'));
+  await tick();
+  assert.deepEqual([t.son().asama, t.son().tur, t.son().izler.map((i) => i.eylem)], ['onay', 2, ['onay']]);
+  assert.equal(t.isciler().length, 2, 'onaydan önce ikinci tur başlamaz');
+  const r2 = await t.ork.approve(t.master.liveId);
+  assert.deepEqual([r2.ok, r2.run.orkestra, r2.run.name], [true, { tur: 2, enCok: 3 }, 'Eksikler · 2. tur']);
+  assert.equal(t.isciler().length, 3);
+  t.clean();
 });

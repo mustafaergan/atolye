@@ -27,7 +27,7 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 🔄 **Arka planda çalışma**: başka oturuma geçmek ya da sayfayı yenilemek işi durdurmaz; geri dönünce kaldığı yerden (bekleyen izinler dahil) görünür. Çalışan oturumlar kenar çubuğunda işaretlenir, işi biten ve bakılmayan oturumlar 30 sn sonra bellekten silinir. Claude Code'un arka plana attığı komutlar ve alt ajanlar, tur bitse de yazma kutusunun üstünde listelenir ve tek tek durdurulabilir; arka planda işi süren oturum açık kalır. Çalışan bir oturum açılmadan da kenar çubuğundaki ⏹ ile durdurulabilir
 - 🔁 **İki motor**: sağ üstteki seçiciyle oturumlar Claude Code ya da GitHub Copilot CLI ile çalışır (aşağıya bakın) Copilot CLI kurulu değilse Atölye onu arayüzden kurmayı önerir (onayla `npm install -g @github/copilot`), GitHub girişi de arayüzden yapılır Copilot'ta yeni oturumlar listedeki en güncel GPT modeliyle açılır (`.env` içinde `ATOLYE_COPILOT_MODEL=copilot` ile Copilot'un kendi varsayılanına, ya da bir model kimliğiyle o modele dönülür).
 - 🧭 **Akışlar**: adımları sırayla çalışan işler; her adım kendi oturumunda, kendi yapay zekâsı ve bağlantılarıyla çalışır, çıktısı sıradaki adıma gider; istenirse adımlar arasında onay beklenir; akış bitince çıktılar tek bir sonuç oturumunda derlenir; akış tarif ederek kurulur ve yine tarif ederek güncellenir (aşağıya bakın)
-- 🎼 **Orkestrasyon**: Ayarlar'da bir master ve işçi motorlar seçilir; motor seçicideki "Orkestrasyon" ile açılan oturumda master işi planlar, alt görevleri işçilere dağıtır, sonuçları denetler ve gerekirse yeni tur açar (aşağıya bakın)
+- 🎼 **Orkestrasyon**: Ayarlar'da bir master ve işçi motorlar seçilir; motor seçicideki "Orkestrasyon" ile açılan oturumda master işi planlar, alt görevleri işçilere dağıtır, sonuçları denetler ve gerekirse yeni tur açar (aşağıya bakın) Ekip hazır yapılardan tek tıkla ya da "tarif edin, yapay zekâ kursun" ile kurulur; master alt görevleri aşamalara bağlayabilir; EĞER … İSE … bloklarıyla kurduğunuz kurallar (şu işçiye ver, denetlet, salt okunur çalıştır, onayımı iste) her plana Atölye tarafından uygulanır.
 - 🪓 **Alt ajanlara bölme**: oturumdaki işi aynı anda çalışan alt ajanlara böler; her alt görev kendi oturumunda, kendi yapay zekâsıyla çalışır, hepsi bitince sonuçlar ana oturumda derlenir (aşağıya bakın)
 - 🌐 **Türkçe / İngilizce arayüz**: kenar çubuğundaki TR / EN seçici; ilk açılışta tarayıcının diline göre seçilir
 - 💬 **Klasörsüz sohbet**: projeye bağlı olmadan soru sorma (ör. ağ/sistem sorunları); oturumlar boş bir klasörde (`~/.atolye/genel`) çalışır, gerekirse izinle komut çalıştırılır
@@ -966,16 +966,47 @@ bir oturum açılır. Bu oturumda yazdıklarınız master'a gider:
 
 - Küçük bir soruyu ya da işi master kendisi cevaplar.
 - Büyük işte master bir plan yazar; plan oturumda kart olarak görünür. **Onayla ve başlat**'a basana kadar hiçbir işçi
-  çalışmaz; **Düzenle** ile alt görevlerin adını, istemini, işçisini ve kipini değiştirebilirsiniz.
+  çalışmaz; **Düzenle** ile alt görevlerin adını, istemini, işçisini, kipini, rolünü ve neyi bekleyeceğini
+  değiştirebilirsiniz.
 - Alt görevler işçilerde, her biri kendi oturumunda çalışır (kenar çubuğunda master oturumunun altında toplanır; üstteki
   şeritten izlenir ve durdurulur). Okuyan (Ask) alt görevler aynı anda, dosya değiştiren (Agent) alt görevler sırayla
   çalışır; izin kartları size gelir.
-- Bitince çıktılar master'a döner. Master ya sonucu derler ya da eksikler için yeni bir tur planlar; sonraki turlar onay
-  beklemez ve ayardaki tur sınırını (varsayılan 3) geçemez.
+- Bitince çıktılar master'a döner. Master ya sonucu derler ya da eksikler için yeni bir tur planlar; sonraki turlar
+  (bir kuralınız istemedikçe) onay beklemez ve ayardaki tur sınırını (varsayılan 3) geçemez.
+
+**Hızlı kurulum.** Ekibi tek tek seçmek zorunda değilsiniz. Bölümün başındaki hazır yapılardan biri (Araştır → uygula →
+denetle, Güvenli değişiklik, Paralel araştırma, Her işe ikinci göz, Serbest) bu bilgisayardaki motorlarla doldurulur;
+ya da ne istediğinizi yazarsınız ("Kodu şu yazsın, şu denetlesin; testle ilgili işler şuna gitsin; ikinci turdan sonra
+bana sor") ve master motoru bundan master'ı, işçileri ve kuralları çıkarır. Kurulu yapıyı değiştirmek için de
+yazabilirsiniz ("ayrıca…"). İkisi de önce şemasıyla **önizleme** gösterir; "Bu yapıyı kur" demeden hiçbir şey değişmez,
+kurduktan sonra her şeyi elle düzenleyebilirsiniz.
+
+**Aşamalı plan.** Açıkken (varsayılan) master alt görevleri birbirine bağlayabilir: bir alt görev başkalarının bitmesini
+bekler ve onların raporunu alır (araştır → değiştir → doğrula). Plan kartında aşamalar sütun sütun, bekleme bağları okla
+çizilir. Beklenen alt görev hata verirse ya da durdurulursa onu bekleyenler çalışmaz; şeritten yeniden denenince sırayla
+yeniden başlarlar. Kapalıyken bütün alt görevler aynı anda başlar.
+
+**Kurallar.** Master'ın planını yönlendirmek için "EĞER … İSE …" kuralları kurarsınız; hazır kural düğmeleri vardır.
+
+- **Koşullar** (en çok üç; hepsi birlikte sağlanmalıdır, koşulsuz kural her alt göreve uyar): alt görev dosya
+  değiştiriyor ya da komut çalıştırıyor · yalnızca okuyor · adında, isteminde ya da rolünde şu sözcüklerden biri geçiyor ·
+  master şu işçiye verdi · şu tur ya da sonrası.
+- **Eylemler** (kural başına bir tane): şu işçiye ver · bitince şu işçi denetlesin (plana, o alt görevi bekleyen bir
+  denetim alt görevi eklenir) · salt okunur çalıştır · isteme şunu ekle · başlamadan onayımı iste.
+
+Kurallar master'a bildirilir, ama uygulayan Atölye'dir: master planı yazınca kurallar **yukarıdan aşağıya** sırayla plana
+işlenir (sonraki kural öncekinin sonucunu görür; sırayı sürükleyerek ya da oklarla değiştirirsiniz) ve neyin değiştiği
+plan kartında "Atölye'nin planda değiştirdikleri" başlığıyla yazar. Hiçbir kurala uymayan alt görev master'ın yazdığı
+gibi çalışır. Dosya değiştirecek bir iş yalnızca okuyabilen işçiye verilmez; master böyle bir iş yazdıysa ve onu dosya
+değiştirebilen işçiye veren bir kuralınız yoksa iş salt okunur çalışır ve bu da kartta yazar. Eksik bir kural (işçisi
+seçilmemiş, sözcüğü yazılmamış) saklanır ama uygulanmaz. Kural listesinin altındaki **Örnek plan**, kurallarınızın tipik
+bir plana etkisini hiçbir şey çalıştırmadan gösterir ve kuralı değiştirdikçe yenilenir; **Şema** kurduğunuz yapıyı
+(siz → master → plan → işçiler, kurallar numaralı rozetlerle) çizer.
 
 Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master'a da bir istek gönderir. Yalnızca yerel
 modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıkken yerel bir işçi seçiliyse master'ın da yerel
-olması gerekir: işçinin çıktısı master'a gittiği için, aksi hâlde o veri buluta çıkardı. Atölye kapanırsa onay bekleyen
+olması gerekir: işçinin çıktısı master'a gittiği için, aksi hâlde o veri buluta çıkardı. Aynı nedenle yerel işçinin
+çıktısı, onu bekleyen yerel olmayan işçiye de verilmez. Atölye kapanırsa onay bekleyen
 plan düşer (isteği yeniden gönderin); süren tur, bölmelerdeki gibi şeritten yeniden denenir. Ayarlar > Kişisel'de yeni
 oturumların motoru olarak Orkestrasyon da seçilebilir.
 
