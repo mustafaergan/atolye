@@ -16,7 +16,8 @@
 //
 // Olağan kurulumdaki pencereden (src/masaustu/Atolye.cs) farkı: sunucuyu atolye.ps1 ile değil paketteki Node.js ile
 // doğrudan başlatır. Kurulum klasörü (WindowsApps) salt okunurdur ve her güncellemede yolu değişir; bu yüzden bütün
-// kullanıcı verisi, ayar dosyası (.env) ve kayıt dosyası %USERPROFILE%\.atolye altındadır. Güncellemeyi Store yapar.
+// kullanıcı verisi, ayar dosyası (.env) ve kayıt dosyası %USERPROFILE%\.atolye altındadır. Güncellemeyi Store yapar:
+// sayfadaki "Şimdi güncelle" düğmesi Store'un kendi güncelleme arayüzünü (Windows.Services.Store) çağırır, dosya indirmez.
 //
 // Olağan kurulumla aynı veri klasörünü ve aynı portu (3210) kullanır: ikisi aynı üründür. Portta zaten bir Atölye
 // çalışıyorsa (olağan kurulumunki dahil) yeni sunucu başlatılmaz, pencere ona bağlanır; aynı veriye iki sunucu yazmaz.
@@ -27,6 +28,7 @@
 //
 // .NET Framework'ün csc.exe derleyicisi C# 5 desteklediği için kod bilerek eski sözdizimiyle yazılmıştır.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -38,6 +40,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Windows.Services.Store;
 
 // Program dosyasının Özellikler > Ayrıntılar sekmesinde görünen sahiplik bilgisi
 [assembly: System.Reflection.AssemblyTitle("Atölye")]
@@ -148,6 +151,18 @@ static class Sunucu
         catch { return 0; }
     }
 
+    // Pencerenin kendi günlüğü: sunucu çalışırken atolye.log'u cmd.exe kilitli tutar, başka süreç yazamaz
+    public static void Yaz(string satir)
+    {
+        try
+        {
+            string f = Path.Combine(Veri, "atolye-pencere.log");
+            if (File.Exists(f) && new FileInfo(f).Length > 262144) File.Delete(f);
+            File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + satir + "\r\n");
+        }
+        catch { }
+    }
+
     static string Tirnak(string s) { return "\"" + s + "\""; }
 
     // Sunucu çalışmıyorsa paketteki Node.js ile başlatılır. Çıktı ~\.atolye\atolye.log'a eklenir. Sunucu cmd.exe'nin
@@ -223,6 +238,87 @@ static class Sunucu
     }
 }
 
+// Store güncellemesi: denetim, indirme ve kurma. Onay pencerelerini Windows gösterir. Uygulama Store'dan kurulmadıysa
+// ya da Store'a ulaşılamıyorsa çağrılar hata verir; çağıran bunu "denetlenemedi" sayar.
+static class StoreGuncelleme
+{
+    [ComImport, Guid("3E68D4BD-7135-4D10-8018-9FB6D9F33FA1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IInitializeWithWindow { void Initialize(IntPtr hwnd); }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern int RegisterApplicationRestart(string commandLine, int flags);
+    [DllImport("kernel32.dll")]
+    static extern int UnregisterApplicationRestart();
+
+    static StoreContext context;
+    static IReadOnlyList<StorePackageUpdate> found;
+    static DateTime checkedAt;
+
+    // Sayfa sık sorar (sekme her öne geldiğinde); Store'a en çok 6 saatte bir ya da kullanıcı isteyince gidilir
+    public static async Task<bool> Var(IntPtr hwnd, bool force)
+    {
+        if (!force && found != null && DateTime.UtcNow - checkedAt < TimeSpan.FromHours(6)) return found.Count > 0;
+        if (context == null)
+        {
+            StoreContext c = StoreContext.GetDefault();
+            ((IInitializeWithWindow)(object)c).Initialize(hwnd); // Windows'un onay penceresi bu pencereye bağlanır
+            context = c;
+        }
+        IReadOnlyList<StorePackageUpdate> list = await Bekle(context.GetAppAndOptionalStorePackageUpdatesAsync());
+        found = list;
+        checkedAt = DateTime.UtcNow;
+        return found.Count > 0;
+    }
+
+    public static async Task<string> Indir()
+    {
+        return Sonuc((await Bekle(context.RequestDownloadStorePackageUpdatesAsync(found))).OverallState);
+    }
+
+    // Kurulurken Windows Atölye'yi kapatabilir; kayıt sayesinde güncellemeden sonra kendiliğinden açılması istenir
+    // (yalnızca güncelleme için: çökme 1, donma 2 ve bilgisayarı yeniden başlatma 8 hariç).
+    public static async Task<string> Kur()
+    {
+        RegisterApplicationRestart("", 1 | 2 | 8);
+        string s = "hata";
+        try { s = Sonuc((await Bekle(context.RequestDownloadAndInstallStorePackageUpdatesAsync(found))).OverallState); }
+        finally { if (s != "tamam") UnregisterApplicationRestart(); }
+        if (s == "tamam") found = null;
+        return s;
+    }
+
+    // Windows'un eşzamansız işlemleri Task'e çevrilir (hazır GetAwaiter uzantısı Windows SDK'sı olmadan derlenmez)
+    static Task<T> Bekle<T>(Windows.Foundation.IAsyncOperation<T> op)
+    {
+        TaskCompletionSource<T> t = new TaskCompletionSource<T>();
+        op.Completed = delegate(Windows.Foundation.IAsyncOperation<T> o, Windows.Foundation.AsyncStatus s) { Bitir(t, s, o.ErrorCode, o.GetResults); };
+        return t.Task;
+    }
+
+    static Task<T> Bekle<T, P>(Windows.Foundation.IAsyncOperationWithProgress<T, P> op)
+    {
+        TaskCompletionSource<T> t = new TaskCompletionSource<T>();
+        op.Completed = delegate(Windows.Foundation.IAsyncOperationWithProgress<T, P> o, Windows.Foundation.AsyncStatus s) { Bitir(t, s, o.ErrorCode, o.GetResults); };
+        return t.Task;
+    }
+
+    static void Bitir<T>(TaskCompletionSource<T> t, Windows.Foundation.AsyncStatus s, Exception hata, Func<T> sonuc)
+    {
+        if (s == Windows.Foundation.AsyncStatus.Canceled) { t.TrySetCanceled(); return; }
+        if (s != Windows.Foundation.AsyncStatus.Completed) { t.TrySetException(hata ?? new Exception("Store işlemi tamamlanamadı")); return; }
+        try { t.TrySetResult(sonuc()); } catch (Exception ex) { t.TrySetException(ex); }
+    }
+
+    static string Sonuc(StorePackageUpdateState s)
+    {
+        if (s == StorePackageUpdateState.Completed) return "tamam";
+        if (s == StorePackageUpdateState.Canceled) return "vazgecildi";
+        if (s == StorePackageUpdateState.ErrorLowBattery) return "pil";
+        if (s == StorePackageUpdateState.ErrorWiFiRecommended || s == StorePackageUpdateState.ErrorWiFiRequired) return "wifi";
+        return "hata";
+    }
+}
+
 class MainForm : Form
 {
     string url;
@@ -235,6 +331,7 @@ class MainForm : Form
     int down;                         // art arda cevapsız kalan denetim sayısı
     int revived;                      // art arda başarısız yeniden başlatma denemesi
     bool checking;
+    bool updating;                    // Store güncellemesi sürüyor: bekçi sunucuya karışmaz
 
     public MainForm()
     {
@@ -291,14 +388,14 @@ class MainForm : Form
     // kendini yeniden başlatması) karışılmaz.
     async void OnWatch(object sender, EventArgs e)
     {
-        if (checking || IsDisposed || web == null) return;
+        if (checking || updating || IsDisposed || web == null) return;
         checking = true;
         try
         {
             bool up = await Task.Run(new Func<bool>(delegate { return Sunucu.Durum() == 1; }));
             if (up) { down = 0; revived = 0; return; }
             down++;
-            if (down < 4) return;
+            if (down < 4 || updating) return;
             down = 0;
             if (revived >= 3) return; // üç kez denendi, başlamıyor: kullanıcı kayıtlara bakmalı
             string before = url;
@@ -341,6 +438,8 @@ class MainForm : Form
             web.CoreWebView2.NewWindowRequested += OnNewWindow;
             web.CoreWebView2.PermissionRequested += OnPermission;
             web.CoreWebView2.NavigationCompleted += OnNavigated;
+            web.CoreWebView2.WebMessageReceived += OnMessage;
+            await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync("window.atolyeStore = true;");
             web.CoreWebView2.Navigate(url);
             web.BringToFront();
             StartWatch();
@@ -364,6 +463,61 @@ class MainForm : Form
         {
             try { Process.Start(e.Uri); } catch { }
         }
+    }
+
+    void Bildir(string tur, string durum)
+    {
+        try { if (!IsDisposed) web.CoreWebView2.PostWebMessageAsJson("{\"tur\":\"" + tur + "\",\"durum\":\"" + durum + "\"}"); } catch { }
+    }
+
+    // Sayfanın istekleri: "guncelleme-denetle", "guncelleme-denetle-simdi", "guncelleme-uygula:tr|en".
+    // Yalnızca Atölye'nin kendi adresinden gelen ileti kabul edilir.
+    async void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (e.Source == null || !e.Source.StartsWith(url + "/")) return;
+        string m;
+        try { m = e.TryGetWebMessageAsString(); } catch { return; }
+        if (m == "guncelleme-denetle" || m == "guncelleme-denetle-simdi")
+        {
+            if (updating) return;
+            string durum = "denetlenemedi";
+            try { durum = await StoreGuncelleme.Var(Handle, m == "guncelleme-denetle-simdi") ? "var" : "yok"; }
+            catch (Exception ex) { Sunucu.Yaz("Store güncellemesi denetlenemedi: " + ex.Message); }
+            Bildir("store-denetim", durum);
+        }
+        else if (m == "guncelleme-uygula:tr" || m == "guncelleme-uygula:en") await Guncelle(m.EndsWith(":en"));
+    }
+
+    // Önce indirilir (sunucu çalışmayı sürdürür), sonra sunucu kapatılıp kurulur: çalışan Atölye varken Windows
+    // güncellemeyi bekletebilir. Kurulum olmazsa sunucu yeniden başlatılır ve sayfa kaldığı yerden sürer.
+    async Task Guncelle(bool en)
+    {
+        if (updating) return;
+        updating = true;
+        string sonuc = "hata";
+        bool stopped = false;
+        try
+        {
+            sonuc = await StoreGuncelleme.Var(Handle, false) ? await StoreGuncelleme.Indir() : "yok";
+            if (sonuc == "tamam")
+            {
+                status.Text = en ? "Updating Atölye…\nIt will reopen when done. If it doesn't, open it from the Start menu."
+                                 : "Atölye güncelleniyor…\nBitince yeniden açılır. Açılmazsa Başlat menüsünden açın.";
+                web.Visible = false;
+                stopped = true;
+                await Task.Run(new Func<bool>(Sunucu.Durdur));
+                sonuc = await StoreGuncelleme.Kur();
+            }
+        }
+        catch (Exception ex) { sonuc = "hata"; Sunucu.Yaz("Store güncellemesi kurulamadı: " + ex.Message); }
+        if (stopped && sonuc == "tamam")
+        {
+            status.Text = en ? "The update is installed. Close this window and open Atölye again." : "Güncelleme kuruldu. Bu pencereyi kapatıp Atölye'yi yeniden açın.";
+            return; // eski sürümün sunucusu yeniden başlatılmaz
+        }
+        if (stopped) { await Task.Run(new Func<bool>(EnsureServer)); if (IsDisposed) return; web.Visible = true; }
+        updating = false;
+        Bildir("store-guncelleme", sonuc);
     }
 
     void OnPermission(object sender, CoreWebView2PermissionRequestedEventArgs e)

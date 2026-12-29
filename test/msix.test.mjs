@@ -67,3 +67,21 @@ test('başlatıcı sunucuyla aynı portu ve veri klasörünü kullanır, Store k
   assert.match(read('../src/server.js'), /uygulama: 'atolye'/);
   assert.match(cs, /\\"uygulama\\"\\\\s\*:\\\\s\*\\"atolye\\"/);
 });
+
+test('Store güncellemesi: sayfanın iletileri ve başlatıcının sonuçları iki tarafta aynı', () => {
+  const cs = read('../paket/AtolyeStore.cs');
+  const app = read('../public/app.js');
+  for (const ileti of ['guncelleme-denetle', 'guncelleme-denetle-simdi']) {
+    assert.ok(cs.includes(`"${ileti}"`) && app.includes(`'${ileti}'`), ileti);
+  }
+  for (const dil of ['tr', 'en']) assert.ok(cs.includes(`"guncelleme-uygula:${dil}"`), dil);
+  assert.ok(app.includes('`guncelleme-uygula:${'));
+  assert.ok(cs.includes('window.atolyeStore = true;') && app.includes('window.atolyeStore === true'));
+  for (const tur of ['store-denetim', 'store-guncelleme']) assert.ok(cs.includes(`Bildir("${tur}"`) && app.includes(`'${tur}'`), tur);
+  for (const s of ['yok', 'vazgecildi', 'pil', 'wifi']) assert.ok(cs.includes(`"${s}"`) && app.includes(`sonuc === '${s}'`), s);
+  // Yalnızca Atölye'nin kendi sayfası ileti gönderebilir
+  assert.match(cs, /e\.Source == null \|\| !e\.Source\.StartsWith\(url \+ "\/"\)/);
+  // Sunucu, indirme bitip onay alındıktan sonra kapatılır
+  const govde = cs.slice(cs.indexOf('async Task Guncelle('));
+  assert.ok(govde.indexOf('StoreGuncelleme.Indir()') < govde.indexOf('Sunucu.Durdur') && govde.indexOf('Sunucu.Durdur') < govde.indexOf('StoreGuncelleme.Kur()'));
+});

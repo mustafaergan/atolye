@@ -18,7 +18,9 @@ bölümler o günkü kararları anlatır; "yama", "bu depoda" gibi ifadeler o de
 - Hazır ajan kataloğu (Ayarlar > Motorlar, `src/motor-katalogu.js`; 1.0.35 ile geldi): Store kipinde kurulum ve kaldırma
   kapalıdır, katalog yalnızca bu bilgisayarda bulunan programları listeler (bulunmayan önerilmez, kurulum sayfası ve
   kurulum komutu gösterilmez). Bulunan program motor olarak eklenebilir. Claude Code satırı Store kipinde hiç yer almaz
-  (bölüm 1 madde 4; `storeDisi`). Ayarlar > Uygulama'daki "Güncellemeleri denetle" düğmesi de Store kipinde gizlidir.
+  (bölüm 1 madde 4; `storeDisi`). Ayarlar > Uygulama'daki "Güncellemeleri denetle" düğmesi Store kipinde yalnızca
+  Store penceresinde görünür ve güncellemeyi Store'un kendi arayüzüne (`Windows.Services.Store`) yaptırır; Atölye dosya
+  indirmez, onayı Windows sorar.
 - Playwright MCP isteğe bağlı bağımlılık olarak pakettedir (Apache-2.0), ayrıca kurulmaz.
 
 **Henüz uygulanmayan (Store'a göndermeden önce karar ve iş gerekir)**

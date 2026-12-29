@@ -122,11 +122,17 @@ const STAGES = {
     fs.mkdirSync(LAYOUT, { recursive: true });
     for (const f of fs.readdirSync(WEBVIEW2)) fs.copyFileSync(path.join(WEBVIEW2, f), path.join(LAYOUT, f === 'LICENSE.txt' ? 'WebView2-LICENSE.txt' : f));
     const out = path.join(LAYOUT, 'Atolye.exe');
+    // Store güncelleme arayüzü (Windows.Services.Store): tanımlar Windows'un kendi WinMetadata klasöründen gelir
+    const winmd = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WinMetadata');
+    const net = path.dirname(csc);
     try {
       execFileSync(csc, ['-nologo', '-target:winexe', '-platform:x64', '-optimize+', '-codepage:65001', '-nowarn:1701,1702',
         `-win32manifest:${path.join(PAKET, 'AtolyeStore.manifest')}`, `-win32icon:${path.join(REPO, 'public', 'atolye.ico')}`,
         `-r:${path.join(WEBVIEW2, 'Microsoft.Web.WebView2.Core.dll')}`, `-r:${path.join(WEBVIEW2, 'Microsoft.Web.WebView2.WinForms.dll')}`,
-        '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', `-out:${out}`, path.join(PAKET, 'AtolyeStore.cs')], { encoding: 'utf8' });
+        '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll',
+        ...['Windows.Services.winmd', 'Windows.Foundation.winmd', 'Windows.ApplicationModel.winmd', 'Windows.System.winmd'].map((f) => `-r:${path.join(winmd, f)}`),
+        ...['System.Runtime.dll', 'System.Runtime.WindowsRuntime.dll', 'System.Runtime.InteropServices.WindowsRuntime.dll'].map((f) => `-r:${path.join(net, f)}`),
+        `-out:${out}`, path.join(PAKET, 'AtolyeStore.cs')], { encoding: 'utf8' });
     } catch (err) {
       fail('baslatici', `derleme başarısız:\n${err.stdout || err.message}`);
     }
