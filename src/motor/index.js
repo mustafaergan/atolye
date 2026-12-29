@@ -517,7 +517,7 @@ class Query {
   #tools() {
     if (this.noTools) return [];
     const all = [
-      ...toolDefinitions(this.shell, { search: Boolean(this.toolCtx.search) }), taskTool(this.agents), ASK_TOOL, MEMORY_TOOL,
+      ...toolDefinitions(this.shell, { search: Boolean(this.toolCtx.search), terminal: this.env.ATOLYE_TERMINAL !== '0' }), taskTool(this.agents), ASK_TOOL, MEMORY_TOOL,
       ...(this.mode === 'plan' ? [PLAN_TOOL] : []),
       ...(this.mcp.some((c) => c.hasResources) ? RESOURCE_TOOLS : []),
       ...mcpToolDefinitions(this.mcp),

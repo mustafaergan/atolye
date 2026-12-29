@@ -15,6 +15,7 @@ import { outlook } from './outlook.js';
 import { teamsClient } from './teams-client.js';
 import { chromeClient } from './chrome-client.js';
 import { tomcatClient } from './tomcat-client.js';
+import { tarayiciClient } from './tarayici-client.js';
 import { tempoClient } from './tempo.js';
 import { oracle, postgres } from './database.js';
 import { couchbaseClient, kafka, mongodb, redis } from './veri-kaynaklari.js';
@@ -38,7 +39,7 @@ function trustSystemCertificates() {
   } catch { /* eski Node */ }
 }
 
-export const SERVICES = ['jira', 'confluence', 'bitbucket', 'graylog', 'jenkins', 'fortify', 'weblogic', 'sonarqube', 'reportportal', 'outlook', 'teams', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'fikirhane', 'chrome', 'tomcat', 'tempo', 's3', 'api'];
+export const SERVICES = ['jira', 'confluence', 'bitbucket', 'graylog', 'jenkins', 'fortify', 'weblogic', 'sonarqube', 'reportportal', 'outlook', 'teams', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'fikirhane', 'chrome', 'tomcat', 'tempo', 's3', 'api', 'ictarayici'];
 export const envKey = (service, field) => `${service.toUpperCase()}_${field.toUpperCase()}`;
 
 /** Yalnızca yerel LLM oturumlarında (ATOLYE_YEREL_OTURUM=1) sunulan bağlantılar */
@@ -87,6 +88,12 @@ export function configFromEnv(service, env = process.env) {
   if (service === 'chrome') {
     return env.CHROME_ENABLED === '1' && env.ATOLYE_CHROME_URL && env.ATOLYE_CHROME_ANAHTAR
       ? { url: env.ATOLYE_CHROME_URL, token: env.ATOLYE_CHROME_ANAHTAR, email: '' } : null;
+  }
+  // Atölye'nin kendi tarayıcısı (sağ bölmedeki Tarayıcı sekmesi; bkz. tarayici.js): ayar dosyasında yalnızca "yapay zekâ
+  // kullanabilir" bilgisi durur; iç kapının adresi ve anahtarı Atölye sunucusunun ortamından gelir.
+  if (service === 'ictarayici') {
+    return env.ICTARAYICI_ENABLED === '1' && env.ATOLYE_ICTARAYICI_URL && env.ATOLYE_ICTARAYICI_ANAHTAR
+      ? { url: env.ATOLYE_ICTARAYICI_URL, token: env.ATOLYE_ICTARAYICI_ANAHTAR, email: '' } : null;
   }
   // Uygulama sunucusu (Tomcat): ayar dosyasında yalnızca açık/kapalı; iç adres ve anahtar Atölye sunucusunun ortamından
   // gelir (bkz. tomcat.js publishGate). Atölye'nin kendi içinden çağrılırken env kayıtlı ayardır, adres process.env'dedir.
@@ -1316,4 +1323,4 @@ export const reportportal = {
   },
 };
 
-export const clients = { jira, confluence, bitbucket, graylog, jenkins, fortify, weblogic, sonarqube, reportportal, outlook, teams: teamsClient, oracle, postgres, mongodb, redis, kafka, couchbase: couchbaseClient(call), sap: sapClient(call), ...testClients(call, { htmlToText }), fikirhane, chrome: chromeClient, tomcat: tomcatClient, tempo: tempoClient(call), s3: s3Client({ trust: trustSystemCertificates }), api: apiClient };
+export const clients = { jira, confluence, bitbucket, graylog, jenkins, fortify, weblogic, sonarqube, reportportal, outlook, teams: teamsClient, oracle, postgres, mongodb, redis, kafka, couchbase: couchbaseClient(call), sap: sapClient(call), ...testClients(call, { htmlToText }), fikirhane, chrome: chromeClient, ictarayici: tarayiciClient, tomcat: tomcatClient, tempo: tempoClient(call), s3: s3Client({ trust: trustSystemCertificates }), api: apiClient };

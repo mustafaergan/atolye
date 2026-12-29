@@ -174,7 +174,7 @@ export function status() {
       // Teams de öyle; erişim anahtarının durumu (Teams ve Outlook'un Graph yolu) sunucuda eklenir (bkz. server.js, graph.js)
       // Chrome'da iç kapının adresi ayar dosyasında değil sunucunun ortamındadır; "bağlı" = kullanıcı etkinleştirmiş
       // Veritabanları yalnızca yerel oturumda sunulur ama "bağlı" bilgisi kayıtlı ayara göredir
-      connected: s === 'outlook' ? env.OUTLOOK_ENABLED === '1' : s === 'teams' ? env.TEAMS_ENABLED === '1' : s === 'chrome' ? env.CHROME_ENABLED === '1' : s === 'tomcat' ? env.TOMCAT_ENABLED === '1' : configsFromEnv(s, asLocal(env)).length > 0,
+      connected: s === 'outlook' ? env.OUTLOOK_ENABLED === '1' : s === 'teams' ? env.TEAMS_ENABLED === '1' : s === 'chrome' ? env.CHROME_ENABLED === '1' : s === 'ictarayici' ? env.ICTARAYICI_ENABLED === '1' : s === 'tomcat' ? env.TOMCAT_ENABLED === '1' : configsFromEnv(s, asLocal(env)).length > 0,
       // Aynı türden birden çok bağlantı (bkz. ornekler.js): anahtarların kendisi gitmez
       ...(MULTI.includes(s) ? { items: records(s, env).map((r) => ({ id: r.id, name: r.name, prod: r.prod, url: r.url, email: r.email, hasToken: Boolean(r.token), write: r.write, connected: Boolean(r.url && (r.token || TOKEN_OPTIONAL.includes(s))) })) } : {}),
     };
@@ -332,6 +332,21 @@ export function setChrome(enabled) {
 
 /** Sunucu içi: Chrome bağlantısı açık mı (ayar dosyasından) */
 export const chromeEnabled = () => readEnv().CHROME_ENABLED === '1';
+
+/**
+ * Atölye'nin kendi tarayıcısı (sağ bölmedeki Tarayıcı sekmesi; bkz. tarayici.js): yapay zekâ kullanabilsin mi? Ayar dosyasına
+ * yalnızca bu bilgi yazılır. Kullanıcı tarayıcıyı bölmeden her durumda kullanır; bu yalnızca araçları açar ya da kapatır.
+ */
+export function setIcTarayici(enabled) {
+  const env = readEnv();
+  if (enabled) env.ICTARAYICI_ENABLED = '1';
+  else delete env.ICTARAYICI_ENABLED;
+  writeEnv(env);
+  return status();
+}
+
+/** Sunucu içi: yapay zekâ Atölye tarayıcısını kullanabilir mi (ayar dosyasından) */
+export const icTarayiciEnabled = () => readEnv().ICTARAYICI_ENABLED === '1';
 
 /** Fikirhane: adres ya da anahtar yok (bu bilgisayarda çalışan ayrı uygulama); araçlar açılır ya da kapatılır (bkz. fikirhane.js) */
 export function setFikirhane(enabled) {

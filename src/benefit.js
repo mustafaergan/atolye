@@ -25,7 +25,7 @@ const SERVICES = {
   sonarqube: 'SonarQube', weblogic: 'WebLogic', reportportal: 'ReportPortal', oracle: 'Oracle', postgres: 'PostgreSQL',
   outlook: 'Outlook', teams: 'Teams', fikirhane: 'Fikirhane', s3: 'S3',
   mongodb: 'MongoDB', redis: 'Redis', kafka: 'Kafka', couchbase: 'Couchbase', sap: 'SAP', xray: 'Xray', zephyr: 'Zephyr', testrail: 'TestRail',
-  postman: 'Postman', browserstack: 'BrowserStack', browser: 'Tarayıcı',
+  postman: 'Postman', browserstack: 'BrowserStack', browser: 'Tarayıcı', ictarayici: 'Tarayıcı',
 };
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch']);
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);

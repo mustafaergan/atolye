@@ -11,6 +11,9 @@
 import { lineDiff, renderDiff } from './diff.js';
 import { temizHtml, yazimTuru, konuSatiri } from './temiz-kopya.js';
 import { mesajKuyrugu } from './kuyruk.js';
+import { terminalBolmesi, calistirilabilir } from './terminal.js';
+import { bolmeKur } from './bolme.js';
+import { tarayiciBolmesi } from './tarayici.js';
 import { t as T, getLang, setLang, locale, translatePage } from './i18n.js';
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -168,6 +171,21 @@ setupResizer({
   min: 520, max: () => 4000,
   width: (x) => { const r = document.querySelector('.main').getBoundingClientRect(); return 2 * (x - (r.left + r.width / 2)); },
 });
+// Sağ bölme (terminal ve tarayıcı): varsayılan kapalıdır. Açılıp kapanmasını ve iki görünüm arasındaki geçişi bolme.js,
+// terminal sekmelerini terminal.js, tarayıcı görünümünü tarayici.js yönetir
+setupResizer({
+  handle: document.getElementById('paneResizer'), cssVar: '--pane-w', key: 'atolye.paneW',
+  min: 320, max: () => Math.max(320, window.innerWidth - 560), width: (x) => window.innerWidth - x,
+});
+const bolme = bolmeKur({ dom: { app: dom.app, pane: $('#sidePane'), btn: $('#paneBtn'), kapat: $('#paneClose'), govde: { terminal: $('#paneBody'), tarayici: $('#paneBrowser') } } });
+const terminal = terminalBolmesi({
+  T, el, wsSend: (m) => wsSend(m), notice: (text, kind) => notice(text, kind), getCwd: () => state.cwd, bolme,
+  dom: { tabs: $('#paneTabs'), body: $('#paneBody'), empty: $('#paneEmpty'), btn: $('#paneBtn'), yeni: $('#paneNew') },
+});
+const tarayici = tarayiciBolmesi({
+  T, el, icon, wsSend: (m) => wsSend(m), bolme,
+  dom: { sekme: $('#paneBrowserTab'), govde: $('#paneBrowser') },
+});
 
 // ---------- Yardımcılar ----------
 const store = {
@@ -211,7 +229,7 @@ function cleanMarkdown(text) {
   for (const a of frag.querySelectorAll('a')) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); }
   return frag;
 }
-function renderMarkdown(target, text) {
+function renderMarkdown(target, text, { run = false } = {}) {
   target.replaceChildren(cleanMarkdown(text));
   // Orkestrasyon oturumunda master'ın yazdığı plan (JSON) kartta gösterilir: mesajdaki ham hâli kapalı gelir
   if (state.sessionOrkestra) for (const pre of target.querySelectorAll('pre')) {
@@ -229,7 +247,16 @@ function renderMarkdown(target, text) {
       btn.textContent = T('Kopyalandı');
       setTimeout(() => (btn.textContent = T('Kopyala')), 1200);
     };
-    pre.append(btn);
+    // Yapay zekânın verdiği tek komutluk kabuk bloğu: "Çalıştır" komutu Atölye terminalinde çalıştırır. Düğmeye basmak
+    // onaydır; bitince çıktısı oturuma gider. Terminal yoksa düğme CSS ile gizlenir (body.terminal-var).
+    const kod = pre.querySelector('code');
+    const komut = run ? calistirilabilir([...(kod?.classList || [])].find((c) => c.startsWith('language-')), kod?.textContent) : null;
+    if (komut) {
+      const calistir = el('button', { class: 'run-code', type: 'button', title: T('Bu komutu Atölye terminalinde çalıştırır; bitince çıktısı yapay zekâya gider') }, icon('<path d="M8 5v14l11-7z"/>'), T('Çalıştır'));
+      calistir.onclick = () => terminal.calistir(komut);
+      pre.classList.add('runnable');
+      pre.append(el('div', { class: 'code-actions' }, btn, calistir)); // "Kopyala" üzerine gelince görünür; "Çalıştır" hep sağ köşededir
+    } else pre.append(btn);
   }
 }
 
@@ -470,6 +497,8 @@ function connect() {
     state.downSince = 0;
     state.downTold = false;
     setConn('ok', T('Bağlı'));
+    terminal.baglandi(); // açık terminaller sunucuda sürer: liste istenir, görünen ekranlar yeniden bağlanır
+    tarayici.baglandi(); // tarayıcı da sunucudadır: durumu istenir, görünüm açıksa görüntü yeniden bağlanır
     // Sayfa yenilense ya da bağlantı kopsa da sunucudaki oturuma geri bağlan
     openLive({ liveId: state.liveId, sessionId: state.sessionId, isNew: !state.liveId && !state.sessionId, engine: state.sessionEngine || state.engine, local: state.sessionLocal });
   };
@@ -929,6 +958,9 @@ function applyOpened(ev) {
 
 // ---------- Olaylar ----------
 function handleEvent(ev) {
+  // Terminal olayları oturumdan bağımsızdır (bkz. terminal.js)
+  if (typeof ev.type === 'string' && ev.type.startsWith('terminal_')) { terminal.olay(ev); return; }
+  if (typeof ev.type === 'string' && ev.type.startsWith('tarayici_')) { tarayici.olay(ev); return; }
   state.evAt = ev.at || null; // sunucunun olaya vurduğu zaman (bkz. manager.js); akış parçalarında yoktur
   switch (ev.type) {
     case 'sdk': return handleSdk(ev.msg);
@@ -1057,7 +1089,9 @@ function takeLive(msgId, type) {
   if (!list) return null;
   const i = list.findIndex((r) => r.type === type);
   if (i < 0) return null;
-  return list.splice(i, 1)[0];
+  const rec = list.splice(i, 1)[0];
+  renderQueued.delete(rec); // son hâli çizilecek: sırada bekleyen akış çizimi onun üstüne yazmasın ("Çalıştır" düğmesi silinirdi)
+  return rec;
 }
 
 function thinkingEl(text, open = false) {
@@ -1095,7 +1129,7 @@ function renderAssistant(msg, fromHistory) {
       const rec = fromHistory ? null : takeLive(message.id, 'text');
       const node = rec?.el || append(el('div', { class: 'msg-text' }));
       node.classList.remove('streaming');
-      renderMarkdown(node, b.text);
+      renderMarkdown(node, b.text, { run: true });
     } else if (b.type === 'thinking') {
       const rec = fromHistory ? null : takeLive(message.id, 'thinking');
       if (rec) { $('.body', rec.el).textContent = b.thinking; rec.el.open = false; }
@@ -1530,12 +1564,23 @@ $('#ctxCompact').onclick = () => {
 };
 
 // ---------- Araç kartları ----------
+// Atölye tarayıcısının araçları (ictarayici_open …) motora göre farklı ön eklerle gelir (mcp__atolye__… gibi)
+const tarayiciAraci = (name) => /(?:^|[_-])ictarayici_([a-z]+)$/.exec(String(name || ''))?.[1] || null;
+const TARAYICI_ETIKETI = {
+  open: T('Tarayıcı: sayfa aç'), read: T('Tarayıcı: sayfayı oku'), fill: T('Tarayıcı: form doldur'), click: T('Tarayıcı: tıkla'),
+  press: T('Tarayıcı: tuş'), screenshot: T('Tarayıcı: ekran görüntüsü'), console: T('Tarayıcı: konsol'), dialog: T('Tarayıcı: iletişim kutusu'),
+};
+// İzin kartının başlığı için ("… için izin gerekiyor")
+const TARAYICI_IZIN = {
+  open: T('Tarayıcıda sayfa açma'), read: T('Tarayıcıdaki sayfayı okuma'), fill: T('Tarayıcıda form doldurma'), click: T('Tarayıcıda tıklama'),
+  press: T('Tarayıcıda tuşa basma'), screenshot: T('Tarayıcının ekran görüntüsünü alma'), console: T('Tarayıcının konsolunu okuma'), dialog: T('Tarayıcıdaki iletişim kutusunu yanıtlama'),
+};
 function toolIcon(name) {
   if (/^(Read|NotebookRead)$/.test(name)) return ICONS.file;
   if (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(name)) return ICONS.edit;
-  if (/^(Bash|PowerShell|BashOutput|KillShell|KillBash)$/.test(name)) return ICONS.term;
+  if (/^(Bash|PowerShell|BashOutput|KillShell|KillBash|ReadTerminal)$/.test(name)) return ICONS.term;
   if (/^(Grep|Glob|LS)$/.test(name)) return ICONS.search;
-  if (/^Web/.test(name)) return ICONS.globe;
+  if (/^Web/.test(name) || tarayiciAraci(name)) return ICONS.globe;
   if (/^(TodoWrite|TaskCreate|TaskUpdate)$/.test(name)) return ICONS.list;
   if (/^(Task|Agent)$/.test(name)) return ICONS.bot;
   if (name === 'ExitPlanMode') return ICONS.plan;
@@ -1545,7 +1590,7 @@ function toolIcon(name) {
 const TOOL_LABEL = {
   Read: T('Okundu'), Write: T('Yazıldı'), Edit: T('Düzenlendi'), MultiEdit: T('Düzenlendi'), Bash: T('Komut'), PowerShell: 'PowerShell',
   Grep: T('Arama'), Glob: T('Dosya arama'), WebFetch: T('Web'), WebSearch: T('Web araması'), TodoWrite: T('Yapılacaklar'),
-  Task: T('Alt ajan'), Agent: T('Alt ajan'), ExitPlanMode: T('Plan'), NotebookEdit: T('Not defteri'),
+  Task: T('Alt ajan'), Agent: T('Alt ajan'), ExitPlanMode: T('Plan'), NotebookEdit: T('Not defteri'), ReadTerminal: T('Terminal okundu'),
 };
 // Dosya araçlarında kartın etiketi duruma göre değişir: sürerken, bitince, yapılamadığında (reddedildi ya da hata).
 // Böylece izin beklenen ya da reddedilen bir yazma "Yazıldı" diye görünmez.
@@ -1559,7 +1604,7 @@ const TOOL_STATE_LABEL = {
 function toolLabel(name, state = 'ok') {
   const s = TOOL_STATE_LABEL[name];
   const at = state === 'running' ? 0 : state === 'failed' ? 2 : 1;
-  return s ? T(s[at]) : TOOL_LABEL[name] || name;
+  return s ? T(s[at]) : TOOL_LABEL[name] || TARAYICI_ETIKETI[tarayiciAraci(name)] || name;
 }
 // İzin kartının başlığı: "… için izin gerekiyor" cümlesine uyan ad (dosya araçlarında yapılacak işin adı)
 const TOOL_ASK_LABEL = { Read: 'Dosya okuma', Write: 'Dosya yazma', Edit: 'Dosya düzenleme', MultiEdit: 'Dosya düzenleme', NotebookEdit: 'Not defteri düzenleme' };
@@ -1573,12 +1618,21 @@ function toolSummary(name, input = {}) {
     case 'Glob': return input.pattern;
     case 'WebFetch': return input.url;
     case 'WebSearch': return input.query;
+    case 'ReadTerminal': return T('son {n} satır', { n: Number(input.lines) || 200 });
     case 'Task': case 'Agent': return input.description || input.subagent_type || '';
     case 'TodoWrite': {
       const t = input.todos || [];
       return T('{done}/{total} tamamlandı', { done: t.filter((x) => x.status === 'completed').length, total: t.length });
     }
     default: {
+      switch (tarayiciAraci(name)) {
+        case 'open': return String(input.url || '');
+        case 'click': return String(input.text || input.ref || input.selector || '');
+        case 'press': return String(input.key || '');
+        case 'fill': return T('{n} alan', { n: Array.isArray(input.fields) ? input.fields.length : 0 });
+        case 'read': case 'screenshot': case 'console': return '';
+        default:
+      }
       const s = JSON.stringify(input);
       return s && s !== '{}' ? s.slice(0, 140) : '';
     }
@@ -1670,6 +1724,14 @@ function applyToolResult(block, structured) {
   t.resultBox.append(
     el('div', { class: 't-label', text: T(block.is_error ? 'Hata' : 'Çıktı') }),
     el('pre', { class: `out ${block.is_error ? 'err' : ''}`, text: clip(text) }));
+  // Hata veren komut: kullanıcı aynı klasörde terminali açıp kendi eliyle müdahale edebilir
+  if (block.is_error && !denied && /^(Bash|PowerShell)$/.test(t.name)) {
+    t.resultBox.append(el('button', { class: 'term-open', type: 'button', onclick: () => terminal.ac() }, icon(ICONS.term), T('Terminalde aç')));
+  }
+  // Yapay zekâ Atölye tarayıcısını kullandı: kullanıcı sayfayı bölmede görebilir ve araya girebilir (bölme kendiliğinden açılmaz)
+  if (!denied && tarayiciAraci(t.name)) {
+    t.resultBox.append(el('button', { class: 'term-open br-open', type: 'button', onclick: () => tarayici.ac() }, icon(ICONS.globe), T('Tarayıcıda göster')));
+  }
   if (block.is_error && !denied) t.el.open = true;
 }
 
@@ -1710,7 +1772,7 @@ function renderPermission(ev) {
           onclick: () => answer(id, { behavior: 'deny', message: T('Kullanıcı projedeki sunucuları başlatmadı') }) }),
         el('span', { class: 'kbd', text: T('Enter izin ver') })));
   } else {
-    const heading = title ? T(title) : T('{tool} için izin gerekiyor', { tool: TOOL_ASK_LABEL[toolName] ? T(TOOL_ASK_LABEL[toolName]) : TOOL_LABEL[toolName] || toolName });
+    const heading = title ? T(title) : T('{tool} için izin gerekiyor', { tool: TOOL_ASK_LABEL[toolName] ? T(TOOL_ASK_LABEL[toolName]) : TOOL_LABEL[toolName] || TARAYICI_IZIN[tarayiciAraci(toolName)] || toolName });
     const note = el('input', { type: 'text', placeholder: T("Reddederken yapay zekâya ne yapmasını istediğinizi yazın (isteğe bağlı)") });
     put(card,
       el('h3', {}, icon(ICONS.shield), heading),
@@ -5673,6 +5735,7 @@ dlg.addEventListener('close', () => {
 // Aktif oturumun klasörü: başlıkta gösterilir, yeni oturumlar varsayılan olarak burada açılır
 function setCwdLabel(cwd) {
   state.cwd = cwd;
+  terminal.klasorDegisti(); // bölmedeki sekmeler açık oturumun klasörünü izler
   remember({ cwd });
   dom.sessionCwd.textContent = isGeneral(cwd) ? T('Klasörsüz sohbet · proje bağlamı yok') : cwd;
   updateEmptyState(cwd);

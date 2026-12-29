@@ -421,8 +421,20 @@ wait_update_lock() {
   done
 }
 
+# Terminal bölmesi (node-pty): tarayıcıyla indirilen paketten gelen dosyada karantina işareti kalırsa macOS kütüphaneyi
+# yüklemez; kabuğu başlatan yardımcı program da çalıştırılabilir olmalıdır. Yüklenemezse Atölye yine çalışır, yalnızca
+# terminal bölmesi görünmez.
+prepare_terminal() {
+  local d="$INSTALL_DIR/src/gomulu/node-pty/prebuilds/darwin-$(mac_arch)"
+  [ -d "$d" ] || return 0
+  xattr -d com.apple.quarantine "$d/pty.node" "$d/spawn-helper" 2>/dev/null || true
+  [ -x "$d/spawn-helper" ] || chmod +x "$d/spawn-helper" 2>/dev/null || true
+  return 0
+}
+
 start_server() {
   local cli="$INSTALL_DIR/src/cli.js" i
+  prepare_terminal
   # Arka plana yalnızca node gider ve araya giren kabuk hemen çıkar: sunucu bu betiğe bağlı kalmaz
   ( cd "$HOME" || exit 1; nohup "$NODE" "$cli" --no-open < /dev/null > "$LOG_FILE" 2>&1 & )
   for ((i = 0; i < ${1:-20} * 2; i++)); do
