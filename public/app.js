@@ -354,12 +354,18 @@ function offerCopilotRelogin() {
 
 // ---------- Copilot'a arayüzden (yeniden) giriş ----------
 // Giriş Copilot CLI'ın kendi cihaz kodu akışıyla yapılır: Atölye kodu gösterir, kullanıcı GitHub sayfasında girer.
+// Akış iki yerde çizilir: sohbetteki kart (offerCopilotLogin) ve Ayarlar > GitHub Copilot (copilotGirisBaslat).
 let loginPoll = null;
 function offerCopilotLogin() {
-  clearInterval(loginPoll);
   dom.messages.querySelectorAll('.login-card').forEach((c) => c.remove());
+  const flow = copilotLoginFlow({ doneText: () => T('Giriş yapıldı. Yeni oturum açılıyor…'), onDone: () => setTimeout(() => newSession(), 800) });
+  flow.intro();
+  append(el('div', { class: 'login-card' }, flow.body));
+}
+/** Giriş adımlarını çizen alan. onCancel verilmezse "Vazgeç" baştaki açıklamaya döner. */
+function copilotLoginFlow({ doneText, onDone, onCancel }) {
+  clearInterval(loginPoll);
   const body = el('div', { class: 'login-body' });
-  const card = el('div', { class: 'login-card' }, body);
   const show = (...kids) => body.replaceChildren(...kids.filter(Boolean));
   const req = (method) => fetch('/api/copilot/login', { method }).then((r) => r.json());
   const intro = (error) => show(
@@ -376,14 +382,14 @@ function offerCopilotLogin() {
         el('div', { class: 'login-code', text: st.code }),
         el('div', { class: 'login-actions' },
           el('button', { class: 'btn primary', type: 'button', text: T("Kodu kopyala ve GitHub'ı aç"), onclick: () => { navigator.clipboard?.writeText(st.code).catch(() => {}); window.open(st.url, '_blank', 'noopener'); } }),
-          el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { clearInterval(loginPoll); req('DELETE'); delete body.dataset.code; intro(); } })),
+          el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { clearInterval(loginPoll); req('DELETE'); delete body.dataset.code; if (onCancel) onCancel(); else intro(); } })),
         el('div', { class: 'login-wait', text: T('GitHub onayı bekleniyor…') }));
     }
     clearInterval(loginPoll);
     delete body.dataset.code;
     if (st.status === 'done') {
-      show(el('div', { class: 'login-ok', text: T('Giriş yapıldı. Yeni oturum açılıyor…') }));
-      return setTimeout(() => newSession(), 800);
+      show(el('div', { class: 'login-ok', text: doneText() }));
+      return onDone();
     }
     return intro(st.status === 'failed' ? (st.error === 'timeout' ? T('süre doldu') : st.error) : '');
   };
@@ -397,8 +403,7 @@ function offerCopilotLogin() {
       intro(String(err.message || err));
     }
   }
-  intro();
-  append(card);
+  return { body, intro, start };
 }
 
 function toolResultText(content) {
@@ -3446,14 +3451,70 @@ function settingsClaude() {
   ];
 }
 
-function settingsCopilot() {
+// Copilot CLI kurulumu bu sayfada başlar ve burada izlenir: pencere kapanmaz, açık sohbete dokunulmaz, kurulum bitince
+// yeni oturum açılmaz. Yalnızca durum alanı yeniden çizilir; aşağıda yazılmakta olan model adı silinmez.
+const copilotKur = { st: null, poll: null, box: null };
+const copilotKurIste = (method) => fetch(`/api/copilot/install?lang=${getLang()}`, { method }).then((r) => r.json());
+function copilotKurCiz() {
   const cp = state.engines.copilot || {};
-  const model = sInput(settingsUi.data.copilot?.defaultModel, { placeholder: 'gpt-5' });
-  return [
-    sNote(cp.available ? T('Copilot CLI kurulu (sürüm {v}).', { v: cp.version || '?' }) : T('Copilot CLI bu bilgisayarda kurulu değil.'), cp.available ? 'ok' : ''),
+  const st = copilotKur.st || {};
+  const running = st.status === 'running';
+  const failed = !cp.available && st.status === 'failed';
+  const error = st.error === 'timeout' ? T('süre doldu') : st.error || '?';
+  copilotKur.box?.replaceChildren(...[
+    running ? el('div', { class: 'links-result' }, el('span', { class: 'btn-spin' }), T('GitHub Copilot kuruluyor… Bu birkaç dakika sürebilir; bu pencereyi kapatsanız da kurulum sürer.'))
+      : sNote(cp.available ? T('Copilot CLI kurulu (sürüm {v}).', { v: cp.version || '?' }) : T('Copilot CLI bu bilgisayarda kurulu değil.'), cp.available ? 'ok' : ''),
+    failed && sNote(T('Kurulum tamamlanamadı: {error}', { error }), 'err'),
+    failed && sNote(T('Şirket ağı npm erişimini engelliyor olabilir: Ayarlar → Proxy bölümünü doldurup yeniden deneyin. Olmazsa bir terminalde şunu çalıştırın: npm install -g @github/copilot')),
     el('div', { class: 'links-actions' },
-      !cp.available && !isStore() && el('button', { type: 'button', class: 'btn primary', text: T('Copilot CLI\'yi kur'), onclick: () => { settingsDlg.close(); offerCopilotInstall(true); } }),
-      cp.available && el('button', { type: 'button', class: 'btn', text: T('GitHub\'a giriş yap / hesabı değiştir'), onclick: () => { settingsDlg.close(); offerCopilotLogin(); } })),
+      !cp.available && !isStore() && !running && el('button', { type: 'button', class: 'btn primary', text: failed ? T('Yeniden dene') : T('Copilot CLI\'yi kur'), onclick: copilotKurBaslat }),
+      cp.available && el('button', { type: 'button', class: 'btn', text: T('GitHub\'a giriş yap / hesabı değiştir'), onclick: copilotGirisBaslat })),
+    cp.available && copilotKur.giris && el('div', { class: 'login-card' }, copilotKur.giris),
+  ].filter(Boolean));
+}
+// GitHub girişi de bu sayfada yapılır: kod burada gösterilir, bitince yeni oturum açılmaz. Çizilen alan saklanır; bölüm
+// yeniden çizilse ya da pencere kapatılıp açılsa da giriş kaldığı yerden görünür.
+function copilotGirisBaslat() {
+  dom.messages.querySelectorAll('.login-card:not(.install-card)').forEach((c) => c.remove());
+  const flow = copilotLoginFlow({
+    doneText: () => T('Giriş yapıldı. Yeni açılan oturumlarda geçerli olur.'),
+    onDone: () => {},
+    onCancel: () => { copilotKur.giris = null; copilotKurCiz(); },
+  });
+  copilotKur.giris = flow.body;
+  copilotKurCiz();
+  return flow.start();
+}
+async function copilotKurDurum(st) {
+  copilotKur.st = st;
+  if (st.status === 'running') {
+    if (!copilotKur.poll) copilotKur.poll = setInterval(() => copilotKurIste('GET').then(copilotKurDurum).catch(() => { /* sunucu meşgul olabilir */ }), 2500);
+  } else {
+    clearInterval(copilotKur.poll);
+    copilotKur.poll = null;
+    if (st.status === 'done') { store.del(INSTALL_DISMISS); await loadEngines(true); }
+  }
+  copilotKurCiz();
+}
+async function copilotKurBaslat() {
+  // Sohbette bekleyen kurulum kartı varsa kalkar: iş artık buradan yürüyor
+  clearInterval(installPoll);
+  dom.messages.querySelectorAll('.install-card').forEach((c) => c.remove());
+  copilotKur.st = { status: 'running' };
+  copilotKurCiz();
+  try { await copilotKurDurum(await copilotKurIste('POST')); } catch (err) { await copilotKurDurum({ status: 'failed', error: String(err.message || err) }); }
+}
+
+function settingsCopilot() {
+  const model = sInput(settingsUi.data.copilot?.defaultModel, { placeholder: 'gpt-5' });
+  copilotKur.box = el('div', { class: 'copilot-kur' });
+  copilotKurCiz();
+  // Kurulum başka yerden (sohbetteki kart, başka sekme) başlatılmış ve sürüyorsa kaldığı yerden gösterilir
+  if (!state.engines.copilot?.available && !copilotKur.poll) copilotKurIste('GET').then((st) => { if (st.status === 'running') copilotKurDurum(st); }).catch(() => {});
+  // Sayfa yenilenmiş ama giriş hâlâ onay bekliyorsa kodu yeniden gösterilir
+  if (state.engines.copilot?.available && !copilotKur.giris) fetch('/api/copilot/login').then((r) => r.json()).then((st) => { if (!copilotKur.giris && ['starting', 'waiting'].includes(st.status)) copilotGirisBaslat(); }).catch(() => {});
+  return [
+    copilotKur.box,
     sField(T('Yeni oturumların varsayılan modeli'), model, T('Boş bırakırsanız en yeni GPT modeli seçilir. "copilot" yazarsanız Copilot\'un kendi varsayılanı kullanılır.')),
     el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('Kaydet'), onclick: async () => {
       const r = await sCall('/api/settings/copilot', { model: model.value });
@@ -3702,7 +3763,7 @@ function settingsKatalog() {
       renderSettings();
     }, a.kurKomutu));
     if (!a.hazir && !a.kurulabilir && a.adres && !storeKipi) actions.push(btn(T('Kurulum sayfası'), '', () => window.open(a.adres, '_blank', 'noopener')));
-    if (a.hazir && a.yerlesik) actions.push(btn(T('Giriş yap'), '', () => { settingsDlg.close(); offerCopilotLogin(); }));
+    if (a.hazir && a.yerlesik) actions.push(btn(T('Giriş yap'), '', () => { selectSetting('copilot'); copilotGirisBaslat(); }));
     if (a.hazir && !a.yerlesik && !a.motor) actions.push(btn(T('Motor olarak ekle'), 'primary', async () => {
       const r = await act(a, 'ekle');
       if (r.ok) { const ml = await sCall('/api/settings/motorlar', null, 'GET'); if (ml.status) m.list = ml.status.motorlar; await loadEngines(true); }
@@ -4596,6 +4657,7 @@ function settingsBenefit() {
 }
 
 $('#settingsBtn').onclick = async () => {
+  if (copilotKur.giris?.querySelector('.login-ok')) copilotKur.giris = null; // önceki girişin sonucu
   settingsUi.note = null;
   settingsUi.usage = null;
   if (!yedekUi.bekleme) Object.assign(yedekUi, { durum: null, boyut: null }); // yedek durumu her açılışta sunucudan okunur

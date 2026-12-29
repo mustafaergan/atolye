@@ -1002,6 +1002,7 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 .links-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); }
 .links-dot.on { background: #2e9e5b; }
 .links-body { display: flex; flex-direction: column; gap: 12px; max-height: min(62vh, 560px); overflow-y: auto; }
+.links-body > .copilot-kur { display: contents; }
 .links-steps { margin: 0; padding: 10px 12px 10px 30px; border-radius: 10px; background: var(--surface-2); font-size: 13px; line-height: 1.55; color: var(--text-2); }
 .links-steps li + li { margin-top: 4px; }
 .links-steps.oracle-client { padding-left: 12px; display: flex; flex-direction: column; gap: 8px; }
