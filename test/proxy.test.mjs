@@ -120,3 +120,18 @@ test('Atölye\'de kayıt yokken bilgisayarın genel proxy ayarı öneri olarak g
   assert.equal(proxy.fromForm({ address: st.address, username: 'baskasi', password: '' }, env).password, '');
   assert.equal(proxy.status({}).source, null);
 });
+
+test('proxy varken yerel adresler istisna olur: yerel MCP sunucusuna giden istek proxy\'ye yollanmaz', () => {
+  const off = () => ({ on: false, override: '' });
+  const list = (env, win = off) => (proxy.withLocalDirect(env, win).NO_PROXY || '').split(',').filter(Boolean);
+  assert.deepEqual(list({ HTTPS_PROXY: 'http://p.example:8080' }), ['localhost', '127.0.0.1']);
+  const both = proxy.withLocalDirect({ http_proxy: 'http://p.example:8080', no_proxy: '.ic.example' }, off);
+  assert.equal(both.NO_PROXY, 'localhost,127.0.0.1,.ic.example', 'kullanıcının istisnaları korunur');
+  // Windows'un kendi proxy ayarı: istisnaları da taşınır, "<local>" gibi özel yazımlar atılır
+  assert.deepEqual(list({}, () => ({ on: true, override: '*.ic.example;10.0.0.5;<local>' })), ['localhost', '127.0.0.1', '.ic.example', '10.0.0.5']);
+  const plain = { PATH: 'x' };
+  assert.equal(proxy.withLocalDirect(plain, off), plain, 'proxy yoksa ortam değişmez');
+  const all = { HTTPS_PROXY: 'http://p.example:8080', NO_PROXY: '*' };
+  assert.equal(proxy.withLocalDirect(all, off), all);
+  assert.equal(typeof proxy.windowsProxy().on, 'boolean');
+});

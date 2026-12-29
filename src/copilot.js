@@ -20,7 +20,7 @@ import path from 'node:path';
 import { exec, spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { msg } from './messages.js';
-import { copilotEnv } from './proxy.js';
+import { copilotEnv, withLocalDirect } from './proxy.js';
 import { validWork, denyMessage, deniedInstruction } from './workmode.js';
 import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
@@ -463,7 +463,7 @@ export class CopilotSession {
     }
     const child = this.acp
       ? spawnMotor(this.acp, { cwd: this.cwd })
-      : spawnCopilot(args, { cwd: this.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: copilotEnv() });
+      : spawnCopilot(args, { cwd: this.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: withLocalDirect(copilotEnv()) });
     const conn = new AcpConnection(child, {
       onRequest: (method, params) => this.#onRequest(method, params),
       onNotification: (method, params) => {
@@ -906,7 +906,11 @@ export class CopilotSession {
       }
       failed.push(s.name);
       this.mcpRefused.add(JSON.stringify(s));
-      say(msg(this.lang, '"{name}" MCP sunucusu çalışıyor ama Copilot ona bağlanmadı ({detail}). Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmış olabilir; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.', { name: s.name, detail: m?.error || m?.status || '?' }));
+      if (m?.error) {
+        say(msg(this.lang, '"{name}" MCP sunucusu çalışıyor ama Copilot ona bağlanamadı: {detail}\nBu bilgisayarda proxy kullanılıyorsa sunucunun adresini proxy istisnalarına (NO_PROXY) ekleyin.', { name: s.name, detail: m.error }));
+        continue;
+      }
+      say(msg(this.lang, '"{name}" MCP sunucusu çalışıyor ama Copilot ona bağlanmadı ({detail}). Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmış olabilir; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.', { name: s.name, detail: m?.status || '?' }));
     }
     return failed.length ? `\n\n[Atölye: MCP server not connected in this session: ${failed.join(', ')}. The user has already been told why. Do not inspect or edit MCP configuration files; say briefly what you could not do.]` : '';
   }

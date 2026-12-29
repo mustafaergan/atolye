@@ -12,6 +12,7 @@
 // Atölye'nin .env dosyasında COPILOT_PROXY ve COPILOT_NO_PROXY olarak saklanır. Parola arayüze geri
 // gönderilmez, kayıtlara yazılmaz.
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,6 +89,38 @@ export function copilotEnv(env = process.env) {
   out.HTTPS_PROXY = env.COPILOT_PROXY;
   out.HTTP_PROXY = env.COPILOT_PROXY;
   out.NO_PROXY = normalizeNoProxy(env.COPILOT_NO_PROXY);
+  return out;
+}
+
+const PROXY_VARS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+const INET = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+/** Windows'un kendi proxy ayarı (Ayarlar > Ağ > Proxy): { on, override }; başka sistemde ya da okunamazsa kapalı sayılır */
+export function windowsProxy() {
+  if (process.platform !== 'win32') return { on: false, override: '' };
+  try {
+    const out = execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe'), ['query', INET], { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return { on: /^\s*ProxyEnable\s+REG_DWORD\s+0x0*1\s*$/mi.test(out), override: /^\s*ProxyOverride\s+REG_SZ\s+(.*?)\s*$/mi.exec(out)?.[1] || '' };
+  } catch { return { on: false, override: '' }; }
+}
+
+/**
+ * Proxy kullanılan bilgisayarda bu bilgisayarın kendi adresleri (localhost, 127.0.0.1) istisna listesine eklenir. Yoksa
+ * Copilot gibi programlar yerel MCP sunucusuna (ör. IntelliJ, http://127.0.0.1:64342) giden isteği de proxy'ye yollar ve
+ * bağlanamaz. NO_PROXY yazılınca Windows'un kendi istisnaları okunmaz; bu yüzden onlar da listeye alınır.
+ */
+export function withLocalDirect(env = process.env, readWindows = windowsProxy) {
+  const now = env.NO_PROXY || env.no_proxy || '';
+  if (now.split(/[,;\s]+/).includes('*')) return env;
+  let extra = '';
+  if (!PROXY_VARS.some((k) => env[k])) {
+    const w = readWindows();
+    if (!w.on) return env;
+    if (!now) extra = w.override.split(';').map((s) => s.trim()).filter((s) => s && !s.startsWith('<')).map((s) => s.replace(/^\*(?=\.)/, '')).join(',');
+  }
+  const out = { ...env };
+  delete out.no_proxy; // Windows'ta büyük/küçük harf ayrılmaz: iki ayrı kayıt kalmasın
+  out.NO_PROXY = normalizeNoProxy(`${now},${extra}`);
+  if (process.platform !== 'win32') out.no_proxy = out.NO_PROXY;
   return out;
 }
 

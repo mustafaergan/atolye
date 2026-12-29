@@ -21,6 +21,7 @@ import { spawn, execFile } from 'node:child_process';
 import { veriKlasoru } from './veri.js';
 import { gorunus } from './gorunus.js';
 import { storeMu } from './dagitim.js';
+import { withLocalDirect } from './proxy.js';
 
 export const MAX_MOTOR = 10;
 const isWin = process.platform === 'win32';
@@ -151,7 +152,7 @@ export function motorEnv(cfg, env = process.env) {
 export function spawnMotor(cfg, { cwd, env = process.env } = {}) {
   const parts = splitCommand(cfg.komut);
   if (!parts.length) throw fail('no-command');
-  const opts = { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: motorEnv(cfg, env) };
+  const opts = { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: withLocalDirect(motorEnv(cfg, env)) };
   if (isWin) {
     const q = (a) => (/^[\w.:\\/@=,+-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`);
     return spawn(parts.map(q).join(' '), { ...opts, shell: true });
