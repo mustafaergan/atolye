@@ -12,12 +12,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { globToRegExp, pickShell, runTool, toolDefinitions } from '../src/motor/araclar.js';
+import { globToRegExp, pickShell, quietEnv, runTool, toolDefinitions, writeAtomic } from '../src/motor/araclar.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-motor-'));
 /** Kabuğun ayrı bir alt süreçte beklediği uzun komut (Git Bash'te bu alt sürece taskkill /T ulaşamaz) */
 const longCommand = (shell) => (shell.kind === 'powershell' ? 'Start-Sleep -Seconds 30; echo x' : 'sleep 30; echo x');
 const BAD_CHAR = String.fromCharCode(0xfffd);
+/** 1x1 piksellik gerçek bir PNG (Read resmin türünü içeriğinden okur) */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
 test('araç tanımları adlı ve şemalı', () => {
   const names = toolDefinitions().map((t) => t.name);
@@ -258,7 +260,7 @@ test('LS klasörleri önce ve / ile listeler; ignore uygulanır', async () => {
 
 test('Read: resim resim bloğu olarak, ikili dosya hata olarak döner', async () => {
   const cwd = tmp();
-  fs.writeFileSync(path.join(cwd, 'r.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]));
+  fs.writeFileSync(path.join(cwd, 'r.png'), PNG);
   fs.writeFileSync(path.join(cwd, 'x.bin'), Buffer.from([1, 0, 2, 3]));
   const img = await runTool('Read', { file_path: 'r.png' }, { cwd });
   assert.equal(img.content[0].type, 'image');
@@ -303,4 +305,132 @@ test('PowerShell kabuğu komutun çıkış kodunu olduğu gibi verir', { skip: p
   assert.equal(kod('Get-Item C:\\boyle-bir-dosya-yok'), 1);
   // Son komut başarılıysa önceki komutun kodu sonucu bozmaz
   assert.equal(kod(`${node(3)}; Write-Output tamam`), 0);
+});
+
+test('Read: resmin türü uzantıdan değil içeriğinden okunur; resim olmayan dosya resim diye gönderilmez', async () => {
+  const cwd = tmp();
+  fs.writeFileSync(path.join(cwd, 'yanlis.jpg'), PNG);
+  fs.writeFileSync(path.join(cwd, 'bozuk.png'), '<html>oturum süresi doldu</html>');
+  fs.writeFileSync(path.join(cwd, 'bos.gif'), '');
+  const img = await runTool('Read', { file_path: 'yanlis.jpg' }, { cwd });
+  assert.equal(img.content[0].type, 'image');
+  assert.equal(img.content[0].source.media_type, 'image/png', 'uzantı .jpg ama içerik PNG');
+  for (const name of ['bozuk.png', 'bos.gif']) {
+    const bad = await runTool('Read', { file_path: name }, { cwd });
+    assert.equal(bad.is_error, true, name);
+    assert.match(bad.content, /geçerli bir resim değil/);
+  }
+});
+
+test('Write: content gelmezse dosya boşaltılmaz; var olan dosyanın CRLF satır sonu korunur', async () => {
+  const cwd = tmp();
+  const read = (name) => fs.readFileSync(path.join(cwd, name), 'utf8');
+  fs.writeFileSync(path.join(cwd, 'a.txt'), 'dolu');
+  const missing = await runTool('Write', { file_path: 'a.txt' }, { cwd });
+  assert.equal(missing.is_error, true);
+  assert.match(missing.content, /content gerekli/);
+  assert.equal(read('a.txt'), 'dolu');
+  assert.equal((await runTool('Write', { file_path: 'a.txt', content: '' }, { cwd })).is_error, false, 'boş metin bilerek boşaltmaktır');
+  assert.equal(read('a.txt'), '');
+
+  fs.writeFileSync(path.join(cwd, 'w.bat'), 'bir\r\niki\r\n');
+  const kept = await runTool('Write', { file_path: 'w.bat', content: 'bir\niki\nüç\n' }, { cwd });
+  assert.equal(read('w.bat'), 'bir\r\niki\r\nüç\r\n');
+  assert.match(kept.content, /CRLF/);
+  fs.writeFileSync(path.join(cwd, 'l.txt'), 'bir\niki\n');
+  await runTool('Write', { file_path: 'l.txt', content: 'x\ny\n' }, { cwd });
+  assert.equal(read('l.txt'), 'x\ny\n', 'LF dosya LF kalır');
+  fs.writeFileSync(path.join(cwd, 'k.txt'), 'bir\r\niki\nüç\r\n');
+  await runTool('Write', { file_path: 'k.txt', content: 'x\ny\n' }, { cwd });
+  assert.equal(read('k.txt'), 'x\ny\n', 'karışık satır sonlu dosyada modelin yazdığı aynen kalır');
+  await runTool('Write', { file_path: 'yeni.txt', content: 'a\nb' }, { cwd });
+  assert.equal(read('yeni.txt'), 'a\nb');
+});
+
+test('Edit: new_string gelmezse eşleşen metin silinmez', async () => {
+  const cwd = tmp();
+  const file = path.join(cwd, 'a.txt');
+  fs.writeFileSync(file, 'bir iki üç');
+  const missing = await runTool('Edit', { file_path: 'a.txt', old_string: ' iki' }, { cwd });
+  assert.equal(missing.is_error, true);
+  assert.match(missing.content, /new_string gerekli/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'bir iki üç');
+  assert.equal((await runTool('Edit', { file_path: 'a.txt', old_string: ' iki', new_string: '' }, { cwd })).is_error, false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'bir üç');
+});
+
+test('Grep ve Glob: olmayan yol hata verir; sınırda kesilen sonuç belirtilir', async () => {
+  const cwd = tmp();
+  for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(cwd, `d${i}.txt`), 'aranan\n');
+  for (const [tool, input] of [['Grep', { pattern: 'aranan', path: 'yok-klasor' }], ['Glob', { pattern: '*.txt', path: 'yok-klasor' }]]) {
+    const r = await runTool(tool, input, { cwd });
+    assert.equal(r.is_error, true, tool);
+    assert.match(r.content, /Yol bulunamadı/);
+  }
+  const cut = await runTool('Grep', { pattern: 'aranan', head_limit: 3 }, { cwd });
+  assert.match(cut.content, /ilk 3 sonuç gösterildi, daha fazlası var/);
+  assert.equal(cut.content.split('\n').filter((l) => /d\d\.txt/.test(l)).length, 3);
+  const all = await runTool('Grep', { pattern: 'aranan', head_limit: 5 }, { cwd });
+  assert.doesNotMatch(all.content, /daha fazlası var/);
+  assert.equal(all.content.split('\n').filter((l) => /d\d\.txt/.test(l)).length, 5);
+  assert.equal((await runTool('Grep', { pattern: 'hic-gecmeyen' }, { cwd })).content, 'Eşleşme yok.');
+});
+
+test('kabuk komutu girdi beklemez (stdin kapalı) ve git etkileşimsiz çalışır', async () => {
+  const cwd = tmp();
+  const shell = pickShell();
+  fs.writeFileSync(path.join(cwd, 'oku.cjs'), [
+    'let n = 0;',
+    "process.stdin.on('data', (d) => { n += d.length; });",
+    "process.stdin.on('end', () => { console.log('girdi bitti', n); process.exit(0); });",
+    "setTimeout(() => { console.log('girdi bekliyor'); process.exit(0); }, 5000);",
+  ].join('\n'));
+  const started = Date.now();
+  const r = await runTool('Bash', { command: 'node oku.cjs' }, { cwd, shell });
+  assert.match(r.content, /girdi bitti 0/);
+  assert.ok(Date.now() - started < 4500, 'girdi bekleyen komut asılı kalmadı');
+  const show = shell.kind === 'powershell' ? 'echo "$env:GIT_TERMINAL_PROMPT $env:GIT_EDITOR $env:GIT_SEQUENCE_EDITOR"' : 'echo "$GIT_TERMINAL_PROMPT $GIT_EDITOR $GIT_SEQUENCE_EDITOR"';
+  assert.match((await runTool('Bash', { command: show }, { cwd, shell })).content, /0 true true/);
+  const own = await runTool('Bash', { command: show }, { cwd, shell, env: { ...process.env, GIT_EDITOR: 'ornek-duzenleyici' } });
+  assert.match(own.content, /0 ornek-duzenleyici true/, 'kullanıcının verdiği değer korunur');
+});
+
+test('etkileşimsiz ortam: eksik değişkenler eklenir, var olanın üstüne yazılmaz', () => {
+  const env = quietEnv({ PATH: 'x', git_editor: 'vim' });
+  assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(env.GIT_SEQUENCE_EDITOR, 'true');
+  assert.equal(env.GIT_EDITOR, undefined, 'ad büyük/küçük harf ayrımı olmadan karşılaştırılır (Windows)');
+  assert.equal(env.git_editor, 'vim');
+  const full = { GIT_TERMINAL_PROMPT: '1', GIT_EDITOR: 'a', GIT_SEQUENCE_EDITOR: 'b', DEBIAN_FRONTEND: 'c' };
+  assert.equal(quietEnv(full), full, 'eklenecek bir şey yoksa ortam kopyalanmaz');
+});
+
+test('disk doluysa yazma hata verir ve var olan dosya boşalmaz; taşıma olmazsa doğrudan yazılır', () => {
+  const cwd = tmp();
+  const file = path.join(cwd, 'a.txt');
+  fs.writeFileSync(file, 'eski');
+  const realWrite = fs.writeFileSync;
+  fs.writeFileSync = (p, ...rest) => {
+    if (String(p).endsWith('.tmp')) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    return realWrite(p, ...rest);
+  };
+  try { assert.throws(() => writeAtomic(file, 'yeni'), /ENOSPC/); } finally { fs.writeFileSync = realWrite; }
+  assert.equal(fs.readFileSync(file, 'utf8'), 'eski', 'geçici dosya yazılamadıysa hedefe dokunulmaz');
+  // Geçici dosya yazıldı ama yerine taşınamadı (Windows'ta hedef başka programda açık): doğrudan yazılır
+  const realRename = fs.renameSync;
+  fs.renameSync = () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); };
+  try { writeAtomic(file, 'yeni'); } finally { fs.renameSync = realRename; }
+  assert.equal(fs.readFileSync(file, 'utf8'), 'yeni');
+  assert.deepEqual(fs.readdirSync(cwd), ['a.txt'], 'geçici dosya geride kalmaz');
+});
+
+test('durdurulan Grep "eşleşme yok" demez', async () => {
+  const cwd = tmp();
+  for (let i = 0; i < 3; i++) fs.writeFileSync(path.join(cwd, `d${i}.txt`), 'aranan\n');
+  const ac = new AbortController();
+  ac.abort();
+  const r = await runTool('Grep', { pattern: 'aranan' }, { cwd, signal: ac.signal });
+  assert.equal(r.is_error, true);
+  assert.equal(r.interrupt, true);
+  assert.doesNotMatch(String(r.content), /Eşleşme yok/);
 });

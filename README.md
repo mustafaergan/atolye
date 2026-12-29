@@ -27,7 +27,7 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 🔄 **Arka planda çalışma**: başka oturuma geçmek ya da sayfayı yenilemek işi durdurmaz; geri dönünce kaldığı yerden (bekleyen izinler dahil) görünür. Çalışan oturumlar kenar çubuğunda işaretlenir, işi biten ve bakılmayan oturumlar 30 sn sonra bellekten silinir. Claude Code'un arka plana attığı komutlar ve alt ajanlar, tur bitse de yazma kutusunun üstünde listelenir ve tek tek durdurulabilir; arka planda işi süren oturum açık kalır. Çalışan bir oturum açılmadan da kenar çubuğundaki ⏹ ile durdurulabilir
 - 🔁 **İki motor**: sağ üstteki seçiciyle oturumlar Claude Code ya da GitHub Copilot CLI ile çalışır (aşağıya bakın) Copilot CLI kurulu değilse Atölye onu arayüzden kurmayı önerir (onayla `npm install -g @github/copilot`), GitHub girişi de arayüzden yapılır Copilot'ta yeni oturumlar listedeki en güncel GPT modeliyle açılır (`.env` içinde `ATOLYE_COPILOT_MODEL=copilot` ile Copilot'un kendi varsayılanına, ya da bir model kimliğiyle o modele dönülür).
 - 🧭 **Akışlar**: adımları sırayla çalışan işler; her adım kendi oturumunda, kendi yapay zekâsı ve bağlantılarıyla çalışır, çıktısı sıradaki adıma gider; istenirse adımlar arasında onay beklenir; akış bitince çıktılar tek bir sonuç oturumunda derlenir; akış tarif ederek kurulur ve yine tarif ederek güncellenir (aşağıya bakın)
-- 🎼 **Orkestrasyon**: Ayarlar'da bir master ve işçi motorlar seçilir; motor seçicideki "Orkestrasyon" ile açılan oturumda master işi planlar, alt görevleri işçilere dağıtır, sonuçları denetler ve gerekirse yeni tur açar (aşağıya bakın)
+- 🎼 **Orkestrasyon**: Ayarlar'da bir master ve işçi motorlar seçilir; motor seçicideki "Orkestrasyon" ile açılan oturumda master işi planlar, alt görevleri işçilere dağıtır, sonuçları denetler ve gerekirse yeni tur açar (aşağıya bakın) Ekip hazır yapılardan tek tıkla ya da "tarif edin, yapay zekâ kursun" ile kurulur; master alt görevleri aşamalara bağlayabilir; EĞER … İSE … bloklarıyla kurduğunuz kurallar (şu işçiye ver, denetlet, salt okunur çalıştır, onayımı iste) her plana Atölye tarafından uygulanır.
 - 🪓 **Alt ajanlara bölme**: oturumdaki işi aynı anda çalışan alt ajanlara böler; her alt görev kendi oturumunda, kendi yapay zekâsıyla çalışır, hepsi bitince sonuçlar ana oturumda derlenir (aşağıya bakın)
 - 🌐 **Türkçe / İngilizce arayüz**: kenar çubuğundaki TR / EN seçici; ilk açılışta tarayıcının diline göre seçilir
 - 💬 **Klasörsüz sohbet**: projeye bağlı olmadan soru sorma (ör. ağ/sistem sorunları); oturumlar boş bir klasörde (`~/.atolye/genel`) çalışır, gerekirse izinle komut çalıştırılır
@@ -243,7 +243,7 @@ Sol üstteki **Mod** seçicisi arayüzü kullanan kişiye göre düzenler:
 
 | Mod | Görünen bağlantılar | Öneriler ve anlatım |
 |---|---|---|
-| **Analist** (varsayılan) | Jira, Confluence, Bitbucket, Graylog Test, Graylog Prod, ReportPortal, İlk repom | Projeyi sade dille anlatma, iş kurallarını çıkarma, değişiklik etkisi; Claude teknik olmayan dille anlatır ve istenmedikçe bir şeyi değiştirmez |
+| **Analist** (varsayılan) | Jira, Confluence, Bitbucket, Graylog, ReportPortal, test araçları (Xray, Zephyr Scale, TestRail, Postman, BrowserStack), İlk repom | Projeyi sade dille anlatma, iş kurallarını çıkarma, değişiklik etkisi; Claude teknik olmayan dille anlatır ve istenmedikçe bir şeyi değiştirmez |
 | **Proje Sahibi** (Project Owner) | Analistle aynı | Analistle aynı; birden fazla bağlantıyı birlikte ele alma yönergesiyle (ör. Jira + Bitbucket + Confluence) ve yapay zekâ hepsinden veri toplayıp tek bir özet çıkarır; toplu değişikliklerden önce onay ister |
 | **Test** | Analistle aynı | Analistle aynı öneriler; yapay zekâ test edilebilir davranışa odaklanır: test senaryoları, beklenen/gerçekleşen sonuç, yeniden üretme adımları, değişikliğin riskli alanları; hatayı doğrudan kayıt açılabilecek biçimde yazar ve istenmedikçe bir şeyi değiştirmez |
 | **Geliştirici** | Analistteki bağlantılar + Jenkins, Fortify, SonarQube, WebLogic | Test çalıştırma, kod inceleme; Claude kısa ve teknik yanıt verir |
@@ -480,7 +480,7 @@ Node.js'i Atölye ile gelen kurulumlarda `node` yerine `runtime\node.exe` yazın
 Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanmış açık kayıtları listele", "ABC-123'ü oku",
 "Confluence'ta kurulum dokümanını bul", "şu deponun açık çekme isteklerini incele".
 
-- **Tempo (timesheet)** (yalnızca **yerel LLM** oturumlarında; Outlook ve Teams gibi) sekmesi, Jira'daki Tempo
+- **Tempo** (yalnızca **yerel LLM** oturumlarında; Outlook ve Teams gibi) sekmesi, Jira'daki Tempo
   Timesheets eklentisine (Server / Data Center) iş kaydı girmeyi açar. İş kayıtları ve geçmiş yalnızca seçilen yerel
   modele okutulur; Claude Code ve GitHub Copilot oturumlarına Tempo araçları sunulmaz.
   Ayrı anahtar gerekmez, Jira bağlantısının adresi ve belirteci kullanılır; ayar dosyasına yalnızca `TEMPO_ENABLED` ve
@@ -492,6 +492,30 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   adları kodda yoktur, hepsi geçmiş kayıtlardan çalışma anında öğrenilir. Kullanım: mesaj kutusundaki **Bağlantı**
   seçicisinden Tempo'yu seçip "bu haftanın timesheet'ini dolduralım" yazın; yapay zekâ önce önerisini tablo hâlinde
   gösterip sorar, onayınız olmadan kayıt girmez (girerken Atölye ayrıca izin ister).
+- **API ve MCP** grubu: kendi eklediğiniz API'ler, MCP sunucuları ve IDE'ler birlikte durur; hepsi **+ API ya da MCP ekle** ile eklenir.
+- **API kılavuzu**: listede hazır sekmesi olmayan bir sistem, API kılavuzuyla eklenir. Ekrana kılavuz dosyası
+  bırakılır (birden çok dosya birlikte verilebilir, her biri ayrı bağlantı olur), adresi yazılır ya da metni yapıştırılır.
+  Desteklenenler: OpenAPI 3 / Swagger 2 (JSON, YAML), Swagger sayfasının adresi, Postman koleksiyonu, Markdown, Word, PDF,
+  web sayfası ve curl örnekleri. Atölye sunucu adresini, giriş yöntemini ve işlemleri çıkarır; siz gözden geçirip **Ekle ve
+  sına** dersiniz. İçinden hazır işlem çıkmayan belgenin metni saklanır, yapay zekâ gerektiğinde oradan okur. WSDL (SOAP)
+  desteklenmez.
+  - Her API listede ve mesaj kutusundaki **Bağlantı** seçicisinde kendi adıyla durur. **Kılavuzu yenile** işlemleri günceller,
+    adres ve giriş bilgilerini korur.
+  - Araçlar bütün API'ler için ortaktır, hangisi olduğu `baglanti` alanıyla seçilir: `api_islemler` (kılavuzda arama), `api_oku`
+    (yalnızca GET) ve `api_yaz`. Sonuncusu yalnızca **Değişiklik yapan işlemlere izin ver** açıksa vardır; her istek gösterilip
+    onay istenir, Ask ve Plan modunda çalışmaz.
+  - İstekler yalnızca kayıtlı sunucu adresinin altına gider. **Yalnızca yerel modelle kullan** işaretli API, yalnızca yerel LLM
+    oturumlarında görünür.
+  - Bilgiler `~/.atolye/apiler.json` dosyasında, anahtarlar düz metin olarak durur; anahtar yapay zekâya gösterilmez. Düz
+    belgelerdeki örneklerde unutulmuş anahtar ve parolalar maskelenir; yine de gerçek anahtar içeren kılavuz vermeyin.
+- **MCP sunucusu**: sunucunun belgesindeki yapılandırma yapıştırılır, alanları Atölye doldurur. Tanınanlar: `mcpServers` ya da
+  `servers` içeren JSON (VS Code'un `mcp.json` dosyası dahil), `claude mcp add` ve `code --add-mcp` satırları, `https://` adresi,
+  `npx` gibi bir başlatma komutu. Eski SSE yöntemi desteklenmez. Kayıtlar Ayarlar > MCP sunucuları ile ortaktır; klasördeki
+  `.mcp.json` onayları orada kalır.
+- **IDE**: IntelliJ IDEA (2025.2 ve sonrası; WebStorm, CLion) MCP sunucusunu kendisi sunar, "Copy HTTP Stream Config" ile kopyalanan
+  yapılandırma yapıştırılır. VS Code ve Eclipse'te yerleşik sunucu yoktur; üçüncü taraf eklenti gerekir:
+  [VS Code MCP Server](https://marketplace.visualstudio.com/items?itemName=JuehangQin.vscode-mcp-server) ve
+  [AssistAI](https://github.com/gradusnikov/eclipse-chatgpt-plugin). Araçlar IDE açık olduğu sürece çalışır.
 - Proxy ayarı bir bağlantı değildir; **Ayarlar > Proxy** bölümündedir (bkz. [Ayarlar](#ayarlar)).
 - Bağlantı kurulduktan sonra mesaj kutusunun altında bir **Bağlantı** seçicisi belirir. Bir bağlantı (ör. Jira) seçiliyken
   yazdığınız soruya, yapay zekânın o bağlantının araçlarını kullanması için kısa bir not eklenir.
@@ -595,10 +619,18 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   işaretleyip) **Depoları indir** demek yeterli; birden fazla depo aynı anda seçilebilir. Depolar `~/repos` altına iner ve ayrı ayrı proje
   olarak eklenir; aynı klasörde birden fazla depo olunca o kök klasör de proje olarak eklenir (depoların tümü hakkında oradan soru sorulur).
   İndirme sürerken düğmede ve altında hangi deponun indiği, aşaması, yüzdesi ve geçen süre görünür; başka sekmeye bakılsa
-  ya da pencere kapatılsa da indirme sürer, geri dönünce aynı satır görünür. Bitince sonuç pencerede kalır ("İndirildi: …");
-  **Yeni oturum aç** düğmesi depoyu tanıtan hazır bir soruyla oturum açar. Beş dakika hiç ilerlemeyen indirme durdurulur ve
-  nedeni söylenir; kayıtlı Bitbucket anahtarı reddedilirse Git'in giriş penceresi beklenmez, hata hemen gösterilir. İndirme
-  sürerken otomatik güncelleme ve otomatik yedekleme başlamaz.
+  ya da pencere kapatılsa da indirme sürer, geri dönünce aynı satır görünür. Bitince sonuç pencerede kalır (her depo ayrı
+  satırda: indirildi, zaten vardı, olmadı ve nedeni); **Yeni oturum aç** düğmesi depoyu tanıtan hazır bir soruyla oturum
+  açar. Beş dakika hiç ilerlemeyen indirme durdurulur ve nedeni söylenir; kayıtlı Bitbucket anahtarı reddedilirse Git'in
+  giriş penceresi beklenmez, hata hemen gösterilir. İndirme sürerken otomatik güncelleme ve otomatik yedekleme başlamaz.
+  Sıra Atölye'nin kendisinde yürür ve diske yazılır (`~/.atolye/depo-indirme.json`): bir depo olmazsa sıradakine geçilir,
+  **Yeniden dene** yalnızca olmayanları dener, **Durdur** ile durdurulan iş **Devam et** ile sürer. Atölye indirme sürerken
+  kapandıysa iş kendiliğinden başlamaz; açılışta bir kart ve Bağlantılar düğmesinde bir işaret çıkar, **Devam et** kaldığı
+  yerden sürdürür. Daha önce indirilmiş depoya dokunulmaz, yarım kalmış indirme yeniden indirilmeden tamamlanır, aynı adda
+  başka bir klasör varsa ona dokunulmaz ve depo `proje-ad` klasörüne iner. Sık görülen hatalar kendiliğinden giderilmeye
+  çalışılır (Windows'ta uzun dosya yolu, ağ kesintisi, bellek, Windows'un sertifika deposu, proxy, Git LFS, eksik varsayılan
+  dal; depo başına en çok dört deneme); güvenlik (TLS) denetimi hiç kapatılmaz. Disk dolduysa ya da indirme klasörü
+  açılamıyorsa sıra durur ve nedeni söylenir; giderince **Devam et** yeterlidir.
   İndirme için Git gerekir; bulunamazsa açıklaması düğmenin üstünde çıkar. Git (ya da başka bir program) Atölye açıkken
   kurulduysa Atölye'yi yeniden başlatmak gerekmez: Windows'un güncel PATH ayarı açılışta, yeni oturum açılırken ve Git
   aranırken kayıt defterinden okunur, eksik klasörler çalışan Atölye'nin PATH'ine eklenir (`ATOLYE_PATH_YENILE=0` kapatır).
@@ -624,8 +656,17 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
   (yeni dal; başlangıç verilmezse varsayılan daldan), `bitbucket_delete_branch` (dalı siler: ad birebir eşleşmeli,
   varsayılan dal ve açık çekme isteği olan dal silinmez; sonuçta dalın son commit'i yazılır, aynı adla o commit'ten dal
   oluşturmak silmeyi geri alır). Dal oluşturma ve silme için erişim belirtecinin depoda **yazma** izni olmalıdır,
-  `graylog_search`, `graylog_list_streams` (Graylog Test; erişim belirteciyle log arama), `graylog_prod_search`,
-  `graylog_prod_list_streams` (Graylog Prod: canlı ortam, ayrı adres ve belirteçle; yalnızca okuma).
+  `graylog_search`, `graylog_list_streams` (erişim belirteciyle log arama; yalnızca okuma).
+- **Aynı türden birden çok bağlantı:** Jira'dan Kafka'ya, adres ve anahtarla kurulan her tür için **+ Yeni ekle** ile
+  istenen kadar (en çok 20) bağlantı eklenir; her birinin adı vardır (ör. Test, Prod, Raporlama) ve isteğe bağlı olarak
+  **Canlı (prod) ortam** diye işaretlenir. Birden çok bağlantı varken araçlar hangisinin kullanılacağını (`baglanti`)
+  zorunlu ister; belli değilse yapay zekâ sorar, canlıya yalnızca açıkça istenince bakar. Eski "Graylog Test" ve "Graylog
+  Prod" bağlantıları kendiliğinden Graylog'un "Test" ve "Prod" bağlantıları olur. Tempo ve depo indirme, Jira'nın ve
+  Bitbucket'ın ilk bağlantısını kullanır. Listedeki grup başlıkları pencere her açıldığında kapalı gelir; tıklayınca ya da
+  arama yapınca açılır.
+- **Test araçları** (bütün modlarda, yalnızca okuma): **Xray** ve **Zephyr Scale** (Cloud ya da şirket içi Jira eklentisi),
+  **TestRail**, **Postman** (ortam değişkeni ve başlık değerleri, istek gövdeleri gösterilmez), **BrowserStack** (Automate ve
+  App Automate).
 - **Test Otomasyonu** (bütün modlarda): test otomasyon deposunun klasörü ve çalıştırma komutu kaydedilir (depo buradan
   indirilebilir, komut proje türüne göre önerilir: Maven/Cucumber, Gradle, Playwright, Cypress, pytest, .NET). Bitbucket bağlıysa
   depo oradaki listeden seçilir. İsteğe bağlı bir release dalı kaydedilebilir; kaydedilmezse yapay zekâ çalıştırmadan
@@ -693,11 +734,23 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
     Veritabanları, Outlook ve Teams gibi **yalnızca yerel LLM oturumlarında** (bütün modlarda) sunulur: sorgu sonuçları canlı
     veri ve kişisel bilgi içerebileceği için yalnızca yerel modele okutulur; Claude Code ve Copilot oturumlarında veritabanı
     araçları yoktur, "veri getir" de yalnızca yerel oturumda veritabanından okur.
+  - **MongoDB, Redis, Kafka, Couchbase** ve **SAP** (OData): veritabanları gibi **yalnızca yerel LLM oturumlarında** (bütün
+    modlarda) ve yalnızca okuma. MongoDB'de `$out`, `$merge` ve JavaScript işleçleri reddedilir. Redis'te serbest komut
+    yoktur. Kafka'da ileti yazılmaz, konum (offset) kaydedilmez; adres `sunucu:9092,sunucu2:9092`, TLS için başına
+    `kafkas://`, SCRAM için sonuna `?mechanism=scram-sha-512`. Couchbase sorguları sunucuya "readonly" gider. SAP'de yalnızca
+    GET kullanılır ve yalnızca hizmetin tanımındaki varlık kümeleri okunur. MongoDB (1,5 MB) ve Kafka (0,1 MB) sürücüleri
+    pakette gelmez: bağlantı ekranındaki **Sürücüyü indir** düğmesi onları npm'den (varsa `~/.npmrc` içindeki şirket
+    yansısından) bir kez indirir, özetini doğrular ve `~/.atolye/suruculer` altına koyar.
   - **WebLogic** (REST yönetim arayüzü; kullanıcı adı + parola, yalnızca okuma): `weblogic_servers`,
     `weblogic_applications`, `weblogic_deployments`, `weblogic_datasources`. Parola düz metin saklandığı için
     yönetici hesabı yerine "Monitor" rolünde bir kullanıcı kullanın.
   Atlassian araçlarından yalnızca `jira_add_comment`, `jira_create_issue`, `jira_transition`, `bitbucket_create_branch`,
   `bitbucket_delete_branch`, `confluence_create_page`, `confluence_update_page` ve `confluence_copy_page` yazar; diğer yazan araçlar gibi önce izin sorarlar.
+- **MCP sunucularına giriş (OAuth):** Ayarlar > MCP sunucuları'nda http türündeki sunucunun yanındaki **Giriş yap** düğmesi
+  hizmetin kendi sayfasını tarayıcıda açar; onaydan sonra Atölye erişim anahtarını alır ve süresi dolunca yeniler. Parola
+  Atölye'ye gelmez. Anahtarlar `~/.atolye/mcp-oauth.json` içinde düz metin durur. Kendiliğinden kayıt desteklemeyen hizmetler
+  (ör. Slack) istemci kimliği ister: hizmette bir uygulama oluşturup dönüş adresini `http://localhost:<port>/oauth/donus`
+  yapın. GitHub Copilot'a ve eklenen motorlara anahtar oturum açılırken verilir; uzun oturumda süresi dolarsa yeni oturum açın.
 - Bilgiler Atölye'de ayrıca saklanmaz; Claude Code ve Copilot CLI'ın MCP sunucularını tuttuğu kendi dosyalarına
   `atolye` adıyla yazılır (`~/.claude.json` ve `~/.copilot/mcp-config.json`). Böylece aynı araçlar terminaldeki
   `claude` ve `copilot` komutlarında da çalışır. API anahtarı bu dosyalarda düz metin olarak durur ve tarayıcıya
@@ -945,16 +998,47 @@ bir oturum açılır. Bu oturumda yazdıklarınız master'a gider:
 
 - Küçük bir soruyu ya da işi master kendisi cevaplar.
 - Büyük işte master bir plan yazar; plan oturumda kart olarak görünür. **Onayla ve başlat**'a basana kadar hiçbir işçi
-  çalışmaz; **Düzenle** ile alt görevlerin adını, istemini, işçisini ve kipini değiştirebilirsiniz.
+  çalışmaz; **Düzenle** ile alt görevlerin adını, istemini, işçisini, kipini, rolünü ve neyi bekleyeceğini
+  değiştirebilirsiniz.
 - Alt görevler işçilerde, her biri kendi oturumunda çalışır (kenar çubuğunda master oturumunun altında toplanır; üstteki
   şeritten izlenir ve durdurulur). Okuyan (Ask) alt görevler aynı anda, dosya değiştiren (Agent) alt görevler sırayla
   çalışır; izin kartları size gelir.
-- Bitince çıktılar master'a döner. Master ya sonucu derler ya da eksikler için yeni bir tur planlar; sonraki turlar onay
-  beklemez ve ayardaki tur sınırını (varsayılan 3) geçemez.
+- Bitince çıktılar master'a döner. Master ya sonucu derler ya da eksikler için yeni bir tur planlar; sonraki turlar
+  (bir kuralınız istemedikçe) onay beklemez ve ayardaki tur sınırını (varsayılan 3) geçemez.
+
+**Hızlı kurulum.** Ekibi tek tek seçmek zorunda değilsiniz. Bölümün başındaki hazır yapılardan biri (Araştır → uygula →
+denetle, Güvenli değişiklik, Paralel araştırma, Her işe ikinci göz, Serbest) bu bilgisayardaki motorlarla doldurulur;
+ya da ne istediğinizi yazarsınız ("Kodu şu yazsın, şu denetlesin; testle ilgili işler şuna gitsin; ikinci turdan sonra
+bana sor") ve master motoru bundan master'ı, işçileri ve kuralları çıkarır. Kurulu yapıyı değiştirmek için de
+yazabilirsiniz ("ayrıca…"). İkisi de önce şemasıyla **önizleme** gösterir; "Bu yapıyı kur" demeden hiçbir şey değişmez,
+kurduktan sonra her şeyi elle düzenleyebilirsiniz.
+
+**Aşamalı plan.** Açıkken (varsayılan) master alt görevleri birbirine bağlayabilir: bir alt görev başkalarının bitmesini
+bekler ve onların raporunu alır (araştır → değiştir → doğrula). Plan kartında aşamalar sütun sütun, bekleme bağları okla
+çizilir. Beklenen alt görev hata verirse ya da durdurulursa onu bekleyenler çalışmaz; şeritten yeniden denenince sırayla
+yeniden başlarlar. Kapalıyken bütün alt görevler aynı anda başlar.
+
+**Kurallar.** Master'ın planını yönlendirmek için "EĞER … İSE …" kuralları kurarsınız; hazır kural düğmeleri vardır.
+
+- **Koşullar** (en çok üç; hepsi birlikte sağlanmalıdır, koşulsuz kural her alt göreve uyar): alt görev dosya
+  değiştiriyor ya da komut çalıştırıyor · yalnızca okuyor · adında, isteminde ya da rolünde şu sözcüklerden biri geçiyor ·
+  master şu işçiye verdi · şu tur ya da sonrası.
+- **Eylemler** (kural başına bir tane): şu işçiye ver · bitince şu işçi denetlesin (plana, o alt görevi bekleyen bir
+  denetim alt görevi eklenir) · salt okunur çalıştır · isteme şunu ekle · başlamadan onayımı iste.
+
+Kurallar master'a bildirilir, ama uygulayan Atölye'dir: master planı yazınca kurallar **yukarıdan aşağıya** sırayla plana
+işlenir (sonraki kural öncekinin sonucunu görür; sırayı sürükleyerek ya da oklarla değiştirirsiniz) ve neyin değiştiği
+plan kartında "Atölye'nin planda değiştirdikleri" başlığıyla yazar. Hiçbir kurala uymayan alt görev master'ın yazdığı
+gibi çalışır. Dosya değiştirecek bir iş yalnızca okuyabilen işçiye verilmez; master böyle bir iş yazdıysa ve onu dosya
+değiştirebilen işçiye veren bir kuralınız yoksa iş salt okunur çalışır ve bu da kartta yazar. Eksik bir kural (işçisi
+seçilmemiş, sözcüğü yazılmamış) saklanır ama uygulanmaz. Kural listesinin altındaki **Örnek plan**, kurallarınızın tipik
+bir plana etkisini hiçbir şey çalıştırmadan gösterir ve kuralı değiştirdikçe yenilenir; **Şema** kurduğunuz yapıyı
+(siz → master → plan → işçiler, kurallar numaralı rozetlerle) çizer.
 
 Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master'a da bir istek gönderir. Yalnızca yerel
 modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıkken yerel bir işçi seçiliyse master'ın da yerel
-olması gerekir: işçinin çıktısı master'a gittiği için, aksi hâlde o veri buluta çıkardı. Atölye kapanırsa onay bekleyen
+olması gerekir: işçinin çıktısı master'a gittiği için, aksi hâlde o veri buluta çıkardı. Aynı nedenle yerel işçinin
+çıktısı, onu bekleyen yerel olmayan işçiye de verilmez. Atölye kapanırsa onay bekleyen
 plan düşer (isteği yeniden gönderin); süren tur, bölmelerdeki gibi şeritten yeniden denenir. Ayarlar > Kişisel'de yeni
 oturumların motoru olarak Orkestrasyon da seçilebilir.
 
@@ -1009,6 +1093,7 @@ Tarayıcı (public/)  ⇄  WebSocket  ⇄  Node.js sunucusu (src/)  →  Claude 
 - `src/copilot.js`: GitHub Copilot CLI motoru (ACP istemcisi; Copilot mesajlarını arayüzün kart yapısına çevirir)
 - `src/integrations.js`, `src/atlassian.js`, `src/mcp-server.js`: Jira / Confluence / Bitbucket bağlantıları (ayarları CLI'ların
   kendi dosyalarına yazar; araçları küçük bir MCP sunucusuyla sunar)
+- `src/api-kilavuz.js`, `src/api-baglantilari.js`: kullanıcının kılavuzla eklediği API'ler (kılavuzu anlama; kayıt, sınama ve istek)
 - `src/spend.js`: gateway harcama özetini çekme (sistem sertifikaları / PowerShell yedeği) ve özetleme
 - `public/i18n.js`, `src/messages.js`: Türkçe/İngilizce metinler (Türkçe metin anahtardır; `npm test` eksik çeviriyi yakalar)
 - `src/session.js`: Agent SDK `query()` akışını açık tutan oturum sınıfı (izinler, durdurma, mod/model değişimi)

@@ -95,7 +95,7 @@ test('Store güncellemesi: sayfanın iletileri ve başlatıcının sonuçları i
 
 test('depoyla gelen kütüphaneler (src/gomulu) lisans denetiminden geçer ve bildirim listesine girer', () => {
   const liste = collectLicenses(fileURLToPath(new URL('../src/gomulu', import.meta.url)));
-  assert.deepEqual(liste.map((p) => p.name), ['@xterm/addon-fit', '@xterm/headless', '@xterm/xterm', 'dompurify', 'node-pty', 'ws']);
+  assert.deepEqual(liste.map((p) => p.name), ['@xterm/addon-fit', '@xterm/headless', '@xterm/xterm', 'dompurify', 'js-yaml', 'node-pty', 'ws']);
   assert.deepEqual(forbiddenLicenses(liste), []);
   for (const p of liste) assert.ok(p.licenseText.trim().length > 200, `${p.name}: lisans metni yok`);
   // Derleme betiği bu klasörü de tarar

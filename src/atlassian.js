@@ -18,6 +18,12 @@ import { tomcatClient } from './tomcat-client.js';
 import { tarayiciClient } from './tarayici-client.js';
 import { tempoClient } from './tempo.js';
 import { oracle, postgres } from './database.js';
+import { couchbaseClient, kafka, mongodb, redis } from './veri-kaynaklari.js';
+import { sapClient } from './sap.js';
+import { testClients } from './test-araclari.js';
+import { MULTI, usable } from './ornekler.js';
+import { agFetch } from './ag.js';
+import { apiClient, apiConfigs, localOnlyIds } from './api-baglantilari.js';
 import { s3Client, s3Config } from './s3.js';
 import * as fikirhane from './fikirhane.js';
 import { extractText, MAX_FILE_BYTES, saveAttachments } from './attachments.js';
@@ -33,11 +39,13 @@ function trustSystemCertificates() {
   } catch { /* eski Node */ }
 }
 
-export const SERVICES = ['jira', 'confluence', 'bitbucket', 'graylog', 'jenkins', 'fortify', 'weblogic', 'sonarqube', 'reportportal', 'outlook', 'teams', 'graylogprod', 'oracle', 'postgres', 'fikirhane', 'chrome', 'tomcat', 'tempo', 's3', 'ictarayici'];
+export const SERVICES = ['jira', 'confluence', 'bitbucket', 'graylog', 'jenkins', 'fortify', 'weblogic', 'sonarqube', 'reportportal', 'outlook', 'teams', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'fikirhane', 'chrome', 'tomcat', 'tempo', 's3', 'api', 'ictarayici'];
 export const envKey = (service, field) => `${service.toUpperCase()}_${field.toUpperCase()}`;
 
 /** Yalnızca yerel LLM oturumlarında (ATOLYE_YEREL_OTURUM=1) sunulan bağlantılar */
-export const LOCAL_ONLY_SERVICES = ['outlook', 'teams', 'tempo', 'oracle', 'postgres'];
+export const LOCAL_ONLY_SERVICES = ['outlook', 'teams', 'tempo', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap'];
+/** Aynısı, kullanıcının "yalnızca yerel model" işaretlediği API'lerle birlikte; her okunuşta güncel listeyi verir */
+export const localOnlyLinks = { *[Symbol.iterator]() { yield* LOCAL_ONLY_SERVICES; yield* localOnlyIds(); } };
 /** Kullanıcının arayüzden yaptığı işler (sınama, veri getirme) için: yerel oturum işaretli ortam */
 export const asLocal = (env) => ({ ...env, ATOLYE_YEREL_OTURUM: '1' });
 
@@ -102,15 +110,28 @@ export function configFromEnv(service, env = process.env) {
     const jiraCfg = env.ATOLYE_YEREL_OTURUM === '1' && env.TEMPO_ENABLED === '1' ? configFromEnv('jira', env) : null;
     return jiraCfg ? { ...jiraCfg, notes: String(env.TEMPO_NOTES || '') } : null;
   }
-  // Veritabanları (Oracle, PostgreSQL) da yalnızca yerel LLM oturumlarında sunulur (kullanıcı kararı): sorgu sonuçları
+  // Veritabanları, veri kaynakları (MongoDB, Redis, Kafka, Couchbase) ve SAP da yalnızca yerel LLM oturumlarında sunulur (kullanıcı kararı): sorgu sonuçları
   // canlı veri ve kişisel bilgi içerebilir, yalnızca yerel modele okutulur; Claude Code ve Copilot oturumlarında yoktur.
   if (LOCAL_ONLY_SERVICES.includes(service) && env.ATOLYE_YEREL_OTURUM !== '1') return null;
-  const url = (env[envKey(service, 'url')] || '').trim().replace(/\/+$/, '');
-  const token = (env[envKey(service, 'token')] || '').trim();
-  if (!url || !token) return null;
-  // Oracle: kullanıcı bağlantıda değişiklik yapan ifadelere izin verdiyse (ORACLE_WRITE=1) oracle_execute de sunulur
-  const write = service === 'oracle' && env[envKey(service, 'write')] === '1';
-  return { url, token, email: (env[envKey(service, 'email')] || '').trim(), ...(write ? { write: true } : {}) };
+  // Aynı türden birden çok bağlantı olabilir (bkz. ornekler.js); burada ilki döner, tümü için configsFromEnv
+  const first = usable(service, env).find((r) => r.id === '');
+  return first ? toConfig(first) : null;
+}
+
+const toConfig = (r) => ({ url: r.url.replace(/\/+$/, ''), token: r.token, email: r.email, ...(r.write ? { write: true } : {}) });
+
+/**
+ * Türün kullanılabilir bütün bağlantıları: [{ id, name, prod, cfg }]. Birden çok bağlantı eklenemeyen türlerde en çok
+ * bir kayıt döner. Yalnızca yerel oturumda sunulan türler, oturum işareti yoksa boştur (configFromEnv ile aynı kural).
+ */
+export function configsFromEnv(service, env = process.env) {
+  if (service === 'api') return apiConfigs(env); // kullanıcının kılavuzla eklediği API'ler
+  if (!MULTI.includes(service)) {
+    const cfg = configFromEnv(service, env);
+    return cfg ? [{ id: '', name: '', prod: false, cfg }] : [];
+  }
+  if (LOCAL_ONLY_SERVICES.includes(service) && env.ATOLYE_YEREL_OTURUM !== '1') return [];
+  return usable(service, env).map((r) => ({ id: r.id, name: r.name, prod: r.prod, cfg: toConfig(r) }));
 }
 
 export const isCloud = (url) => /(^|\.)(atlassian\.net|bitbucket\.org)$/i.test(new URL(url).hostname);
@@ -153,7 +174,7 @@ export function errorSummary(raw = '') {
 const NAME_ERRORS = ['ENOTFOUND', 'EAI_AGAIN'];
 const netCode = (err) => err?.cause?.code || err?.code || '';
 
-export async function call(cfg, url, { method = 'GET', body, text = false, binary = 0, headers = {} } = {}) {
+export async function call(cfg, url, { method = 'GET', body, text = false, binary = 0, headers = {}, noAuth = false, viaProxy = false } = {}) {
   trustSystemCertificates();
   const basic = `Basic ${Buffer.from(`${cfg.email}:${cfg.token}`).toString('base64')}`;
   const bearer = `Bearer ${cfg.token}`;
@@ -161,15 +182,17 @@ export async function call(cfg, url, { method = 'GET', body, text = false, binar
   // Şirket içi kurulumda erişim belirteci Bearer ile gönderilir; e-posta doldurulmuşsa (kullanıcı adı + belirteç)
   // Basic de denenir. Cloud'da e-posta + API belirteci (Basic) kullanılır.
   const schemes = cfg.authHeader ? [cfg.authHeader] : cfg.basicOnly ? [basic] : cloud ? [cfg.email ? basic : bearer] : (cfg.email ? [bearer, basic] : [bearer]);
+  // noAuth: anahtar kendi başlığında gider (ör. Postman). viaProxy: internetteki hizmet, şirket proxy'si varsa oradan geçer
+  const request = viaProxy ? (u, o) => agFetch(u, o, process.env) : fetch;
   let res; let raw;
-  for (const auth of schemes) {
+  for (const auth of noAuth ? [''] : schemes) {
     try {
-      res = await fetch(url, {
+      res = await request(url, {
         method,
-        headers: { authorization: auth, accept: binary ? '*/*' : text ? 'text/plain, */*' : 'application/json', 'x-requested-by': 'atolye', ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+        headers: { ...(auth ? { authorization: auth } : {}), accept: binary ? '*/*' : text ? 'text/plain, */*' : 'application/json', 'x-requested-by': 'atolye', ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(30_000),
-        redirect: 'follow',
+        redirect: noAuth ? 'error' : 'follow', // özel başlıktaki anahtar başka adrese taşınmasın
       });
     } catch (err) {
       const code = netCode(err) || err.cause?.message || err.message;
@@ -1300,5 +1323,4 @@ export const reportportal = {
   },
 };
 
-// Graylog iki ortamla bağlanır: 'graylog' test, 'graylogprod' canlı (prod); istemci aynıdır, adres ve belirteç ayrıdır
-export const clients = { jira, confluence, bitbucket, graylog, graylogprod: graylog, jenkins, fortify, weblogic, sonarqube, reportportal, outlook, teams: teamsClient, oracle, postgres, fikirhane, chrome: chromeClient, ictarayici: tarayiciClient, tomcat: tomcatClient, tempo: tempoClient(call), s3: s3Client({ trust: trustSystemCertificates }) };
+export const clients = { jira, confluence, bitbucket, graylog, jenkins, fortify, weblogic, sonarqube, reportportal, outlook, teams: teamsClient, oracle, postgres, mongodb, redis, kafka, couchbase: couchbaseClient(call), sap: sapClient(call), ...testClients(call, { htmlToText }), fikirhane, chrome: chromeClient, ictarayici: tarayiciClient, tomcat: tomcatClient, tempo: tempoClient(call), s3: s3Client({ trust: trustSystemCertificates }), api: apiClient };

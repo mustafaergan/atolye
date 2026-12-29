@@ -12,7 +12,8 @@
 // değişkenlerinden gelir; onları CLI'ların kendi ayar dosyalarına integrations.js yazar.
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
-import { clients, configFromEnv, SERVICES } from './atlassian.js';
+import { clients, configsFromEnv, SERVICES } from './atlassian.js';
+import { choose } from './ornekler.js';
 
 const str = (description) => ({ type: 'string', description });
 const num = (description) => ({ type: 'number', description });
@@ -24,6 +25,10 @@ const FK_SITE = 'Site kimliği, adı ya da adresinin bir parçası (tek site var
 // byRequest: yazan araç, araçların kapalı olduğu Copilot oturumunda da Atölye'nin istek yoluyla çalıştırılabilir;
 // her seferinde kullanıcıya onaylatılır, "sormadan" seçeneği yoktur (bkz. integrations.js readTools / runReadTool).
 export const TOOLS = {
+  // Kullanıcının kılavuzuyla eklediği API'ler: kaç API olursa olsun aynı üç araç (bkz. api-baglantilari.js)
+  api_islemler: { service: 'api', fn: 'operations', description: 'Kullanıcının eklediği bir API\'nin işlemlerini kılavuzundan bulur. API\'yi kullanmadan önce bununla başlayın: "ara" ile konuya göre arayın, "islem" ile tek işlemin parametrelerini ve gövdesini görün; ikisi de boşsa bütün işlemler listelenir.', properties: { ara: str('Aranacak konu, ör. "sipariş iptal" (isteğe bağlı; kılavuz İngilizceyse İngilizce arayın)'), islem: str('Ayrıntısı istenen işlemin kimliği (isteğe bağlı)') }, required: [] },
+  api_oku: { service: 'api', fn: 'read', description: 'Kullanıcının eklediği bir API\'den veri okur (yalnızca GET). İşlemi önce api_islemler ile bulun. Giriş bilgilerini Atölye ekler; anahtar istemeyin ve yazmayın.', properties: { islem: str('İşlemin kimliği (api_islemler çıktısındaki) ya da "GET /yol"'), parametreler: { type: 'object', description: 'Yol, sorgu ve başlık parametreleri, ad-değer çiftleri olarak (ör. {"id": 5, "sayfa": 1})' } }, required: ['islem'] },
+  api_yaz: { service: 'api', fn: 'write', write: true, byRequest: true, needs: 'write', description: 'Kullanıcının eklediği bir API\'de DEĞİŞİKLİK yapabilen bir işlem çalıştırır (POST, PUT, PATCH, DELETE). Her çağrı kullanıcıya gösterilir ve onayı istenir. Önce api_islemler ile işlemin gövdesine bakın; gerekli bir değer belli değilse kullanıcıya sorun, tahmin etmeyin.', properties: { islem: str('İşlemin kimliği ya da "POST /yol"'), parametreler: { type: 'object', description: 'Yol, sorgu ve başlık parametreleri, ad-değer çiftleri olarak (isteğe bağlı)' }, govde: { type: ['object', 'array', 'string'], description: 'İstek gövdesi (isteğe bağlı)' } }, required: ['islem'] },
   jira_search: { service: 'jira', fn: 'search', description: 'Jira kayıtlarını JQL ile arar (ör. "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC").', properties: { jql: str('JQL sorgusu'), limit: num('En fazla kaç kayıt (varsayılan 20)') }, required: ['jql'] },
   jira_get_issue: { service: 'jira', fn: 'getIssue', description: 'Bir Jira kaydının ayrıntılarını (üst kayıt, alt görevler ve bağlantılı kayıtlar dahil), açıklamasını ve son yorumlarını getirir.', properties: { key: str('Kayıt anahtarı, ör. ABC-123') }, required: ['key'] },
   jira_add_comment: { service: 'jira', fn: 'addComment', write: true, byRequest: true, description: 'Bir Jira kaydına yorum ekler. Hangi kayda yazılacağı ya da ne yazılacağı belli değilse önce kullanıcıya sorun; tahmin etmeyin. Metin Jira\'da yazıldığı gibi görünür ve Jira Markdown\'u tanımaz: düz metin yazın ya da Jira\'nın kendi biçimini kullanın (başlık "h3. Başlık", kalın "*kalın*", madde "* madde", numaralı madde "# madde", kod "{{kod}}", tablo "||başlık||başlık||" ve "|hücre|hücre|").', properties: { key: str('Kayıt anahtarı, ör. ABC-123'), body: str('Yorum metni (düz metin ya da Jira biçimi; Markdown değil)') }, required: ['key', 'body'] },
@@ -39,10 +44,8 @@ export const TOOLS = {
   bitbucket_list_repos: { service: 'bitbucket', fn: 'listRepos', description: 'Bitbucket depolarını listeler.', properties: { project: str(PROJECT), limit: num('En fazla kaç depo (varsayılan 50)') }, required: [] },
   bitbucket_list_pull_requests: { service: 'bitbucket', fn: 'listPullRequests', description: 'Bir deponun çekme isteklerini (pull request) listeler.', properties: { project: str(PROJECT), repo: str('Depo adı (slug)'), state: str('OPEN (varsayılan), MERGED ya da DECLINED'), limit: num('En fazla kaç kayıt (varsayılan 25)') }, required: ['repo'] },
   bitbucket_get_pull_request: { service: 'bitbucket', fn: 'getPullRequest', description: 'Bir çekme isteğinin değişiklik boyutunu (dosya sayısı, eklenen/silinen satır), açıklamasını ve değişikliklerini (diff) getirir.', properties: { project: str(PROJECT), repo: str('Depo adı (slug)'), id: str('Çekme isteği numarası') }, required: ['repo', 'id'] },
-  graylog_search: { service: 'graylog', fn: 'search', description: 'TEST ortamındaki Graylog kayıtlarında (log) arama yapar. Canlı (prod) ortam için graylog_prod_search kullanılır. Sorgu Graylog söz dizimindedir (ör. "level:3 AND source:uygulama-adi", "\"NullPointerException\""). Sonuçlar en yeniden eskiye gelir.', properties: { query: str('Graylog sorgusu; hepsi için *'), minutes: num('Son kaç dakika (varsayılan 15)'), limit: num('En fazla kaç kayıt (varsayılan 50, en çok 200)'), stream: str('Akış (stream) kimliği; graylog_list_streams ile bulunur (isteğe bağlı)'), fields: str('Virgülle ayrılmış alanlar (varsayılan: timestamp,source,message)') }, required: ['query'] },
-  graylog_list_streams: { service: 'graylog', fn: 'listStreams', description: 'TEST ortamındaki Graylog akışlarını (stream) kimlikleriyle listeler.', properties: {}, required: [] },
-  graylog_prod_search: { service: 'graylogprod', fn: 'search', description: 'CANLI (PROD) ortamdaki Graylog kayıtlarında (log) arama yapar; yalnızca okur. Kullanıcı açıkça canlı ortamı sormadıysa önce test ortamına (graylog_search) bakılır. Sorgu Graylog söz dizimindedir (ör. "level:3 AND source:uygulama-adi"). Sonuçlar en yeniden eskiye gelir; canlı kayıtlar kişisel veri içerebilir, yanıtta yalnızca gerekeni aktar.', properties: { query: str('Graylog sorgusu; hepsi için *'), minutes: num('Son kaç dakika (varsayılan 15)'), limit: num('En fazla kaç kayıt (varsayılan 50, en çok 200)'), stream: str('Akış (stream) kimliği; graylog_prod_list_streams ile bulunur (isteğe bağlı)'), fields: str('Virgülle ayrılmış alanlar (varsayılan: timestamp,source,message)') }, required: ['query'] },
-  graylog_prod_list_streams: { service: 'graylogprod', fn: 'listStreams', description: 'CANLI (PROD) ortamdaki Graylog akışlarını (stream) kimlikleriyle listeler.', properties: {}, required: [] },
+  graylog_search: { service: 'graylog', fn: 'search', description: 'Graylog kayıtlarında (log) arama yapar; yalnızca okur. Kayıtlar kişisel veri içerebilir, yanıtta yalnızca gerekeni aktar. Sorgu Graylog söz dizimindedir (ör. "level:3 AND source:uygulama-adi", "\"NullPointerException\""). Sonuçlar en yeniden eskiye gelir.', properties: { query: str('Graylog sorgusu; hepsi için *'), minutes: num('Son kaç dakika (varsayılan 15)'), limit: num('En fazla kaç kayıt (varsayılan 50, en çok 200)'), stream: str('Akış (stream) kimliği; graylog_list_streams ile bulunur (isteğe bağlı)'), fields: str('Virgülle ayrılmış alanlar (varsayılan: timestamp,source,message)') }, required: ['query'] },
+  graylog_list_streams: { service: 'graylog', fn: 'listStreams', description: 'Graylog akışlarını (stream) kimlikleriyle listeler.', properties: {}, required: [] },
   jenkins_list_jobs: { service: 'jenkins', fn: 'listJobs', description: 'Jenkins işlerini (job) son derleme durumlarıyla listeler. Klasör verilirse onun içindekileri listeler.', properties: { folder: str('Klasör yolu, ör. takim/proje (isteğe bağlı)') }, required: [] },
   jenkins_get_build: { service: 'jenkins', fn: 'getBuild', description: 'Bir Jenkins derlemesinin sonucunu, süresini, sebebini ve içerdiği değişiklikleri getirir.', properties: { job: str('İş yolu, ör. takim/proje/main'), build: str('Derleme numarası (boş: son derleme)') }, required: ['job'] },
   jenkins_get_console: { service: 'jenkins', fn: 'getConsole', description: 'Bir Jenkins derlemesinin konsol çıktısının son satırlarını getirir (derleme neden kırıldı sorusu için).', properties: { job: str('İş yolu, ör. takim/proje/main'), build: str('Derleme numarası (boş: son derleme)'), lines: num('Sondan kaç satır (varsayılan 200)') }, required: ['job'] },
@@ -123,6 +126,43 @@ export const TOOLS = {
   tempo_delete_worklog: { service: 'tempo', fn: 'deleteWorklog', write: true, description: 'Bir Tempo iş kaydını siler (kimlik tempo_status çıktısında).', properties: { id: str('Tempo kayıt kimliği') }, required: ['id'] },
   // S3 uyumlu nesne depolama (bkz. s3.js). Yollar bağlantıdaki kök klasöre göredir, dışına çıkılamaz. Yükleme ve silme
   // yalnızca kullanıcı bağlantıda "değişikliğe izin ver" seçeneğini açtıysa sunulur ve her seferinde onaylatılır.
+  mongodb_list_collections: { service: 'mongodb', fn: 'listCollections', description: 'MongoDB koleksiyonlarını listeler; veritabanı belli değilse veritabanlarını listeler.', properties: { database: str('Veritabanı adı (bağlantı adresinde yazılıysa gerekmez)'), name: str('Adında aranacak metin (isteğe bağlı)') }, required: [] },
+  mongodb_describe: { service: 'mongodb', fn: 'describe', description: 'Bir MongoDB koleksiyonunun alanlarını (100 örnek belgeye göre tür ve sıklık) ve dizinlerini getirir. Sorgudan önce bununla alanları öğrenin.', properties: { collection: str('Koleksiyon adı'), database: str('Veritabanı adı (isteğe bağlı)') }, required: ['collection'] },
+  mongodb_find: { service: 'mongodb', fn: 'find', description: 'MongoDB koleksiyonunda belge arar; YALNIZCA OKUR (30 sn sınırı). Canlı veri kişisel bilgi içerebilir; projection ile yalnızca gereken alanları alın.', properties: { collection: str('Koleksiyon adı'), filter: str('Filtre, JSON metni (ör. {"durum":"IPTAL","tarih":{"$gte":{"$date":"2026-01-01T00:00:00Z"}}}; kimlik için {"_id":{"$oid":"…"}})'), projection: str('Getirilecek alanlar, JSON metni (ör. {"ad":1,"durum":1})'), sort: str('Sıralama, JSON metni (ör. {"tarih":-1})'), limit: num('En fazla kaç belge (varsayılan 20, en çok 500)'), database: str('Veritabanı adı (isteğe bağlı)') }, required: ['collection'] },
+  mongodb_aggregate: { service: 'mongodb', fn: 'aggregate', description: 'MongoDB koleksiyonunda toplama (aggregation) hattı çalıştırır: sayma, gruplama, birleştirme. YALNIZCA OKUR; $out, $merge ve JavaScript işleçleri reddedilir.', properties: { collection: str('Koleksiyon adı'), pipeline: str('Hat, JSON dizisi metni (ör. [{"$group":{"_id":"$durum","adet":{"$sum":1}}}])'), limit: num('En fazla kaç sonuç (varsayılan 50, en çok 500)'), database: str('Veritabanı adı (isteğe bağlı)') }, required: ['collection', 'pipeline'] },
+  redis_scan: { service: 'redis', fn: 'scan', description: 'Redis anahtarlarını desene göre listeler (SCAN; sunucuyu kilitlemez). Redis Cluster\'da yalnızca bağlanılan düğüm taranır.', properties: { pattern: str('Desen, ör. oturum:* (boş: hepsi)'), limit: num('En fazla kaç anahtar (varsayılan 100, en çok 1000)') }, required: [] },
+  redis_get: { service: 'redis', fn: 'get', description: 'Bir Redis anahtarının türünü, boyutunu, kalan süresini ve içeriğini getirir (metin, hash, liste, küme, sıralı küme, akış). Yalnızca okur; içerik oturum anahtarı ya da kişisel bilgi olabilir, yanıtta yalnızca gerekeni aktarın.', properties: { key: str('Anahtarın tam adı'), limit: num('Çok öğeli türlerde en fazla kaç öğe (varsayılan 100)') }, required: ['key'] },
+  redis_info: { service: 'redis', fn: 'info', description: 'Redis sunucusunun durumunu getirir (INFO): bellek, istemci, çoğaltma, istatistik.', properties: { section: str('Bölüm, ör. memory, clients, stats, replication (isteğe bağlı)') }, required: [] },
+  kafka_list_topics: { service: 'kafka', fn: 'listTopics', description: 'Kafka konularını (topic) listeler.', properties: { name: str('Adında aranacak metin (isteğe bağlı)') }, required: [] },
+  kafka_describe_topic: { service: 'kafka', fn: 'describeTopic', description: 'Bir Kafka konusunun bölümlerini, kopyalarını, konumlarını (offset) ve yaklaşık ileti sayısını getirir.', properties: { topic: str('Konu adı') }, required: ['topic'] },
+  kafka_read_messages: { service: 'kafka', fn: 'read', description: 'Bir Kafka konusundan ileti okur (varsayılan: en yeniler). Konum kaydetmez, gerçek tüketici gruplarını etkilemez. İletiler canlı veri ve kişisel bilgi içerebilir; yanıtta yalnızca gerekeni aktarın.', properties: { topic: str('Konu adı'), limit: num('En fazla kaç ileti (varsayılan 20, en çok 200)'), contains: str('Yalnızca bu metni içeren iletiler (bölüm başına son 2000 iletide aranır; isteğe bağlı)'), partition: num('Yalnızca bu bölüm (isteğe bağlı)'), from: str('latest (varsayılan: en yeniler) ya da earliest (en eskiler)') }, required: ['topic'] },
+  kafka_list_groups: { service: 'kafka', fn: 'listGroups', description: 'Kafka tüketici gruplarını listeler.', properties: { name: str('Adında aranacak metin (isteğe bağlı)') }, required: [] },
+  kafka_group_lag: { service: 'kafka', fn: 'groupLag', description: 'Bir Kafka tüketici grubunun konumunu ve gecikmesini (lag) bölüm bölüm getirir: tüketici geride mi kalıyor sorusu için.', properties: { group: str('Tüketici grubu adı'), topic: str('Yalnızca bu konu (isteğe bağlı)') }, required: ['group'] },
+  couchbase_list_keyspaces: { service: 'couchbase', fn: 'listKeyspaces', description: 'Couchbase bucket, scope ve koleksiyonlarını listeler.', properties: { name: str('Adında aranacak metin (isteğe bağlı)') }, required: [] },
+  couchbase_query: { service: 'couchbase', fn: 'query', description: 'Couchbase\'te SQL++ (N1QL) sorgusu çalıştırır; YALNIZCA OKUR (sunucuya "readonly" olarak gider, 30 sn sınırı). Koleksiyonun alanlarını öğrenmek için: INFER `bucket`.`scope`.`koleksiyon` (Enterprise) ya da SELECT … LIMIT 5. Canlı veri kişisel bilgi içerebilir; yalnızca gereken alanları seçin.', properties: { sql: str('SELECT, WITH, INFER ya da EXPLAIN SELECT; LIMIT ekleyin'), limit: num('En fazla kaç satır gösterilsin (varsayılan 100, en çok 1000)') }, required: ['sql'] },
+  sap_list_services: { service: 'sap', fn: 'listServices', description: 'SAP Gateway\'deki OData hizmetlerini listeler (ad, açıklama, yol).', properties: { query: str('Ad ya da açıklamada aranacak metin (isteğe bağlı)'), limit: num('En fazla kaç hizmet (varsayılan 50)') }, required: [] },
+  sap_describe_service: { service: 'sap', fn: 'describe', description: 'Bir SAP OData hizmetinin varlık kümelerini; "entity" verilirse o kümenin alanlarını, türlerini ve ilişkilerini getirir. Sorgudan önce bununla alanları öğrenin.', properties: { service: str('Hizmet adı (ör. API_SALES_ORDER_SRV) ya da /sap/opu/odata/… yolu'), entity: str('Varlık kümesi adı (isteğe bağlı)') }, required: ['service'] },
+  sap_query: { service: 'sap', fn: 'query', description: 'SAP OData hizmetinden kayıt okur (yalnızca GET). Mali ve kişisel kayıtlar içerebilir; "select" ile yalnızca gereken alanları alın.', properties: { service: str('Hizmet adı ya da yolu'), entity: str('Varlık kümesi adı (sap_describe_service ile bulunur)'), key: str('Tek kayıt için anahtar, ör. \'4711\' ya da Order=\'1\',Item=\'10\' (isteğe bağlı)'), filter: str('OData $filter, ör. CreationDate ge datetime\'2026-01-01T00:00:00\' (isteğe bağlı)'), select: str('Virgülle ayrılmış alanlar'), orderby: str('Sıralama, ör. CreationDate desc'), expand: str('Birlikte getirilecek ilişki (isteğe bağlı)'), top: num('En fazla kaç kayıt (varsayılan 50, en çok 500)') }, required: ['service', 'entity'] },
+  xray_get_test: { service: 'xray', fn: 'getTest', description: 'Bir Xray testinin türünü, ön koşullarını ve adımlarını (ya da Gherkin metnini) getirir. Test kayıtlarını bulmak için Jira araması kullanılır (ör. issuetype = Test).', properties: { key: str('Testin Jira anahtarı, ör. ABC-123') }, required: ['key'] },
+  xray_execution_results: { service: 'xray', fn: 'executionTests', description: 'Bir Xray test koşusundaki (Test Execution) testleri sonuçlarıyla listeler.', properties: { key: str('Test koşusunun Jira anahtarı'), status: str('Yalnızca bu durum, ör. FAIL, FAILED, PASS, TODO (isteğe bağlı)') }, required: ['key'] },
+  xray_plan_tests: { service: 'xray', fn: 'planTests', description: 'Bir Xray test planındaki testleri son durumlarıyla listeler.', properties: { key: str('Test planının Jira anahtarı') }, required: ['key'] },
+  zephyr_list_cases: { service: 'zephyr', fn: 'listCases', description: 'Bir Jira projesindeki Zephyr Scale test senaryolarını listeler.', properties: { project: str('Jira proje anahtarı'), query: str('Adında aranacak metin (isteğe bağlı)'), limit: num('En fazla kaç kayıt (varsayılan 50)') }, required: ['project'] },
+  zephyr_get_case: { service: 'zephyr', fn: 'getCase', description: 'Bir Zephyr Scale test senaryosunun amacını, ön koşulunu ve adımlarını getirir.', properties: { key: str('Senaryo anahtarı, ör. ABC-T12') }, required: ['key'] },
+  zephyr_list_cycles: { service: 'zephyr', fn: 'listCycles', description: 'Bir Jira projesindeki Zephyr Scale test döngülerini listeler.', properties: { project: str('Jira proje anahtarı'), limit: num('En fazla kaç kayıt (varsayılan 25)') }, required: ['project'] },
+  zephyr_cycle_results: { service: 'zephyr', fn: 'cycleResults', description: 'Bir Zephyr Scale test döngüsündeki senaryoların sonuçlarını getirir.', properties: { key: str('Döngü anahtarı, ör. ABC-R5') }, required: ['key'] },
+  testrail_list_projects: { service: 'testrail', fn: 'listProjects', description: 'TestRail projelerini kimlikleriyle listeler.', properties: {}, required: [] },
+  testrail_list_cases: { service: 'testrail', fn: 'listCases', description: 'Bir TestRail projesindeki test senaryolarını listeler.', properties: { project: str('Proje kimliği'), suite: str('Paket kimliği (projede birden çok paket varsa)'), query: str('Başlıkta aranacak metin (isteğe bağlı)'), limit: num('En fazla kaç kayıt (varsayılan 50, en çok 250)') }, required: ['project'] },
+  testrail_get_case: { service: 'testrail', fn: 'getCase', description: 'Bir TestRail senaryosunun ön koşulunu ve adımlarını getirir.', properties: { id: str('Senaryo kimliği, ör. C123') }, required: ['id'] },
+  testrail_list_runs: { service: 'testrail', fn: 'listRuns', description: 'Bir TestRail projesindeki test koşularını geçti/kaldı sayılarıyla listeler.', properties: { project: str('Proje kimliği'), limit: num('En fazla kaç kayıt (varsayılan 25)') }, required: ['project'] },
+  testrail_run_tests: { service: 'testrail', fn: 'runTests', description: 'Bir TestRail koşusundaki testleri durumlarıyla listeler.', properties: { run: str('Koşu kimliği, ör. R45'), status: str('Yalnızca bu durum, ör. Failed (isteğe bağlı)') }, required: ['run'] },
+  postman_list_collections: { service: 'postman', fn: 'listCollections', description: 'Postman koleksiyonlarını listeler.', properties: { query: str('Adında aranacak metin (isteğe bağlı)') }, required: [] },
+  postman_get_collection: { service: 'postman', fn: 'getCollection', description: 'Bir Postman koleksiyonundaki istekleri (yöntem, adres, başlık adları, test adları) listeler. Kimlik bilgileri, başlık değerleri ve gövdeler gösterilmez.', properties: { id: str('Koleksiyonun kimliği (uid)'), query: str('Ad ya da adreste aranacak metin (isteğe bağlı)') }, required: ['id'] },
+  postman_list_environments: { service: 'postman', fn: 'listEnvironments', description: 'Postman ortamlarının (environment) adlarını listeler; değişken değerleri gösterilmez.', properties: {}, required: [] },
+  postman_list_monitors: { service: 'postman', fn: 'listMonitors', description: 'Postman monitörlerini (zamanlanmış koşular) listeler.', properties: {}, required: [] },
+  postman_get_monitor: { service: 'postman', fn: 'getMonitor', description: 'Bir Postman monitörünün son koşu sonucunu getirir.', properties: { id: str('Monitörün kimliği (uid)') }, required: ['id'] },
+  browserstack_list_builds: { service: 'browserstack', fn: 'listBuilds', description: 'BrowserStack koşularını (build) listeler.', properties: { app: { type: 'boolean', description: 'true: mobil uygulama testleri (App Automate); boş: web (Automate)' }, limit: num('En fazla kaç koşu (varsayılan 20)') }, required: [] },
+  browserstack_list_sessions: { service: 'browserstack', fn: 'listSessions', description: 'Bir BrowserStack koşusundaki test oturumlarını cihaz, tarayıcı ve sonuçla listeler.', properties: { build: str('Koşu kimliği'), status: str('passed, failed, running, timeout… (isteğe bağlı)'), app: { type: 'boolean', description: 'true: App Automate' }, limit: num('En fazla kaç oturum (varsayılan 50)') }, required: ['build'] },
+  browserstack_get_session: { service: 'browserstack', fn: 'getSession', description: 'Bir BrowserStack oturumunun durumunu, hata sebebini, ortamını ve BrowserStack\'teki adresini getirir.', properties: { id: str('Oturum kimliği'), app: { type: 'boolean', description: 'true: App Automate' } }, required: ['id'] },
   s3_list: { service: 's3', fn: 'list', description: 'S3 nesne deposunda (bucket) bir klasördeki nesneleri ve alt klasörleri listeler: yol, boyut, son değişiklik. Yollar bağlantıda kayıtlı kök klasöre göredir; boş "prefix" kökün kendisidir.', properties: { prefix: str('Klasör yolu, köke göre (ör. raporlar/2026; boşsa kök)'), recursive: { type: 'boolean', description: 'true: alt klasörlerdeki nesneler de tek listede (varsayılan false)' }, limit: num('En fazla kaç kayıt (varsayılan 100, en çok 1000)') }, required: [] },
   s3_get: { service: 's3', fn: 'get', description: 'S3 deposundaki bir nesneyi (dosyayı) indirir: bu bilgisayara kaydedilir; metin, JSON, CSV, Excel, Word, PowerPoint ve PDF metne çevrilerek döner, çevrilemeyenlerin kaydedildiği yol verilir. En fazla 10 MB.', properties: { key: str(S3_KEY) }, required: ['key'] },
   s3_put: { service: 's3', fn: 'put', write: true, byRequest: true, needs: 'write', description: 'S3 deposuna bir nesne (dosya) yükler: "content" ile metin ya da "file" ile bu bilgisayardaki bir dosya (en fazla 50 MB). Aynı yolda nesne varsa "overwrite": true verilmedikçe üstüne yazmaz. Yol ya da içerik belli değilse önce kullanıcıya sorun; tahmin etmeyin.', properties: { key: str(S3_KEY), content: str('Yüklenecek metin (file verilmezse)'), file: str('Bu bilgisayardaki dosyanın tam yolu (content verilmezse)'), overwrite: { type: 'boolean', description: 'true: aynı yoldaki nesnenin üstüne yaz (yalnızca kullanıcı istediyse)' } }, required: ['key'] },
@@ -131,22 +171,51 @@ export const TOOLS = {
 };
 
 /** Yalnızca bağlantısı kurulmuş servislerin araçları sunulur */
+// Eski sürümlerin ayrı canlı Graylog araçları: kayıtlı komutlar ve süren oturumlar çalışsın diye listede görünmeden kabul
+// edilir ve "canlı ortam" işaretli Graylog bağlantısına gider.
+const OLD_TOOLS = { graylog_prod_search: 'graylog_search', graylog_prod_list_streams: 'graylog_list_streams' };
+export const currentToolName = (name) => OLD_TOOLS[name] || name;
+/** Aracın kullanabileceği bağlantılar (needs: yalnızca o seçeneği açık olanlar, ör. oracle_execute için "write") */
+const usableFor = (tool, list) => (tool.needs ? list.filter((c) => c.cfg[tool.needs]) : list);
+
 export function availableTools(env = process.env) {
-  const configured = Object.fromEntries(SERVICES.map((s) => [s, configFromEnv(s, env)]));
-  // needs: araç yalnızca bağlantının o seçeneği açıksa sunulur (ör. oracle_execute için "write")
-  return Object.entries(TOOLS).filter(([, t]) => configured[t.service] && (!t.needs || configured[t.service][t.needs])).map(([name, t]) => ({
-    name,
-    description: t.description,
-    inputSchema: { type: 'object', properties: t.properties, required: t.required },
-    annotations: { readOnlyHint: !t.write },
-  }));
+  const configured = Object.fromEntries(SERVICES.map((s) => [s, configsFromEnv(s, env)]));
+  return Object.entries(TOOLS).flatMap(([name, t]) => {
+    const list = usableFor(t, configured[t.service]);
+    if (!list.length) return [];
+    // Birden çok bağlantı varsa hangisinin kullanılacağı zorunlu bir alandır: yanlış ortama gidilmesin diye tahmin edilmez
+    // API'lerde tek kayıtta da istenir: onay kartında ve kayıtta hangi API olduğu görünsün
+    const many = list.length > 1 || t.service === 'api';
+    const live = list.filter((c) => c.prod).map((c) => c.name);
+    const note = many
+      ? ` Bağlantılar: ${list.map((c) => `${c.name}${c.prod ? ' (CANLI ortam)' : ''}`).join(', ')}.${live.length ? ' Canlı ortama yalnızca kullanıcı açıkça canlıyı sorduğunda gidin.' : ''}`
+      : live.length ? ' DİKKAT: bu bağlantı CANLI ortamdır.' : '';
+    return [{
+      name,
+      description: t.description + note,
+      inputSchema: {
+        type: 'object',
+        properties: many ? { baglanti: { type: 'string', enum: list.map((c) => c.name), description: 'Hangi bağlantı; belli değilse kullanıcıya sorun' }, ...t.properties } : t.properties,
+        required: many ? ['baglanti', ...t.required] : t.required,
+      },
+      annotations: { readOnlyHint: !t.write },
+    }];
+  });
 }
 
-export async function callTool(name, args = {}, env = process.env) {
+export async function callTool(called, input = {}, env = process.env) {
+  const name = currentToolName(called);
   const tool = TOOLS[name];
-  const cfg = tool && configFromEnv(tool.service, env);
-  if (!cfg || (tool.needs && !cfg[tool.needs])) return { isError: true, content: [{ type: 'text', text: `Araç kullanılamıyor: ${name}` }] };
+  const list = tool ? usableFor(tool, configsFromEnv(tool.service, env)) : [];
+  if (!list.length) return { isError: true, content: [{ type: 'text', text: `Araç kullanılamıyor: ${called}` }] };
   try {
+    const { baglanti, ...args } = input;
+    let wanted = baglanti;
+    if (name !== called && !wanted) {
+      wanted = list.find((c) => c.prod)?.name;
+      if (!wanted) throw new Error('Canlı ortam işaretli Graylog bağlantısı yok');
+    }
+    const { cfg } = choose(list, wanted);
     for (const r of tool.required) if (args[r] === undefined || args[r] === '') throw new Error(`"${r}" gerekli`);
     const out = await clients[tool.service][tool.fn](cfg, args);
     // Görsel içeren sonuçlar (Chrome ekran görüntüsü) MCP biçiminde hazır gelir
@@ -178,7 +247,7 @@ export async function handleMessage(m, env = process.env) {
  */
 export async function runOnce(m, env = process.env) {
   if (m?.op === 'whoami') {
-    const cfg = SERVICES.includes(m.service) ? configFromEnv(m.service, env) : null;
+    const cfg = SERVICES.includes(m.service) ? configsFromEnv(m.service, env).find((c) => c.id === (m.id || ''))?.cfg : null;
     if (!cfg) return { ok: false, error: 'not-configured' };
     try { return { ok: true, user: await clients[m.service].whoami(cfg) }; } catch (err) { return { ok: false, error: err.message }; }
   }

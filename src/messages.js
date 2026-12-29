@@ -12,6 +12,8 @@ export const EN = {
   'Son yanıtını e-posta olarak yaz.': 'Write your last answer as an e-mail.',
   'Son yanıtını Teams mesajı olarak yaz.': 'Write your last answer as a Teams message.',
   'Adsız oturum': 'Untitled session',
+  'Nasıl bir ekip istediğinizi yazın.': 'Describe the team you want.',
+  'Önce bir motor ekleyin: GitHub Copilot, yerel bir model ya da başka bir motor.': 'Add an engine first: GitHub Copilot, a local model or another engine.',
   'Orkestrasyon kurulu değil. Ayarlar > Orkestrasyon bölümünden bir master ve en az bir işçi seçin.': 'Orchestration is not set up. Choose a master and at least one worker under Settings > Orchestration.',
   'Orkestrasyonda seçili bir motor artık yok. Ayarlar > Orkestrasyon bölümünden düzeltin.': 'An engine chosen for orchestration no longer exists. Fix it under Settings > Orchestration.',
   'Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo ya da veritabanı) açık ve yerel bir işçi seçili: işçinin çıktısı master\'a gider. Master\'ı yerel bir model yapın ya da yerel işçiyi çıkarın (Ayarlar > Orkestrasyon).': 'A connection that is only read by the local model (Outlook, Teams, Tempo or a database) is on and a local worker is chosen: the worker\'s output goes to the master. Make the master a local model or remove the local worker (Settings > Orchestration).',
@@ -135,9 +137,65 @@ export const EN = {
   "Proxy GitHub'a bağlanmayı reddetti (HTTP {status}).": 'The proxy refused the connection to GitHub (HTTP {status}).',
   'Geçerli bir depo adresi girin (ör. https://…/depo-adi.git)': 'Enter a valid repository address (e.g. https://…/repo-name.git)',
   'Git bu bilgisayarda bulunamadı. https://git-scm.com adresinden kurup yeniden deneyin.': 'Git was not found on this computer. Install it from https://git-scm.com and try again.',
-  'Bu klasör zaten var: {dir}. Depo daha önce indirilmiş olabilir; soldan "Klasör ekle" ile açabilirsiniz.':
-    'This folder already exists: {dir}. The repository may have been downloaded before; you can open it with "Add folder" on the left.',
+  'Bu adda başka bir klasör var ve içindeki bu depo değil: {dir}. O klasöre dokunulmadı; klasörü yeniden adlandırın ya da başka bir indirme klasörü seçin.':
+    'Another folder with this name exists and it does not contain this repository: {dir}. That folder was left untouched; rename it or choose a different download folder.',
   'Bu depo şu anda indiriliyor; bitmesini bekleyin.': 'This repository is being downloaded right now; wait for it to finish.',
+  // İlk repom: kendiliğinden denenen çareler, hata sınıfları ve indirme sonrası notlar (bkz. repo-metin.js)
+  'bağlantı ayarını değiştirmek': 'changing the connection settings',
+  'yalnızca son hâlini indirmek': 'downloading only the latest state',
+  'daha az bellekle indirmek': 'downloading with less memory',
+  'Windows\'un sertifika deposunu kullanmak': 'using the Windows certificate store',
+  'proxy olmadan bağlanmak': 'connecting without the proxy',
+  'Ayarlar > Proxy\'deki proxy ile bağlanmak': 'connecting through the proxy under Settings > Proxy',
+  'Git\'in kendi kayıtlı girişini kullanmak': 'using Git\'s own saved sign-in',
+  'büyük dosyaları atlamak': 'skipping large files',
+  'bekleyip yeniden denemek': 'waiting and trying again',
+  'İndirme klasörü açılamadı: {dir}. Disk takılı mı, bu klasöre yazma izniniz var mı? Başka bir klasör seçip "Devam et" deyin.':
+    'The download folder could not be opened: {dir}. Is the drive connected, and do you have permission to write to this folder? Choose another folder and click "Continue".',
+  'Diskte yer kalmadı. Yer açıp "Devam et" deyin; inen depolar yerinde kalır.':
+    'The disk is full. Free up some space and click "Continue"; the repositories already downloaded stay in place.',
+  'Diskte yer kalmadı (boş alan: {gb} GB). Yer açıp "Devam et" deyin; inen depolar yerinde kalır.':
+    'The disk is full (free space: {gb} GB). Free up some space and click "Continue"; the repositories already downloaded stay in place.',
+  'Depodaki bir dosyanın yolu bu bilgisayarın izin verdiğinden uzun. Depo indi ama dosyalarının bir bölümü yazılamadı; daha kısa bir indirme klasörü seçip yeniden deneyin.':
+    'The path of a file in the repository is longer than this computer allows. The repository was downloaded but some of its files could not be written; choose a shorter download folder and try again.',
+  'Depoda bu işletim sisteminde oluşturulamayan bir dosya adı var (ör. içinde ":" olan ya da nokta ile biten ad). Depo indi ama dosyaları yazılamadı; depoyu yönetenlerin o dosyayı yeniden adlandırması gerekir.':
+    'The repository contains a file name that cannot be created on this operating system (e.g. a name containing ":" or ending with a dot). The repository was downloaded but its files could not be written; the repository\'s maintainers need to rename that file.',
+  'SSH ile giriş yapılamadı; bu bilgisayarda SSH anahtarı tanımlı olmayabilir. Deponun "https://" ile başlayan adresini kullanın.':
+    'Could not sign in over SSH; this computer may not have an SSH key set up. Use the repository address that starts with "https://".',
+  'Depo bu adreste bulunamadı. Adresi denetleyin; depo taşınmış, silinmiş ya da size kapalı olabilir.':
+    'The repository was not found at this address. Check the address; the repository may have been moved, deleted or closed to you.',
+  'Sunucunun güvenlik sertifikası doğrulanamadı. Kurum ağlarında kök sertifikanın bu bilgisayardaki Git\'e tanıtılması gerekir; BT ekibinizden isteyin. Atölye güvenlik denetimini kapatmaz.':
+    'The server\'s security certificate could not be verified. On corporate networks the root certificate has to be made known to Git on this computer; ask your IT team. Atölye does not turn off the security check.',
+  'Proxy bağlantıyı kabul etmedi. Ayarlar > Proxy bölümündeki adresi, kullanıcı adını ve parolayı denetleyin.':
+    'The proxy did not accept the connection. Check the address, username and password under Settings > Proxy.',
+  'İndirme sırasında bilgisayarın belleği yetmedi. Açık programları kapatıp yeniden deneyin.':
+    'The computer ran out of memory during the download. Close open programs and try again.',
+  'Klasöre yazılamadı: izniniz yok ya da dosyayı başka bir program (ör. virüs tarayıcı) tutuyor. Başka bir indirme klasörü seçin ya da biraz sonra yeniden deneyin.':
+    'Could not write to the folder: you do not have permission or another program (e.g. antivirus) is holding the file. Choose a different download folder or try again a little later.',
+  'Depodaki büyük dosyalar (Git LFS) alınamadığı için dosyalar yazılamadı.':
+    'The files could not be written because the large files (Git LFS) in the repository could not be fetched.',
+  'Aynı sunucuya az önce ulaşılamadığı için denenmedi. Ağ bağlantınızı (VPN) denetleyip "Devam et" deyin.':
+    'Not attempted because the same server could not be reached a moment ago. Check your network connection (VPN) and click "Continue".',
+  'Depo sunucusuna ulaşılamadı. Ağ bağlantınızı (VPN) denetleyip "Devam et" deyin.':
+    'The repository server could not be reached. Check your network connection (VPN) and click "Continue".',
+  'İndirme ağ hatasıyla yarıda kesildi. Ağ bağlantınızı (VPN) denetleyip yeniden deneyin.':
+    'The download was cut off by a network error. Check your network connection (VPN) and try again.',
+  'Depo indirilemedi.': 'The repository could not be downloaded.',
+  'Kendiliğinden denenenler de sonuç vermedi: {liste}.': 'The automatic fixes did not help either: {liste}.',
+  'Zaten indirilmişti; dokunulmadı.': 'It was already downloaded; left untouched.',
+  'Önceki indirme yarım kalmıştı; yeniden indirmeden tamamlandı.': 'The previous download was left half-finished; it was completed without downloading again.',
+  'İlk deneme olmadı; kendiliğinden düzeltildi: {liste}.': 'The first attempt failed; it was fixed automatically: {liste}.',
+  '"{ad}" adında başka bir klasör vardı; ona dokunulmadı, depo bu klasöre indi.':
+    'Another folder named "{ad}" already existed; it was left untouched and the repository was downloaded into this folder.',
+  'Ağ sorunu yüzünden yalnızca son hâli indirildi (değişiklik geçmişi eksik). Geçmiş gerekirse yapay zekâdan "bu deponun geçmişini tamamla" diye isteyin.':
+    'Because of a network problem only the latest state was downloaded (the change history is missing). If you need the history, ask the AI to "complete this repository\'s history".',
+  'Büyük dosyalar (Git LFS) indirilemedi; yerlerinde küçük işaretçi dosyaları var.': 'Large files (Git LFS) could not be downloaded; small pointer files are in their place.',
+  'Depo boş: içinde henüz dosya yok.': 'The repository is empty: it has no files yet.',
+  'Deponun varsayılan dalı yoktu; "{dal}" dalı açıldı.': 'The repository had no default branch; the "{dal}" branch was opened.',
+  'Deponun varsayılan dalı yok ve açılacak bir dal bulunamadı; klasörde dosya görünmeyebilir.':
+    'The repository has no default branch and no branch could be opened; the folder may show no files.',
+  'Depoda adı yalnızca büyük/küçük harfle ayrılan dosyalar var; bu bilgisayarda bunlardan yalnızca biri görünür.':
+    'The repository has files whose names differ only in upper/lower case; on this computer only one of them is visible.',
   'Bitbucket, kayıtlı API anahtarını bu depo için kabul etmedi (süresi dolmuş ya da bu depoya yetkisi olmayabilir). Bağlantılar > Bitbucket sekmesinden bağlantıyı sınayın ya da anahtarı yenileyin.':
     'Bitbucket did not accept the saved API key for this repository (it may have expired or may not have access to this repository). Test the connection on the Connections > Bitbucket tab or renew the key.',
   'Bu depo giriş istiyor ve Git giriş yapamadı. Depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun; giriş kendiliğinden yapılır.':
@@ -198,6 +256,45 @@ export const EN = {
   "Sunucuya bağlanılamadı: {detail}": "Could not connect to the server: {detail}",
   "Başlık satırı geçersiz: {detail}. Her satır Ad: değer biçiminde olmalı.": "Invalid header line: {detail}. Each line must be Name: value.",
   "{name} şu MCP sunucularının bağlantı türünü desteklemiyor, bu oturuma verilmedi: {list}": "{name} does not support the connection type of these MCP servers; they were not given to this session: {list}",
+  'Bu sunucu giriş istemiyor; doğrudan kullanılabilir': 'This server does not require sign-in; it can be used directly',
+  'Bu hizmet istemci kimliği istiyor: hizmetin geliştirici sayfasında bir uygulama oluşturup dönüş adresi olarak {detail} yazın, sonra istemci kimliğini buraya girin': 'This service requires a client ID: create an app on the service\'s developer page with {detail} as the redirect address, then enter the client ID here',
+  'Hizmet Atölye\'yi istemci olarak kaydetmedi: {detail}': 'The service did not register Atölye as a client: {detail}',
+  'Sunucunun giriş bilgileri okunamadı ya da tutarsız ({detail}); bu sunucu OAuth girişini desteklemiyor olabilir': 'The server\'s sign-in information could not be read or is inconsistent ({detail}); it may not support OAuth sign-in',
+  'Hizmet güvenli giriş yöntemini (PKCE) desteklemiyor; giriş yapılmadı': 'The service does not support the secure sign-in method (PKCE); sign-in was not started',
+  'Giriş için https adresi gerekir: {detail}': 'Sign-in requires an https address: {detail}',
+  'Sunucuya ulaşılamadı: {detail}': 'Could not reach the server: {detail}',
+  'Giriş onaylanmadı: {detail}': 'Sign-in was not approved: {detail}',
+  'Erişim anahtarı alınamadı: {detail}': 'Could not get an access token: {detail}',
+  'Giriş isteğinin süresi doldu ya da tanınmadı; yeniden deneyin': 'The sign-in request expired or was not recognised; try again',
+  'Giriş tamamlandı. Bu sekmeyi kapatıp Atölye\'ye dönebilirsiniz.': 'Sign-in complete. You can close this tab and return to Atölye.',
+  'Geçerli bir adres girin (örnek adres kutusunda yazar); kullanıcı adı ve parola adrese değil ayrı alanlara yazılır': 'Enter a valid address (an example is shown in the address box); the username and password go in their own fields, not in the address',
+  'Bu bağlantı bulunamadı; silinmiş olabilir': 'This connection was not found; it may have been deleted',
+  'Bağlantıya bir ad yazın (ör. Test, Prod, Raporlama)': 'Enter a name for the connection (e.g. Test, Prod, Reporting)',
+  '"{detail}" adlı bir bağlantı zaten var; başka bir ad yazın': 'There is already a connection named "{detail}"; enter another name',
+  'Bu türden en fazla 20 bağlantı eklenebilir': 'You can add at most 20 connections of this type',
+  'Burada okunabilir bir API kılavuzu bulunamadı': 'No readable API guide was found here',
+  'Yapılandırmayı yapıştırın': 'Paste the configuration',
+  'Burada bir MCP sunucusu bulunamadı. JSON yapılandırmasını, sunucunun adresini ya da onu başlatan komutu yapıştırın.': 'No MCP server was found here. Paste the JSON configuration, the server address or the command that starts it.',
+  'Bu yapılandırma eski SSE yöntemini kullanıyor. Aynı aracın HTTP (HTTP Stream) ya da stdio yapılandırmasını kopyalayın.': 'This configuration uses the old SSE method. Copy the HTTP (HTTP Stream) or stdio configuration of the same tool.',
+  'Kılavuz boş görünüyor': 'The guide looks empty',
+  'Kılavuz 15 MB\'tan büyük; yalnızca API bölümünü verin': 'The guide is larger than 15 MB; provide only the API part',
+  'Bu dosyadan metin okunamadı (taranmış ya da şifreli olabilir). Metni kopyalayıp yapıştırmayı deneyin.': 'No text could be read from this file (it may be scanned or encrypted). Try copying and pasting the text.',
+  'Kılavuz OpenAPI\'ye benziyor ama biçimi bozuk: {detail}': 'The guide looks like OpenAPI but its format is broken: {detail}',
+  'Kılavuz okundu ama içinde hiç işlem (yol) yok': 'The guide was read but it contains no operations (paths)',
+  'Bu bir SOAP servisi tanımı (WSDL); şimdilik yalnızca REST API\'ler ekleniyor': 'This is a SOAP service definition (WSDL); only REST APIs can be added for now',
+  'Kılavuzun adresine ulaşılamadı: {detail}': 'The guide address could not be reached: {detail}',
+  'Kılavuzun adresi HTTP {detail} yanıtı verdi. Sayfa giriş istiyorsa dosyayı indirip buraya bırakın.': 'The guide address answered HTTP {detail}. If the page needs a sign-in, download the file and drop it here.',
+  'Sayfada okunabilir bir API kılavuzu bulunamadı. OpenAPI (JSON ya da YAML) dosyasının adresini yazın ya da dosyayı indirip buraya bırakın.': 'No readable API guide was found on the page. Enter the address of the OpenAPI (JSON or YAML) file, or download the file and drop it here.',
+  'Okunan kılavuzun süresi doldu; kılavuzu yeniden verin': 'The guide you loaded has expired; provide it again',
+  'API\'ye bir ad yazın': 'Type a name for the API',
+  'En fazla 50 API eklenebilir': 'You can add at most 50 APIs',
+  'Ek başlık anlaşılamadı ya da kullanılamaz: {detail} (her satıra "Ad: değer" yazın)': 'The extra header was not understood or is not allowed: {detail} (write "Name: value" on each line)',
+  'Parola gerekli': 'A password is required',
+  'Gizli anahtar (client secret) gerekli': 'A client secret is required',
+  'Anahtar tek satır olmalı': 'The key must be a single line',
+  'Kullanıcı adı ya da istemci kimliği gerekli': 'A user name or client ID is required',
+  'Anahtarın gönderileceği alanın adını yazın (ör. X-API-Key)': 'Type the name of the field the key is sent in (e.g. X-API-Key)',
+  'Belirteç adresini (token URL) yazın': 'Type the token URL',
   // Terminal (src/terminal.js)
   'Terminalde çalıştırdım: {komut}': 'I ran this in the terminal: {komut}',
   'Terminalde çalıştırdım: {komut} (çıkış kodu {kod})': 'I ran this in the terminal: {komut} (exit code {kod})',

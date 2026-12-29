@@ -78,6 +78,6 @@ test('oturumdan komut / iş için: kullanıcının kendi yazdıkları ve araçla
     { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Tablo olarak göster' }] } },
   ];
   assert.deepEqual(userTexts(rec), ['ABC-12 kaydına bak', 'Tablo olarak göster'], 'gizli yönerge ve araç sonucu alınmaz');
-  assert.deepEqual(usedLinks(rec), ['jira', 'graylogprod', 'graylog'], 'ilk kullanım sırasıyla, yinelenmeden');
+  assert.deepEqual(usedLinks(rec), ['jira', 'graylog'], 'ilk kullanım sırasıyla, yinelenmeden');
   assert.deepEqual(usedLinks([]), []);
 });

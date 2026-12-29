@@ -329,7 +329,7 @@ export function cleanFlow(input = {}, previous = null, { localOnly = [] } = {}) 
     if (engine === 'yerel' && !local) throw fail('step-local', at);
     const prompt = str(raw.prompt, PROMPT_MAX);
     if (!prompt) throw fail('step-prompt', at);
-    const links = [...new Set((Array.isArray(raw.links) ? raw.links : []).filter((l) => typeof l === 'string' && LINK_ID.test(l)))].slice(0, 4);
+    const links = [...new Set((Array.isArray(raw.links) ? raw.links : []).map((l) => (l === 'graylogprod' ? 'graylog' : l)).filter((l) => typeof l === 'string' && LINK_ID.test(l)))].slice(0, 4);
     // Koşullu dallar: durum (kullanıcının sözleriyle) ve o durumda gidilecek yer
     const routes = [];
     for (const r of (Array.isArray(raw.routes) ? raw.routes : []).filter((x) => x && typeof x === 'object').slice(0, MAX_ROUTES)) {

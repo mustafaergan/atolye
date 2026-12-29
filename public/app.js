@@ -570,14 +570,14 @@ state.listEngines = new Set((() => {
 
 // Orkestrasyon (sunucu: src/orkestra.js): Ayarlar > Orkestrasyon'da seçilen master ve işçiler. Seçicide ayrı bir satırdır;
 // seçilince yeni oturum master motorda açılır ve mesajlar master'a plan yönergesiyle gider.
-state.orkestra = { ayar: { master: '', isciler: [], tur: 3, gorev: 6 }, durum: { kurulu: false, sorun: 'kurulmadi', mesaj: '', isciler: [], master: null } };
+state.orkestra = { ayar: { master: '', isciler: [], tur: 3, gorev: 6, asamali: true, kurallar: [] }, durum: { kurulu: false, sorun: 'kurulmadi', mesaj: '', isciler: [], master: null, kurallar: [] }, hazir: [], ornek: null };
 state.orkestraYeni = false;     // yeni oturumlar orkestrasyonla açılsın (seçicide Orkestrasyon seçili)
 state.sessionOrkestra = false;  // açık oturum bir orkestrasyon oturumu (master)
 const ORKESTRA_ICON = '<circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5v4M12 11.5l-5.6 5.3M12 11.5l5.6 5.3"/>';
 const orkestraIcon = () => el('span', { class: 'e-icon e-orkestra', title: T('Orkestrasyon') }, icon(ORKESTRA_ICON));
 async function loadOrkestra() {
   const r = await fetch(`/api/orkestra?lang=${getLang()}`).then((x) => x.json()).catch(() => null);
-  if (r?.ok) state.orkestra = { ayar: r.ayar, durum: r.durum };
+  if (r?.ok) state.orkestra = { ayar: r.ayar, durum: r.durum, hazir: r.hazir || [], ornek: r.ornek || null };
   renderEngineButton();
 }
 /** Seçicideki Orkestrasyon satırının yazısı: kurulu değilse kurmaya, bozuksa düzeltmeye götürür */
@@ -947,6 +947,7 @@ function applyOpened(ev) {
   if (state.handoff && !state.handoff.liveId && !ev.sessionId && !(ev.history || []).length) state.handoff.liveId = ev.liveId;
   if (state.handoff && state.handoff.liveId === ev.liveId) renderHandoffCard();
   if (!ev.busy && yaridaKaldi(ev.sessionId)) renderYaridaCard(ev.sessionId);
+  repoCard(); // yarıda kalmış depo indirmesi varsa (bkz. İlk repom)
 
   const s = sessionsOf(state.cwd).find((x) => x.id === state.sessionId);
   dom.sessionTitle.textContent = s?.title || ev.title || T(state.sessionId ? 'Oturum' : 'Yeni oturum');
@@ -3563,7 +3564,7 @@ function settingsOrkestra() {
   const opts = engineOptions().filter((o) => engineUsable(o.engine, o.local));
   const kaydet = async (degisen) => {
     const r = await sCall('/api/orkestra', { ...a, ...degisen });
-    if (r.ok) state.orkestra = { ayar: r.ayar, durum: r.durum };
+    if (r.ok) state.orkestra = { ayar: r.ayar, durum: r.durum, hazir: r.hazir || [], ornek: r.ornek || null };
     renderEngineButton();
     setNote(r.ok ? T('Kaydedildi.') : (r.error || T('Kaydedilemedi')), r.ok ? 'ok' : 'err');
   };
@@ -3592,27 +3593,361 @@ function settingsOrkestra() {
   };
   const yoklar = a.isciler.filter((i) => !opts.some((o) => o.key === i.motor));
   const sayilar = (n) => Array.from({ length: n }, (_, i) => [String(i + 1), String(i + 1)]);
+  const asamali = el('input', { type: 'checkbox' });
+  asamali.checked = a.asamali !== false;
+  asamali.onchange = () => kaydet({ asamali: asamali.checked });
   return [
     el('p', { class: 'links-intro', text: T('Orkestrasyonda bir master yapay zekâ işi planlar, alt görevleri seçtiğiniz işçi motorlara dağıtır, sonuçları denetler ve gerekirse yeni bir tur açar. Motor seçicide "Orkestrasyon" satırıyla yeni oturum açılır; ilk planı siz onaylarsınız.') }),
     !opts.length ? sNote(T('Önce bir motor ekleyin: GitHub Copilot, yerel bir model (Ayarlar > Yerel LLM) ya da başka bir motor (Ayarlar > Motorlar).'), 'warn')
       : !d.kurulu ? sNote(T('Orkestrasyon kurulu değil: bir master ve en az bir işçi seçin.'))
         : d.sorun ? sNote(d.mesaj || T('Orkestrasyon çalışamıyor.'), 'err')
           : sNote(T('Orkestrasyon hazır: master {master}, {n} işçi.', { master: d.master.name, n: d.isciler.length }), 'ok'),
+    opts.length ? bolum(T('Hızlı kurulum'), ...orkestraHizli(a, kaydet, opts)) : null,
     bolum(T('Master'),
       sField(T('İşi planlayan ve sonuçları denetleyen motor'), secim(a.master, masterlar, (v) => kaydet({ master: v })),
         T('Orkestrasyon oturumu bu motorda açılır; konuşma onunla sürer. Plan yapabilecek güçlü bir model seçin.'))),
     bolum(T('İşçiler'),
       el('small', { class: 'orkestra-hint', text: T('Master alt görevleri bu motorlara verir. Kısa bir not yazarsanız hangi işi kime vereceğini ona göre seçer. Master\'ın motoru da işçi olabilir.') }),
       ...opts.map((o) => isciSatiri(o.key, o.name, true)), ...yoklar.map((i) => isciSatiri(i.motor, i.motor, false))),
+    bolum(T('Plan tasarımı'),
+      el('label', { class: 'settings-toggle' }, asamali, el('span', {}, el('strong', { text: T('Aşamalı plan') }),
+        el('small', { text: T('Master alt görevleri birbirine bağlayabilir: bir alt görev başkalarının bitmesini bekler ve onların sonucunu alır (ör. araştır → değiştir → doğrula). Kapalıyken bütün alt görevler aynı anda başlar.') })))),
+    bolum(T('Kurallar'),
+      el('small', { class: 'orkestra-hint', text: T('Kurallar master\'ın planını yönlendirir: master\'a bildirilir, ama uygulayan Atölye\'dir. Master planı yazınca kurallar yukarıdan aşağıya sırayla plana işlenir ve neyin değiştiği plan kartında gösterilir.') }),
+      ...kuralKurucu(a, d, kaydet)),
+    state.orkestra.ornek ? bolum(T('Örnek plan'),
+      el('small', { class: 'orkestra-hint', text: T('Kurallarınız örnek bir planda ne yapar? Master böyle bir plan yazsaydı Atölye onu aşağıdaki hâle getirirdi. Hiçbir şey çalışmaz; kuralları değiştirdikçe yenilenir.') }),
+      ornekPlanGorunumu(state.orkestra.ornek)) : null,
+    bolum(T('Şema'),
+      el('small', { class: 'orkestra-hint', text: T('Kurduğunuz yapı: istek master\'a gider, plan kurallardan geçer, alt görevler işçilere dağılır. Numaralı rozetler kurallarınızdır.') }),
+      orkestraSema(a, d)),
     bolum(T('Sınırlar'),
-      sField(T('En çok tur'), secim(a.tur, sayilar(5), (v) => kaydet({ tur: Number(v) })), T('Master sonuçları denetledikten sonra eksikler için yeni tur açabilir. İlk turdan sonrakiler onay beklemez.')),
+      sField(T('En çok tur'), secim(a.tur, sayilar(5), (v) => kaydet({ tur: Number(v) })), T('Master sonuçları denetledikten sonra eksikler için yeni tur açabilir. İlk turdan sonrakiler, bir kuralınız istemedikçe onay beklemez.')),
       sField(T('Tur başına en çok alt görev'), secim(a.gorev, sayilar(6), (v) => kaydet({ gorev: Number(v) })),
         T('Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master\'a da bir istek gönderir.'))),
-    sNote(T('Okuyan (Ask) alt görevler aynı anda çalışır; dosya değiştirenler sırayla. Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıksa yerel işçinin çıktısı buluta çıkmasın diye master\'ın da yerel olması gerekir.')),
+    sNote(T('Okuyan (Ask) alt görevler aynı anda çalışır; dosya değiştirenler sırayla. Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıksa yerel işçinin çıktısı buluta çıkmasın diye master\'ın da yerel olması gerekir; yerel işçinin çıktısı, onu bekleyen yerel olmayan işçiye de verilmez.')),
     el('div', { class: 'links-actions' },
       el('button', { type: 'button', class: 'btn primary', text: T('Orkestrasyonla yeni oturum aç'), disabled: Boolean(d.sorun), onclick: () => { settingsDlg.close(); pickOrkestra(); } }),
       el('button', { type: 'button', class: 'btn ghost', text: T('Orkestrasyonu kaldır'), disabled: !a.master && !a.isciler.length, onclick: () => kaydet({ master: '', isciler: [] }) })),
   ];
+}
+
+// ----- Orkestrasyon kuralları: "EĞER … İSE …" bloklarıyla kurulur (sunucu: src/orkestra.js kurallariUygula) -----
+const ORK_KURAL_EN_COK = 12;
+const ORK_KOSUL_EN_COK = 3;
+const kuralUi = { suruklenen: null };
+const kSecim = (deger, secenekler, onchange, attrs = {}) => {
+  const s = el('select', { class: 'kural-secim', ...attrs, onchange: () => onchange(s.value) }, secenekler.map(([v, t]) => el('option', { value: v, text: t })));
+  s.value = secenekler.some(([v]) => v === String(deger)) ? String(deger) : secenekler[0][0];
+  return s;
+};
+const isciAdiOf = (d) => (key) => (d?.isciler || []).find((w) => w.key === key)?.name || key;
+const kuralEksikMetni = (eksik) => ({
+  'kosul-metin': T('Aranacak sözcükleri yazın; o zamana kadar bu kural uygulanmaz.'),
+  'kosul-isci': T('Koşuldaki işçiyi seçin; o zamana kadar bu kural uygulanmaz.'),
+  'eylem-isci': T('Kuralın işçisini seçin; o zamana kadar bu kural uygulanmaz.'),
+  'eylem-metin': T('Eklenecek metni yazın; o zamana kadar bu kural uygulanmaz.'),
+  'isci-yok': T('Kuraldaki işçi artık işçiler arasında değil; bu kural uygulanmaz.'),
+}[eksik] || '');
+/** Kuralın koşullarının kısa özeti (şemadaki rozetlerde): "dosya değiştirenler + 2. tur ve sonrası" */
+function kosulOzeti(k, adi = isciAdiOf(state.orkestra.durum)) {
+  if (!k.kosullar.length) return T('bütün alt görevler');
+  return k.kosullar.map((c) => (c.alan === 'kip' ? (c.deger === 'agent' ? T('dosya değiştirenler') : T('yalnızca okuyanlar'))
+    : c.alan === 'metin' ? T('“{w}” geçenler', { w: c.deger })
+      : c.alan === 'isci' ? T('{name} işçisine verilenler', { name: adi(c.deger) })
+        : T('{n}. tur ve sonrası', { n: c.deger }))).join(' + ');
+}
+/** Kuralın tek satırlık okunuşu (taslak önizlemesinde): "EĞER dosya değiştirenler → bitince Qwen denetler" */
+function kuralMetni(k, adi) {
+  const e = k.eylem;
+  const eylem = e.tur === 'ata' ? T('{name} işçisine verilir', { name: adi(e.isci) })
+    : e.tur === 'denetle' ? (e.metin ? T('bitince {name} denetler ({metin})', { name: adi(e.isci), metin: e.metin }) : T('bitince {name} denetler', { name: adi(e.isci) }))
+      : e.tur === 'salt' ? T('salt okunur çalışır')
+        : e.tur === 'ekle' ? T('isteme eklenir: “{metin}”', { metin: e.metin })
+          : T('başlamadan onayınız istenir');
+  return `${k.ad ? `${k.ad}: ` : ''}${T('EĞER')} ${kosulOzeti(k, adi)} → ${eylem}`;
+}
+
+// ----- Hızlı kurulum: hazır yapılar ve tarifle kurma (sunucu: src/orkestra-taslak.js). İkisi de önce önizleme gösterir -----
+const orkUi = { tarif: '', mesgul: false, hata: '', taslak: null, istek: 0 };
+const HAZIR_RESIM = {
+  'uygula-denetle': '<circle cx="4" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="20" cy="12" r="2.5"/><path d="M6.5 12h3M14.5 12h3"/>',
+  guvenli: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M8.8 12.2l2.3 2.3 4.2-4.6"/>',
+  arastirma: '<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12h9M7.2 10.8l9.5-4.6M7.2 13.2l9.5 4.6"/>',
+  'ikinci-goz': '<circle cx="7.5" cy="12" r="4.5"/><circle cx="16.5" cy="12" r="4.5"/><path d="M7.5 12h.01M16.5 12h.01"/>',
+  serbest: '<path d="M12 2v6M12 16v6M2 12h6M16 12h6M5 5l4 4M15 15l4 4M5 19l4-4M15 9l4-4"/>',
+};
+const hazirYapiMetni = (id) => ({
+  'uygula-denetle': [T('Araştır → uygula → denetle'), T('Master işi aşamalara böler; dosya değiştiren her işi başka bir işçi denetler.')],
+  guvenli: [T('Güvenli değişiklik'), T('Dosyaları tek işçi değiştirir, her değişiklik denetlenir, ikinci turdan itibaren onayınız istenir.')],
+  arastirma: [T('Paralel araştırma'), T('Bütün alt görevler aynı anda ve salt okunur çalışır; hızlı tarama ve inceleme için.')],
+  'ikinci-goz': [T('Her işe ikinci göz'), T('Her alt görevin sonucunu başka bir işçi denetler; önemli kararlar için.')],
+  serbest: [T('Serbest'), T('Kural yok: işi nasıl böleceğine master karar verir.')],
+}[id] || [id, '']);
+function orkTaslakNeden(r) {
+  if (r.reason === 'error') return r.detail ? T('Model hata verdi: {detail}.', { detail: r.detail.replace(/[\s.]+$/, '') }) : T('Modele ulaşılamadı.');
+  if (r.reason === 'empty') return T('Model boş yanıt verdi.');
+  return T('Modelin yanıtı bir ekip yapısı olarak okunamadı.');
+}
+/** Tarifi yapay zekâya gönderir; dönen yapı önizlemede açılır. kuran: isteği işleyecek motor seçeneği */
+async function orkestraTarifle(kuran) {
+  if (!orkUi.tarif.trim()) { orkUi.hata = T('Nasıl bir ekip istediğinizi yazın.'); return renderSettings(); }
+  const istek = ++orkUi.istek;
+  Object.assign(orkUi, { mesgul: true, hata: '', taslak: null });
+  renderSettings();
+  const r = await sCall('/api/orkestra/taslak', { tarif: orkUi.tarif, engine: kuran.engine, local: kuran.local || null, cwd: state.cwd, model: kuran.key === activeEngineKey() ? state.model || '' : '' });
+  if (istek !== orkUi.istek) return; // kullanıcı beklemedi
+  orkUi.mesgul = false;
+  if (r.ok) orkUi.taslak = { kaynak: 'tarif', ad: T('Tarifinizden çıkan yapı'), ...r.taslak };
+  else orkUi.hata = r.error || T('{model} yapıyı çıkaramadı. {why} Ayarınız değişmedi: yeniden deneyin, hazır bir yapı seçin ya da aşağıdan elle kurun.', { model: kuran.name, why: orkTaslakNeden(r) });
+  if (settingsDlg.open && settingsUi.tab === 'orkestra') { renderSettings(); if (r.ok) onizlemeyeGit(); }
+}
+// Önizleme hazır yapı kartlarının ve tarif kutusunun altında açılır: görünsün diye oraya kaydırılır
+const onizlemeyeGit = () => requestAnimationFrame(() => $('.ork-onizleme')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+function orkestraHizli(a, kaydet, opts) {
+  // Tarifi master işler (plan yapabilecek model odur); master yoksa açık oturumun motoru
+  const kuran = opts.find((o) => o.key === a.master) || opts.find((o) => o.key === activeEngineKey()) || opts[0];
+  const tarif = el('textarea', { class: 'ork-tarif-kutu', rows: 3, maxlength: 2000, disabled: orkUi.mesgul, 'aria-label': T('Nasıl bir ekip istediğinizi yazın'),
+    placeholder: T('Ör. Kodu en güçlü model yazsın, başka bir model denetlesin. Testle ilgili işler yerel modele gitsin. İkinci turdan sonra bana sor.') });
+  tarif.value = orkUi.tarif;
+  tarif.oninput = () => { orkUi.tarif = tarif.value; };
+  tarif.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); orkestraTarifle(kuran); } };
+  const sec = (taslak) => { Object.assign(orkUi, { taslak, hata: '' }); renderSettings(); if (taslak) onizlemeyeGit(); };
+  const t = orkUi.taslak;
+  const hazir = state.orkestra.hazir || [];
+  return [
+    el('small', { class: 'orkestra-hint', text: T('Ekibi tek tek kurmak yerine hazır bir yapı seçin ya da ne istediğinizi yazın. İkisi de önce önizleme gösterir; siz "Bu yapıyı kur" demeden hiçbir şey değişmez.') }),
+    hazir.length ? el('div', { class: 'ork-hazir' }, ...hazir.map((h) => {
+      const [ad, ne] = hazirYapiMetni(h.id);
+      return el('button', { class: `ork-hazir-kart ${t?.kaynak === `hazir:${h.id}` ? 'secili' : ''}`, type: 'button', 'aria-pressed': String(t?.kaynak === `hazir:${h.id}`), disabled: orkUi.mesgul,
+        onclick: () => sec({ kaynak: `hazir:${h.id}`, ad, ayar: h.ayar, durum: h.durum, aciklama: ne }) },
+      el('span', { class: 'ork-hazir-resim' }, icon(HAZIR_RESIM[h.id] || HAZIR_RESIM.serbest)), el('b', { text: ad }), el('small', { text: ne }));
+    })) : null,
+    el('div', { class: 'ork-tarif' },
+      el('div', { class: 'ork-tarif-bas' }, icon(ICONS.spark), el('b', { text: T('Ya da tarif edin, yapay zekâ kursun') })),
+      tarif,
+      el('div', { class: 'ork-tarif-alt' },
+        el('small', { class: 'orkestra-hint', text: a.master || a.isciler.length
+          ? T('Yapıyı {model} çıkarır. Kurulu yapıyı değiştirmek için de yazabilirsiniz: "ayrıca testleri şu işçi yazsın".', { model: kuran.name })
+          : T('Yapıyı {model} çıkarır; bu bilgisayardaki motorlardan master, işçiler ve kurallar önerir.', { model: kuran.name }) }),
+        el('button', { class: 'btn primary', type: 'button', disabled: orkUi.mesgul, onclick: () => orkestraTarifle(kuran) }, orkUi.mesgul ? el('span', { class: 'btn-spin' }) : null, orkUi.mesgul ? T('Yapı çıkarılıyor…') : T('Yapıyı çıkar')))),
+    orkUi.hata ? sNote(orkUi.hata, 'err') : null,
+    t ? el('div', { class: 'ork-onizleme' },
+      el('div', { class: 'ork-onizleme-bas' }, el('b', { text: T('Önizleme: {ad}', { ad: t.ad }) }), el('span', { class: 'orkestra-etiket', text: T('henüz kurulmadı') })),
+      t.aciklama ? el('p', { class: 'ork-aciklama', text: t.aciklama }) : null,
+      orkestraSema(t.ayar, t.durum),
+      t.ayar.kurallar.length ? el('ol', { class: 'ork-kurallar' }, ...t.ayar.kurallar.map((k) => el('li', { text: kuralMetni(k, isciAdiOf(t.durum)) })))
+        : el('small', { class: 'orkestra-hint', text: T('Bu yapıda kural yok.') }),
+      t.atilan ? sNote(T('Tarifteki {n} kural kullanılamadı (işçisi ekipte yok ya da eksik yazılmış); kurduktan sonra aşağıdan ekleyebilirsiniz.', { n: t.atilan }), 'warn') : null,
+      t.durum.sorun && t.durum.mesaj ? sNote(t.durum.mesaj, 'err') : null,
+      el('small', { class: 'orkestra-hint', text: T('Kurunca master, işçiler, plan tasarımı, sınırlar ve kurallar bu yapıyla değişir; sonra aşağıdan dilediğiniz gibi düzenlersiniz.') }),
+      el('div', { class: 'links-actions' },
+        el('button', { class: 'btn primary', type: 'button', text: T('Bu yapıyı kur'), onclick: () => { const yapi = t.ayar; if (t.kaynak === 'tarif') orkUi.tarif = ''; orkUi.taslak = null; kaydet(yapi); } }),
+        el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => sec(null) }))) : null,
+  ];
+}
+
+/** Kural kartları ve "kural ekle" satırı. kaydet({ kurallar }) ayarı hemen kaydeder ve bölümü yeniden çizer. */
+function kuralKurucu(a, d, kaydet) {
+  const kurallar = a.kurallar || [];
+  const isciler = d.isciler || [];
+  const yaz = (yeni) => kaydet({ kurallar: yeni });
+  const isciSec = (deger, onchange, etiket) => {
+    const sec = [['', T('işçi seçin…')], ...isciler.map((w) => [w.key, w.var ? w.name : T('{name} (artık yok)', { name: w.name })])];
+    if (deger && !sec.some(([v]) => v === deger)) sec.push([deger, T('{name} (artık işçi değil)', { name: deger })]);
+    return kSecim(deger, sec, onchange, { 'aria-label': etiket });
+  };
+  const metinGir = (deger, onchange, attrs) => { const i = sInput(deger, { class: 'kural-metin', ...attrs }); i.onchange = () => onchange(i.value); return i; };
+  const tasi = (from, to) => { const yeni = [...kurallar]; const [x] = yeni.splice(from, 1); yeni.splice(to, 0, x); yaz(yeni); };
+
+  const kart = (k, i) => {
+    const eksik = d.kurallar?.[i]?.eksik || '';
+    const degis = (yeni) => yaz(kurallar.map((x, n) => (n === i ? yeni : x)));
+    const kosulDegis = (n, c) => degis({ ...k, kosullar: c ? k.kosullar.map((x, m) => (m === n ? c : x)) : k.kosullar.filter((_, m) => m !== n) });
+    const kosul = (c, n) => {
+      const tur = c.alan === 'kip' ? `kip:${c.deger}` : c.alan;
+      const yeni = (v) => (v.startsWith('kip:') ? { alan: 'kip', deger: v.slice(4) } : v === 'tur' ? { alan: 'tur', deger: 2 } : { alan: v, deger: '' });
+      return el('span', { class: 'kural-blok kosul' },
+        kSecim(tur, [['kip:agent', T('dosya değiştiriyor ya da komut çalıştırıyor')], ['kip:ask', T('yalnızca okuyor')], ['metin', T('şu sözcüklerden biri geçiyor:')], ['isci', T('master şu işçiye verdi:')], ['tur', T('şu tur ya da sonrası:')]],
+          (v) => kosulDegis(n, yeni(v)), { 'aria-label': T('Koşul') }),
+        c.alan === 'metin' ? metinGir(c.deger, (v) => kosulDegis(n, { ...c, deger: v }), { maxlength: 120, placeholder: T('test, sınama'), 'aria-label': T('Aranacak sözcükler (virgülle ayırın)') })
+          : c.alan === 'isci' ? isciSec(c.deger, (v) => kosulDegis(n, { ...c, deger: v }), T('Koşuldaki işçi'))
+            : c.alan === 'tur' ? kSecim(c.deger, [2, 3, 4, 5].map((x) => [String(x), T('{n}. tur', { n: x })]), (v) => kosulDegis(n, { ...c, deger: Number(v) }), { 'aria-label': T('Tur') }) : null,
+        el('button', { class: 'kural-x', type: 'button', title: T('Koşulu kaldır'), 'aria-label': T('Koşulu kaldır'), text: '×', onclick: () => kosulDegis(n, null) }));
+    };
+    const e = k.eylem;
+    // İşçiye verme kuralı salt okunur bir işçiyi gösteriyor ve koşulu yalnızca okuyan işlerle sınırlı değil
+    const hedef = e.tur === 'ata' ? isciler.find((w) => w.key === e.isci) : null;
+    const salt = hedef && !hedef.yazar && !k.kosullar.some((c) => c.alan === 'kip' && c.deger === 'ask') ? hedef : null;
+    const eylem = el('span', { class: 'kural-blok eylem' },
+      kSecim(e.tur, [['ata', T('şu işçiye ver:')], ['denetle', T('bitince şu işçi denetlesin:')], ['salt', T('salt okunur çalıştır (dosya değiştiremez)')], ['ekle', T('isteme şunu ekle:')], ['onay', T('başlamadan onayımı iste')]],
+        (v) => degis({ ...k, eylem: { tur: v, isci: e.isci || '', metin: '' } }), { 'aria-label': T('Eylem') }),
+      e.tur === 'ata' || e.tur === 'denetle' ? isciSec(e.isci, (v) => degis({ ...k, eylem: { ...e, isci: v } }), T('Kuralın işçisi')) : null,
+      e.tur === 'ekle' ? metinGir(e.metin, (v) => degis({ ...k, eylem: { ...e, metin: v } }), { class: 'kural-metin genis', maxlength: 400, placeholder: T('Ör. Değişiklikten önce testleri çalıştır.'), 'aria-label': T('Eklenecek metin') }) : null,
+      e.tur === 'denetle' ? metinGir(e.metin, (v) => degis({ ...k, eylem: { ...e, metin: v } }), { class: 'kural-metin genis', maxlength: 400, placeholder: T('Neye baksın? (isteğe bağlı)'), 'aria-label': T('Denetçi neye baksın') }) : null);
+    const ad = sInput(k.ad, { class: 'kural-ad', maxlength: 60, placeholder: T('{n}. kural', { n: i + 1 }), 'aria-label': T('Kuralın adı (isteğe bağlı)') });
+    ad.onchange = () => degis({ ...k, ad: ad.value });
+    const acik = el('input', { type: 'checkbox' });
+    acik.checked = k.acik;
+    acik.onchange = () => degis({ ...k, acik: acik.checked });
+    const arac = (simge, baslik, onclick, disabled) => el('button', { class: 'icon-btn kural-arac', type: 'button', title: baslik, 'aria-label': baslik, disabled, onclick }, icon(simge));
+    const tutamak = el('span', { class: 'kural-tutamak', title: T('Sıralamak için sürükleyin: kurallar yukarıdan aşağıya uygulanır') }, el('span', { class: 'kural-noktalar', 'aria-hidden': 'true', text: '⋮⋮' }), el('b', { text: String(i + 1) }));
+    const kutu = el('div', { class: `kural-kart ${k.acik ? '' : 'kapali'} ${eksik ? 'eksik' : ''}` },
+      tutamak,
+      el('div', { class: 'kural-govde' },
+        el('div', { class: 'kural-bas' }, ad,
+          el('label', { class: 'kural-acik', title: T('Kapalı kural saklanır ama uygulanmaz') }, acik, el('span', { text: k.acik ? T('Açık') : T('Kapalı') })),
+          arac(ICONS.up, T('Yukarı taşı'), () => tasi(i, i - 1), i === 0), arac(ICONS.down, T('Aşağı taşı'), () => tasi(i, i + 1), i === kurallar.length - 1),
+          arac(ICONS.trash, T('Kuralı sil'), () => yaz(kurallar.filter((_, n) => n !== i)))),
+        el('div', { class: 'kural-akis' },
+          el('div', { class: 'kural-yan' }, el('span', { class: 'kural-soz', text: T('EĞER') }),
+            ...(k.kosullar.length ? k.kosullar.flatMap((c, n) => [n ? el('span', { class: 'kural-ve', text: T('VE') }) : null, kosul(c, n)]) : [el('span', { class: 'kural-blok kosul her', text: T('her alt görevde') })]),
+            k.kosullar.length < ORK_KOSUL_EN_COK ? el('button', { class: 'kural-arti', type: 'button', text: T('+ koşul'), title: T('Koşul ekle: bütün koşullar birlikte sağlanmalıdır'), onclick: () => degis({ ...k, kosullar: [...k.kosullar, { alan: 'kip', deger: 'agent' }] }) }) : null),
+          el('span', { class: 'kural-ok', 'aria-hidden': 'true' }, icon(ICONS.sag)),
+          el('div', { class: 'kural-yan' }, el('span', { class: 'kural-soz ise', text: T('İSE') }), eylem)),
+        eksik ? el('small', { class: 'kural-uyari', text: kuralEksikMetni(eksik) }) : null,
+        !eksik && salt ? el('small', { class: 'kural-uyari', text: T('{name} yalnızca okuyabiliyor: dosya değiştiren alt görevler bu kuralla ona verilmez. Vermek için İşçiler bölümünde "Dosya değiştirebilir" kutusunu işaretleyin.', { name: salt.name }) }) : null));
+    // Sürükle bırak: kart yalnızca tutamağından tutulunca sürüklenir (alanlardaki metin seçimi bozulmasın)
+    tutamak.onmousedown = () => { kutu.draggable = true; };
+    tutamak.onmouseup = () => { kutu.draggable = false; };
+    kutu.ondragstart = (ev) => { kuralUi.suruklenen = i; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(i)); kutu.classList.add('surukleniyor'); };
+    kutu.ondragend = () => { kuralUi.suruklenen = null; kutu.draggable = false; kutu.classList.remove('surukleniyor'); };
+    kutu.ondragover = (ev) => {
+      if (kuralUi.suruklenen == null || kuralUi.suruklenen === i) return;
+      ev.preventDefault();
+      const r = kutu.getBoundingClientRect();
+      const alt = ev.clientY > r.top + r.height / 2;
+      kutu.classList.toggle('birak-ust', !alt);
+      kutu.classList.toggle('birak-alt', alt);
+    };
+    kutu.ondragleave = () => kutu.classList.remove('birak-ust', 'birak-alt');
+    kutu.ondrop = (ev) => {
+      ev.preventDefault();
+      const from = kuralUi.suruklenen;
+      if (from == null || from === i) return;
+      const to = i + (kutu.classList.contains('birak-alt') ? 1 : 0);
+      kuralUi.suruklenen = null;
+      tasi(from, from < to ? to - 1 : to);
+    };
+    return kutu;
+  };
+
+  const yazar = isciler.find((w) => w.yazar)?.key || '';
+  const okur = isciler.find((w) => !w.yazar)?.key || isciler.find((w) => w.key !== yazar)?.key || '';
+  const hazir = [
+    [T('Boş kural'), { kosullar: [], eylem: { tur: 'ata', isci: '' } }],
+    [T('Dosya değiştiren işi denetlet'), { kosullar: [{ alan: 'kip', deger: 'agent' }], eylem: { tur: 'denetle', isci: okur, metin: '' } }],
+    [T('Dosya değiştiren işi tek işçiye ver'), { kosullar: [{ alan: 'kip', deger: 'agent' }], eylem: { tur: 'ata', isci: yazar } }],
+    [T('Sözcüğe göre işçiye yönlendir'), { kosullar: [{ alan: 'metin', deger: '' }], eylem: { tur: 'ata', isci: '' } }],
+    [T('Sonraki turlarda da onay iste'), { kosullar: [{ alan: 'tur', deger: 2 }], eylem: { tur: 'onay' } }],
+    [T('Her alt göreve not ekle'), { kosullar: [], eylem: { tur: 'ekle', metin: '' } }],
+  ];
+  const dolu = kurallar.length >= ORK_KURAL_EN_COK;
+  return [
+    kurallar.length ? el('div', { class: 'kural-liste' }, ...kurallar.map(kart),
+      el('div', { class: 'kural-yoksa' }, el('span', { class: 'kural-soz', text: T('YOKSA') }), el('span', { text: T('hiçbir kurala uymayan alt görev master\'ın yazdığı gibi çalışır') })))
+      : el('div', { class: 'kural-bos', text: T('Henüz kural yok: master planı kendi bildiği gibi yapar. Aşağıdan bir kural ekleyin.') }),
+    el('div', { class: 'kural-hazir' }, el('span', { class: 'kural-hazir-ad', text: dolu ? T('En çok {n} kural eklenebilir.', { n: ORK_KURAL_EN_COK }) : T('Kural ekle:') }),
+      ...(dolu ? [] : hazir.map(([ad, k], n) => el('button', { class: `btn small ${n ? '' : 'primary'}`, type: 'button', text: n ? ad : `+ ${ad}`, onclick: () => yaz([...kurallar, { ...k, acik: true }]) })))),
+  ];
+}
+
+/** Kurulan yapının şeması: Siz → Master → Plan (genel kurallar) → işçiler (işçiye yönlenen kurallar) */
+function orkestraSema(a, d) {
+  const kurallar = (d.kurallar || []).map((k, n) => ({ ...k, sira: n + 1 })).filter((k) => k.acik && !k.eksik);
+  const adi = isciAdiOf(d);
+  const rozet = (k, metin) => el('span', { class: `sema-rozet ${k.eylem.tur}`, title: k.ad || T('{n}. kural', { n: k.sira }) }, el('b', { text: String(k.sira) }), el('span', { text: metin }));
+  const rozetler = (liste, metin) => (liste.length ? el('div', { class: 'sema-rozetler' }, ...liste.map((k) => rozet(k, metin(k)))) : null);
+  const dugum = (cls, ust, ad, alt, ek) => el('div', { class: `sema-dugum ${cls}` }, el('small', { class: 'sema-ust', text: ust }), el('b', { text: ad }), alt ? el('small', { text: alt }) : null, ek);
+  const genel = kurallar.filter((k) => ['salt', 'ekle', 'onay'].includes(k.eylem.tur));
+  const isci = (w) => el('div', { class: 'sema-dal' }, dugum(`isci ${w.yazar ? 'yazar' : ''} ${w.var ? '' : 'yok'}`, w.yazar ? T('İşçi · dosya değiştirebilir') : T('İşçi · yalnızca okur'), w.name, w.not,
+    rozetler(kurallar.filter((k) => k.eylem.isci === w.key), (k) => (k.eylem.tur === 'ata' ? T('buraya gelir: {ozet}', { ozet: kosulOzeti(k, adi) }) : T('denetler: {ozet}', { ozet: kosulOzeti(k, adi) })))));
+  return el('div', { class: 'sema', role: 'group', 'aria-label': T('Orkestrasyonun şeması') },
+    dugum('sen', T('Siz'), T('İstek'), ''),
+    el('span', { class: 'sema-bag' }),
+    dugum('master', T('Master'), d.master?.name || T('seçilmedi'), T('planlar ve denetler · en çok {n} tur', { n: a.tur })),
+    el('span', { class: 'sema-bag' }),
+    dugum('plan', T('Plan'), a.asamali !== false ? T('Aşamalı: alt görevler birbirini bekleyebilir') : T('Yan yana: alt görevler aynı anda başlar'), T('tur başına en çok {n} alt görev', { n: a.gorev }),
+      rozetler(genel, (k) => (k.eylem.tur === 'salt' ? T('salt okunur: {ozet}', { ozet: kosulOzeti(k, adi) }) : k.eylem.tur === 'ekle' ? T('isteme not: {ozet}', { ozet: kosulOzeti(k, adi) }) : T('onay istenir: {ozet}', { ozet: kosulOzeti(k, adi) })))),
+    d.isciler?.length ? el('div', { class: 'sema-dallar' }, ...d.isciler.map(isci)) : el('small', { class: 'orkestra-hint', text: T('Henüz işçi seçilmedi.') }),
+    el('small', { class: 'sema-donus', text: T('Sonuçlar master\'a döner: master ya sonucu derler ya da yeni bir tur planlar.') }));
+}
+
+/**
+ * Planın akış çizimi: alt görevler aşamalara (sütunlara) dizilir, bekleme bağları okla gösterilir. Hiçbir alt görev
+ * başkasını beklemiyorsa çizilmez (liste yeter). plan.tasks[].after: beklenen alt görevlerin numaraları (1'den).
+ */
+function planGrafigi(plan, isciAdi) {
+  const seviye = [];
+  plan.tasks.forEach((t, i) => { seviye[i] = (t.after || []).reduce((m, n) => Math.max(m, (seviye[n - 1] ?? -1) + 1), 0); });
+  if (!seviye.some(Boolean)) return null;
+  const SVG = 'http://www.w3.org/2000/svg';
+  const cizim = document.createElementNS(SVG, 'svg');
+  cizim.setAttribute('class', 'plan-oklar');
+  cizim.setAttribute('aria-hidden', 'true');
+  const kutular = new Map();
+  const kutu = (t, i) => {
+    const k = el('div', { class: `plan-dugum ${t.work === 'agent' ? 'yazar' : ''} ${t.kural ? 'kuraldan' : ''}`, title: t.prompt },
+      el('span', { class: 'flow-dot', text: String(i + 1) }),
+      el('span', { class: 'plan-dugum-yazi' }, el('b', { text: t.name }), el('small', { text: `${isciAdi(t)} · ${t.work === 'agent' ? 'Agent' : 'Ask'}` }),
+        t.role ? el('small', { class: 'plan-rol', text: t.role }) : null,
+        t.kural ? el('small', { class: 'plan-kural', text: T('kuralınız ekledi') }) : null));
+    kutular.set(i + 1, k);
+    return k;
+  };
+  const asamalar = Array.from({ length: Math.max(...seviye) + 1 }, (_, s) => el('div', { class: 'plan-asama' },
+    el('small', { class: 'plan-asama-ad', text: T('{n}. aşama', { n: s + 1 }) }), ...plan.tasks.map((t, i) => (seviye[i] === s ? kutu(t, i) : null))));
+  const govde = el('div', { class: 'plan-grafik-ic' }, cizim, ...asamalar);
+  const kap = el('div', { class: 'plan-grafik', role: 'group', 'aria-label': T('Planın akışı: aşamalar ve bekleme bağları') }, govde);
+  const ciz = () => {
+    if (!govde.isConnected) return;
+    const o = govde.getBoundingClientRect();
+    cizim.setAttribute('width', govde.scrollWidth);
+    cizim.setAttribute('height', govde.scrollHeight);
+    const yollar = [];
+    plan.tasks.forEach((t, i) => (t.after || []).forEach((n) => {
+      const a = kutular.get(n)?.getBoundingClientRect();
+      const b = kutular.get(i + 1)?.getBoundingClientRect();
+      if (!a || !b) return;
+      const x1 = a.right - o.left, y1 = a.top + a.height / 2 - o.top, x2 = b.left - o.left - 5, y2 = b.top + b.height / 2 - o.top;
+      const orta = Math.max(12, (x2 - x1) / 2);
+      yollar.push(`<path class="plan-ok" d="M${x1},${y1} C${x1 + orta},${y1} ${x2 - orta},${y2} ${x2},${y2}"/><path class="plan-ok-ucu" d="M${x2 + 5},${y2} l-7,-4 v8 z"/>`);
+    }));
+    cizim.innerHTML = yollar.join('');
+  };
+  requestAnimationFrame(ciz);
+  if (window.ResizeObserver) new ResizeObserver(ciz).observe(govde);
+  return kap;
+}
+
+/** Kuralların (ve Atölye'nin) planda değiştirdiği bir şeyin okunuşu: plan kartında ve örnek planda */
+function izMetni(iz) {
+  const kural = iz.ad ? T('“{ad}” kuralı', { ad: iz.ad }) : T('{n}. kural', { n: iz.sira });
+  const v = { kural, n: iz.gorev, isci: iz.isci || '', ek: iz.ek || '' };
+  if (iz.eylem === 'yazamaz') return T('{n}. alt görev salt okunur çalışacak: master dosya değiştirmesini istedi ama {isci} yalnızca okuyabiliyor.', v);
+  if (iz.eylem === 'ata') return T('{kural}: {n}. alt görev {isci} işçisine verildi.', v);
+  if (iz.eylem === 'salt') return T('{kural}: {n}. alt görev salt okunur yapıldı.', v);
+  if (iz.eylem === 'ekle') return T('{kural}: {n}. alt görevin istemine not eklendi.', v);
+  if (iz.eylem === 'denetle') return T('{kural}: {n}. alt görev için denetim eklendi ({ek}. alt görev, {isci}).', v);
+  if (iz.eylem === 'onay') return T('{kural}: bu plan onayınızı bekliyor.', v);
+  return iz.neden === 'yazamaz' ? T('{kural}: {n}. alt görev {isci} işçisine verilmedi; dosya değiştirecek ve o işçi yalnızca okuyabiliyor.', v)
+    : T('{kural}: {n}. alt görev için denetim eklenemedi; tur başına alt görev sınırı doldu.', v);
+}
+
+/** Alt görevin kısa satırı (örnek planda): "1. Kodu incele … 2. bitince başlar · Qwen · Ask" */
+const planSatiri = (t, i) => el('div', { class: 'orkestra-gorev ornek' }, el('div', { class: 'orkestra-gorev-ozet' }, el('b', { text: `${i + 1}. ${t.name}` }),
+  el('span', { class: 'orkestra-kime' },
+    t.after?.length ? el('span', { class: 'orkestra-etiket bekler', text: T('{list} bitince başlar', { list: t.after.map((n) => `${n}.`).join(', ') }) }) : null,
+    t.kural ? el('span', { class: 'orkestra-etiket kural', text: T('kuralınız ekledi') }) : null, `${t.isci || t.motor} · ${t.work === 'agent' ? 'Agent' : 'Ask'}`)));
+/** Kuralların örnek bir plandaki etkisi (sunucu: ornekPlan): çizim, alt görevler ve neyin değiştiği. Hiçbir şey çalışmaz. */
+function ornekPlanGorunumu(o) {
+  const liste = (baslik, izler) => (izler.length ? el('div', { class: 'orkestra-izler' }, el('b', { text: baslik }),
+    el('ul', {}, ...izler.map((iz) => el('li', { class: iz.eylem === 'atlandi' || iz.eylem === 'yazamaz' ? 'warn' : '', text: izMetni(iz) })))) : null);
+  return el('div', { class: 'ornek-plan' },
+    planGrafigi(o.plan, (t) => t.isci || t.motor),
+    el('div', { class: 'orkestra-gorevler' }, ...o.plan.tasks.map(planSatiri)),
+    liste(T('Kurallarınızın bu plana etkisi'), o.izler), liste(T('Sonraki turlarda ayrıca'), o.sonra || []),
+    o.izler.length || o.sonra?.length ? null : el('small', { class: 'orkestra-hint', text: T('Açık kurallarınız bu örnek planı değiştirmiyor: plan master\'ın yazdığı gibi çalışır.') }));
 }
 
 // Master'ın planı ve turun durumu (sunucu olayı "orkestra"): oturumda tek kart; her yeni olay öncekinin yerini alır.
@@ -3626,19 +3961,34 @@ function renderOrkestraCard(ev, duzenle = false) {
   }
   if (ev.asama !== 'onay' || !ev.plan) return;
   const plan = ev.plan;
+  const izler = ev.izler || [];
   const isciler = state.orkestra.durum.isciler || [];
   const kip = (t) => (t.work === 'agent' ? 'Agent' : 'Ask');
+  const isciAdi = (t) => t.isci || isciler.find((w) => w.key === t.motor)?.name || t.motor;
+  const sonra = (t) => (t.after?.length ? T('{list} bitince başlar', { list: t.after.map((n) => `${n}.`).join(', ') }) : '');
   const yanit = async (yol, govde) => {
     const r = await sCall(yol, { liveId: state.liveId, ...govde });
     if (!r.ok) return notice(r.error === 'no-plan' ? T('Bu plan artık geçerli değil; isteğinizi yeniden gönderin.') : r.error === 'bad-plan' ? T('Planda en az bir alt görev olmalı.') : T('Orkestrasyon başlatılamadı: {error}', { error: r.error || '?' }));
     if (r.run) applySplitRun(r.run);
   };
+  // Alt görev kaldırılınca onu denetlemek için kuralın eklediği alt görev de kalkar; bekleme numaraları kayar
+  const kalkacaklar = (i) => new Set([i + 1, ...plan.tasks.map((t, m) => (t.kural && (t.after || []).includes(i + 1) ? m + 1 : 0)).filter(Boolean)]);
+  const kaldir = (i) => {
+    const sil = kalkacaklar(i);
+    const yeniNo = new Map();
+    plan.tasks.forEach((_, m) => { if (!sil.has(m + 1)) yeniNo.set(m + 1, yeniNo.size + 1); });
+    plan.tasks = plan.tasks.filter((_, m) => !sil.has(m + 1)).map((t) => ({ ...t, after: (t.after || []).map((n) => yeniNo.get(n)).filter(Boolean) }));
+    renderOrkestraCard(ev, true);
+  };
   const satirlar = plan.tasks.map((t, i) => {
     if (!duzenle) return el('details', { class: 'orkestra-gorev' },
-      el('summary', {}, el('b', { text: `${i + 1}. ${t.name}` }), el('span', { class: 'orkestra-kime', text: `${t.isci || t.motor} · ${kip(t)}` })),
+      el('summary', {}, el('b', { text: `${i + 1}. ${t.name}` }),
+        el('span', { class: 'orkestra-kime' }, sonra(t) ? el('span', { class: 'orkestra-etiket bekler', text: sonra(t) }) : null, t.kural ? el('span', { class: 'orkestra-etiket kural', text: T('kuralınız ekledi') }) : null, `${isciAdi(t)} · ${kip(t)}`)),
+      t.role ? el('div', { class: 'orkestra-rol', text: T('Rol: {role}', { role: t.role }) }) : null,
       el('div', { class: 'orkestra-istem', text: t.prompt }));
     const ad = el('input', { type: 'text', class: 'input', maxlength: 60 }); ad.value = t.name; ad.oninput = () => { t.name = ad.value; };
     const istem = el('textarea', { class: 'input', rows: 4, maxlength: 8000 }); istem.value = t.prompt; istem.oninput = () => { t.prompt = istem.value; };
+    const rol = el('input', { type: 'text', class: 'input', maxlength: 80, placeholder: T('Ör. güvenlik denetçisi (isteğe bağlı)') }); rol.value = t.role || ''; rol.oninput = () => { t.role = rol.value; };
     const yazabilir = () => Boolean(isciler.find((w) => w.key === t.motor)?.yazar);
     const isci = el('select', { class: 'input' }, ...isciler.map((w) => el('option', { value: w.key, text: w.name, ...(w.key === t.motor ? { selected: '' } : {}) })));
     isci.onchange = () => { t.motor = isci.value; t.isci = isciler.find((w) => w.key === t.motor)?.name; if (!yazabilir()) t.work = 'ask'; renderOrkestraCard(ev, true); };
@@ -3647,17 +3997,31 @@ function renderOrkestraCard(ev, duzenle = false) {
       el('option', { value: 'agent', text: T('Agent: dosya değiştirir, komut çalıştırır'), disabled: !yazabilir(), ...(t.work === 'agent' ? { selected: '' } : {}) }));
     is.onchange = () => { t.work = is.value; };
     const alan = (etiket, girdi) => el('label', { class: 'split-field' }, el('span', { text: etiket }), girdi);
+    // Bir alt görev yalnızca kendinden önce yazılmış alt görevleri bekleyebilir
+    const bekle = i ? el('div', { class: 'split-field' }, el('span', { text: T('Şunlar bitince başlasın (sonuçları bu alt göreve verilir)') }),
+      el('div', { class: 'orkestra-bekle' }, ...plan.tasks.slice(0, i).map((o, n) => {
+        const kutu = el('input', { type: 'checkbox' });
+        kutu.checked = (t.after || []).includes(n + 1);
+        kutu.onchange = () => { t.after = [...new Set([...(t.after || []).filter((x) => x !== n + 1), ...(kutu.checked ? [n + 1] : [])])].sort((x, y) => x - y); };
+        return el('label', {}, kutu, el('span', { text: `${n + 1}. ${o.name}` }));
+      }))) : null;
     return el('div', { class: 'split-task' },
       el('div', { class: 'split-task-head' }, el('b', { text: T('{n}. alt görev', { n: i + 1 }) }),
-        plan.tasks.length > 1 ? el('button', { class: 'btn small ghost', type: 'button', text: T('Kaldır'), onclick: () => { plan.tasks.splice(i, 1); renderOrkestraCard(ev, true); } }) : null),
-      alan(T('Ad'), ad), alan(T('Ne yapacak'), istem), el('div', { class: 'split-row' }, alan(T('İşçi'), isci), alan(T('Kip'), is)));
+        plan.tasks.length > kalkacaklar(i).size ? el('button', { class: 'btn small ghost', type: 'button', text: T('Kaldır'), onclick: () => kaldir(i) }) : null),
+      alan(T('Ad'), ad), alan(T('Ne yapacak'), istem), el('div', { class: 'split-row' }, alan(T('İşçi'), isci), alan(T('Kip'), is)), alan(T('Rol'), rol), bekle);
   });
   const yazarlar = plan.tasks.filter((t) => t.work === 'agent').length;
+  const baslik = ev.tur > 1 ? T('Master\'ın {tur}. tur planı: {name}', { tur: ev.tur, name: plan.name || T('Orkestrasyon') }) : T('Master\'ın planı: {name}', { name: plan.name || T('Orkestrasyon') });
   append(el('div', { class: 'orkestra-card' },
-    el('div', { class: 'orkestra-baslik' }, orkestraIcon(), el('b', { text: T('Master\'ın planı: {name}', { name: plan.name || T('Orkestrasyon') }) })),
+    el('div', { class: 'orkestra-baslik' }, orkestraIcon(), el('b', { text: baslik })),
     plan.goal ? el('div', { class: 'orkestra-amac', text: plan.goal }) : null,
+    duzenle ? null : planGrafigi(plan, isciAdi),
     el('div', { class: 'orkestra-gorevler' }, ...satirlar),
-    el('small', { class: 'orkestra-hint', text: T('Onaylayınca {n} alt görev işçilerde başlar; siz onaylamadan hiçbir şey çalışmaz. Master sonuçları denetler ve gerekirse en çok {max} tura kadar kendisi yeni tur açar.', { n: plan.tasks.length, max: ev.enCok }) }),
+    !duzenle && izler.length ? el('div', { class: 'orkestra-izler' }, el('b', { text: T('Atölye\'nin planda değiştirdikleri') }),
+      el('ul', {}, ...izler.map((iz) => el('li', { class: iz.eylem === 'atlandi' || iz.eylem === 'yazamaz' ? 'warn' : '', text: izMetni(iz) })))) : null,
+    el('small', { class: 'orkestra-hint', text: ev.tur > 1
+      ? T('Bu turun planı, bir kuralınız istediği için onayınızı bekliyor. Onaylayınca {n} alt görev işçilerde başlar.', { n: plan.tasks.length })
+      : T('Onaylayınca {n} alt görev işçilerde başlar; siz onaylamadan hiçbir şey çalışmaz. Master sonuçları denetler ve gerekirse en çok {max} tura kadar kendisi yeni tur açar.', { n: plan.tasks.length, max: ev.enCok }) }),
     yazarlar && NO_ASK_MODES.includes(state.agentMode) ? el('small', { class: 'orkestra-hint warn', text: T('Agent alt görevleri bu oturumda seçili izin moduyla (İzinleri atla) çalışır: dosya ve komut işlemleri size sorulmadan yapılır.') }) : null,
     el('div', { class: 'orkestra-dugmeler' },
       el('button', { class: 'btn primary', type: 'button', text: T('Onayla ve başlat'), onclick: (e) => { e.target.disabled = true; yanit('/api/orkestra/onay', duzenle ? { plan } : {}); } }),
@@ -4173,6 +4537,49 @@ function settingsMotorlar() {
   return out;
 }
 
+// MCP sunucusuna OAuth girişi (bkz. src/mcp-oauth.js): hizmetin sayfası kullanıcının tarayıcısında açılır, onaydan sonra
+// Atölye'ye döner; burada sonucu sorulur. settingsUi.mcpLogin: süren giriş { name, scope, state, url } ya da istemci
+// kimliği isteyen hizmette { name, scope, needClient }.
+async function mcpSignIn(s, client = {}) {
+  setNote(T('Giriş hazırlanıyor…'));
+  const r = await sCall('/api/settings/mcp-sunuculari/giris', { name: s.name, scope: s.scope, ...client });
+  if (!r.ok) {
+    settingsUi.mcpLogin = r.needClient ? { name: s.name, scope: s.scope, needClient: true, clientId: client.clientId || s.oauth?.clientId || '' } : null;
+    return setNote(r.error, 'err');
+  }
+  const login = settingsUi.mcpLogin = { name: s.name, scope: s.scope, state: r.state, url: r.url };
+  window.open(r.url, '_blank', 'noopener');
+  setNote('');
+  while (settingsUi.mcpLogin === login) {
+    await new Promise((ok) => setTimeout(ok, 1500));
+    const p = await sCall(`/api/settings/mcp-sunuculari/giris?state=${encodeURIComponent(login.state)}`, null, 'GET');
+    if (settingsUi.mcpLogin !== login) return;
+    if (!p.done && p.ok) continue;
+    settingsUi.mcpLogin = null;
+    if (p.status && settingsUi.mcp) settingsUi.mcp.list = p.status.servers;
+    settingsUi.note = { text: p.ok ? T('{name} sunucusuna giriş yapıldı. Yeni oturumlarda kullanılır.', { name: s.name }) : p.error, kind: p.ok ? 'ok' : 'err' };
+    if (!settingsUi.mcpDraft) renderSettings(); // açık formda yazılanlar silinmesin
+  }
+}
+async function mcpSignOut(s) {
+  const r = await sCall('/api/settings/mcp-sunuculari/cikis', { name: s.name, scope: s.scope });
+  if (r.status) settingsUi.mcp.list = r.status.servers;
+  setNote(r.ok ? T('{name} girişi bu bilgisayardan silindi.', { name: s.name }) : r.error, r.ok ? 'ok' : 'err');
+}
+function mcpLoginBox(s, login) {
+  const cancel = el('button', { type: 'button', class: 'btn ghost', text: T('Vazgeç'), onclick: () => { settingsUi.mcpLogin = null; setNote(''); } });
+  if (!login.needClient) {
+    return el('div', { class: 'mcp-login' },
+      el('p', { text: T('Giriş sayfası tarayıcınızda açıldı; orada onay verince burası kendiliğinden güncellenir.') }),
+      el('div', { class: 'links-actions' }, el('a', { class: 'btn', href: login.url, target: '_blank', rel: 'noopener noreferrer', text: T('Sayfa açılmadıysa buradan açın') }), cancel));
+  }
+  const id = sInput(login.clientId);
+  const secret = sInput('', { type: 'password', autocomplete: 'new-password' });
+  return el('div', { class: 'mcp-login' },
+    sField(T('İstemci kimliği (Client ID)'), id),
+    sField(T('İstemci gizli anahtarı (isteğe bağlı)'), secret, T('Yalnızca hizmet verdiyse yazın. Bu bilgisayarda saklanır, ekrana geri gelmez.')),
+    el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('Giriş yap'), onclick: () => mcpSignIn(s, { clientId: id.value.trim(), clientSecret: secret.value.trim() }) }), cancel));
+}
 // Kullanıcının eklediği MCP sunucuları (bkz. src/mcp-sunuculari.js). Kayıt ~/.atolye/baglantilar.json'a gider; ortam
 // değişkeni ve başlık değerleri sunucudan geri gelmez (yalnızca adları). Kapsam: tüm klasörler ya da tek bir klasör.
 function settingsMcp() {
@@ -4191,7 +4598,7 @@ function settingsMcp() {
   }
   const list = settingsUi.mcp.list || [];
   const draft = settingsUi.mcpDraft;
-  const applied = (r) => { if (r.status) settingsUi.mcp.list = r.status.servers; };
+  const applied = (r) => { if (r.status) { settingsUi.mcp.list = r.status.servers; loadLinks(); } };
   const scopeText = (s) => (s.scope ? T('Yalnızca {dir}', { dir: s.scope }) : T('Tüm klasörler'));
   const out = [
     el('p', { class: 'links-intro', text: T('Kendi MCP sunucularınızı ekleyin: araçlarını Atölye\'nin kendi motorunda, GitHub Copilot\'ta ve Motorlar\'dan eklediğiniz motorlarda kullanabilirsiniz. Bir sunucuyu bütün klasörler için ya da yalnızca seçtiğiniz klasör için tanımlayabilirsiniz. Kayıt yalnızca bu bilgisayarda, ~/.atolye/baglantilar.json içinde durur.') }),
@@ -4205,12 +4612,16 @@ function settingsMcp() {
         setNote(r.ok ? (on.checked ? T('{name} açıldı. Yeni oturumlarda kullanılır.', { name: s.name }) : T('{name} kapatıldı.', { name: s.name })) : r.error, r.ok ? 'ok' : 'err');
       };
       const secrets = s.type === 'stdio' ? s.env : s.headers;
+      const login = settingsUi.mcpLogin?.name === s.name && settingsUi.mcpLogin?.scope === s.scope ? settingsUi.mcpLogin : null;
       return el('div', { class: 'command-row' },
         el('label', { class: 'settings-toggle', title: T('Açık') }, on),
         el('div', { class: 'c-main' },
           el('div', { class: 'c-name plain', text: s.name }),
-          el('div', { class: 'c-prompt', text: `${scopeText(s)} · ${s.type} · ${s.type === 'stdio' ? s.command : s.url}${secrets.length ? ` · ${s.type === 'stdio' ? T('ortam') : T('başlıklar')}: ${secrets.join(', ')}` : ''}` })),
+          el('div', { class: 'c-prompt', text: `${scopeText(s)} · ${s.type} · ${s.type === 'stdio' ? s.command : s.url}${secrets.length ? ` · ${s.type === 'stdio' ? T('ortam') : T('başlıklar')}: ${secrets.join(', ')}` : ''}` }),
+          s.oauth?.signedIn ? el('div', { class: 'mcp-signed', text: T('Giriş yapıldı') }) : null,
+          login ? mcpLoginBox(s, login) : null),
         el('div', { class: 'c-actions' },
+          s.oauth && !login ? el('button', { type: 'button', class: 'btn ghost', text: s.oauth.signedIn ? T('Çıkış yap') : T('Giriş yap'), title: T('Hizmetin kendi sayfasında giriş yapılır (OAuth); parolanız Atölye\'ye gelmez'), onclick: () => (s.oauth.signedIn ? mcpSignOut(s) : mcpSignIn(s)) }) : null,
           el('button', { type: 'button', class: 'btn ghost', text: T('Düzenle'), onclick: () => { settingsUi.mcpDraft = { original: { name: s.name, scope: s.scope }, name: s.name, type: s.type === 'stdio' ? 'stdio' : 'http', command: s.command, url: s.url, secrets: '', secretNames: secrets, originalType: s.type === 'stdio' ? 'stdio' : 'http', scope: s.scope, enabled: s.enabled }; setNote(''); } }),
           el('button', { type: 'button', class: 'btn ghost', text: T('Kaldır'), onclick: async () => {
             const r = await sCall('/api/settings/mcp-sunuculari/remove', { name: s.name, scope: s.scope });
@@ -5441,8 +5852,8 @@ const LINKS = {
   },
 };
 LINKS.graylog = {
-  name: 'Graylog Test',
-  urlHint: 'https://graylog-test.sirket.com',
+  name: 'Graylog',
+  urlHint: 'https://graylog.sirket.com',
   noEmail: true,
   steps: () => [
     T("Graylog'u tarayıcıda açın ve ana adresi kopyalayın (ör. https://graylog.sirket.com)."),
@@ -5451,14 +5862,6 @@ LINKS.graylog = {
     SAVE_STEP(),
   ],
   examples: () => T('Örnek: "Graylog\'da son 30 dakikada uygulama-adi için hata kayıtlarını bul ve sebebini özetle".'),
-};
-// Canlı (prod) ortam: aynı adımlar, ayrı adres ve belirteç; araçları graylog_prod_*
-LINKS.graylogprod = {
-  ...LINKS.graylog,
-  name: 'Graylog Prod',
-  urlHint: 'https://graylog.sirket.com',
-  steps: () => [T('Bu, CANLI (prod) ortamın Graylog bağlantısıdır; test ortamı için "Graylog Test" sekmesini kullanın. Yapay zekâ canlı kayıtlara yalnızca okumak için ve siz canlı ortamı sorduğunuzda bakar.'), T('Canlı ortam kayıtları müşteri ya da kişisel bilgi içerebilir ve okunan kayıtlar yapay zekâ hizmetine gönderilir. Kuruluşunuzun bu konudaki kurallarına uyun; mümkünse yalnızca okuma yetkisi olan bir kullanıcının belirtecini kullanın.'), ...LINKS.graylog.steps()],
-  examples: () => T('Örnek: "Graylog prod\'da son 15 dakikada uygulama-adi için hata var mı? Varsa test ortamındakiyle karşılaştır".'),
 };
 // Veritabanları: yalnızca okuma ve yalnızca yerel LLM oturumlarında (bkz. LOCAL_ONLY_TABS); kullanıcı adı ve parola ayrı alanlarda
 LINKS.postgres = {
@@ -5546,7 +5949,139 @@ LINKS.weblogic = {
   ],
   examples: () => T('Örnek: "WebLogic sunucularının durumunu ve sağlıksız uygulama var mı kontrol et".'),
 };
-const links = { status: null, tab: 'jira', result: {} };
+const DB_READ_ONLY = () => T('Atölye yalnızca okuma yapar. Yine de en güvenlisi yalnızca okuma yetkisi olan bir kullanıcıdır; yönetici hesabı kullanmayın. İçerik kişisel bilgi taşıyabileceği için bu bağlantı yalnızca yerel LLM oturumlarında kullanılır.');
+const READ_USER = () => T('Mümkünse yalnızca okuma yetkisi olan bir kullanıcı kullanın; giriş istemeyen kurulumda boş bırakın.');
+LINKS.mongodb = {
+  name: 'MongoDB',
+  urlHint: 'mongodb://db.sirket.com:27017/veritabani',
+  tokenOptional: true,
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: READ_USER,
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('Adresi mongodb://sunucu:27017/veritabani ya da (Atlas) mongodb+srv://kume.xxxx.mongodb.net/veritabani biçiminde yazın. Kullanıcı adı ve parolayı adrese değil aşağıdaki alanlara yazın.'),
+    T('Kullanıcı başka bir veritabanında tanımlıysa adresin sonuna ?authSource=admin, TLS gerekiyorsa ?tls=true ekleyin.'),
+    DB_READ_ONLY(),
+  ],
+  examples: () => T('Örnek: "MongoDB\'de siparisler koleksiyonunun alanlarını göster ve duruma göre kayıt sayısını çıkar".'),
+};
+LINKS.redis = {
+  name: 'Redis',
+  urlHint: 'redis://redis.sirket.com:6379/0',
+  tokenOptional: true,
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: () => T('Redis 6 ve üstünde ACL kullanıcısı; yalnızca parola varsa boş bırakın.'),
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('Adresi redis://sunucu:6379/0 biçiminde yazın; sondaki sayı veritabanı numarasıdır. TLS kullanan sunucuda rediss:// yazın.'),
+    T('Atölye yalnızca anahtar listeleme, okuma ve sunucu durumu komutlarını gönderir. Oturum anahtarları gibi gizli değerler görünebilir; bu yüzden yalnızca yerel LLM oturumlarında kullanılır.'),
+  ],
+  examples: () => T('Örnek: "Redis\'te oturum: ile başlayan kaç anahtar var, bellek kullanımı ne durumda?".'),
+};
+LINKS.kafka = {
+  name: 'Kafka',
+  urlHint: 'kafka1.sirket.com:9092,kafka2.sirket.com:9092',
+  tokenOptional: true,
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: () => T('SASL kullanıcısı; giriş istemeyen kümede boş bırakın.'),
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('Sunucuları virgülle ayırarak yazın: kafka1.sirket.com:9092,kafka2.sirket.com:9092. TLS gerekiyorsa başına kafkas:// ekleyin.'),
+    T('Giriş SCRAM ile yapılıyorsa sonuna ?mechanism=scram-sha-512 (ya da scram-sha-256) ekleyin; yazılmazsa PLAIN kullanılır.'),
+    T('Atölye yalnızca okur: ileti yazmaz, konum (offset) kaydetmez, gerçek tüketici gruplarını etkilemez. İletiler kişisel bilgi taşıyabileceği için yalnızca yerel LLM oturumlarında kullanılır.'),
+  ],
+  examples: () => T('Örnek: "Kafka\'da siparis-olaylari konusunun son 10 iletisini göster ve odeme-servisi grubu geride mi bak".'),
+};
+LINKS.couchbase = {
+  name: 'Couchbase',
+  urlHint: 'http://couchbase.sirket.com:8091',
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: () => T('Mümkünse yalnızca sorgu okuma (Query Select) yetkisi olan bir kullanıcı kullanın.'),
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('Couchbase yönetim adresini yazın (ör. http://couchbase.sirket.com:8091). Atölye sorgu hizmetinin portunu (8093, https için 18093) kendisi bulur; bu port bilgisayarınızdan erişilebilir olmalıdır.'),
+    DB_READ_ONLY(),
+  ],
+  examples: () => T('Örnek: "Couchbase\'de hangi bucket\'lar var? musteri koleksiyonundan 5 örnek kayıt getir".'),
+};
+LINKS.sap = {
+  name: 'SAP',
+  urlHint: 'https://sap.sirket.com:44300?sap-client=100',
+  userLabel: () => T('SAP kullanıcı adı'),
+  userHint: () => T('Yalnızca görüntüleme yetkisi olan bir kullanıcı yeterlidir.'),
+  tokenLabel: () => T('Parola'),
+  steps: () => [
+    T('SAP Gateway (Fiori) adresini yazın: tarayıcıda açtığınız SAP adresinin /sap öncesindeki kısmı. Sistem numarası (client) gerekiyorsa sonuna ?sap-client=100 ekleyin.'),
+    T('SAP tarafında OData hizmetlerinin açık olması ve kullanıcınızın bunları görme yetkisi gerekir; hangi hizmetlerin açık olduğunu SAP yöneticinizden öğrenebilirsiniz.'),
+    DB_READ_ONLY(),
+  ],
+  examples: () => T('Örnek: "SAP\'de satış siparişi hizmetini bul ve bu hafta açılan siparişleri müşteriye göre özetle".'),
+};
+LINKS.xray = {
+  name: 'Xray',
+  urlHint: 'https://xray.cloud.getxray.app',
+  defaultUrl: 'https://xray.cloud.getxray.app',
+  userLabel: () => T('İstemci kimliği (Client ID)'),
+  userHint: () => T('Yalnızca Xray Cloud için; şirket içi Jira kurulumunda boş bırakın.'),
+  tokenLabel: () => T('Gizli anahtar (Client Secret) ya da Jira erişim belirteci'),
+  steps: () => [
+    T('Xray Cloud: adresi olduğu gibi bırakın. Jira → Apps → Xray → API Keys bölümünden bir anahtar oluşturun; istemci kimliğini ve gizli anahtarı aşağıya yazın.'),
+    T('Şirket içi Jira (Data Center): adres yerine Jira adresinizi yazın, istemci kimliğini boş bırakın ve Jira kişisel erişim belirtecinizi yapıştırın.'),
+    SAVE_STEP(),
+  ],
+  examples: () => T('Örnek: "ABC-250 test koşusunda hangi testler kaldı? Hatalarını ve adımlarını özetle".'),
+};
+LINKS.zephyr = {
+  name: 'Zephyr Scale',
+  urlHint: 'https://api.zephyrscale.smartbear.com',
+  defaultUrl: 'https://api.zephyrscale.smartbear.com',
+  noEmail: true,
+  steps: () => [
+    T('Zephyr Scale Cloud: adresi olduğu gibi bırakın. Jira\'da profil resminiz → "Zephyr API keys" sayfasından bir anahtar oluşturun.'),
+    T('Şirket içi Jira (Data Center): adres yerine Jira adresinizi yazın ve Jira kişisel erişim belirtecinizi yapıştırın.'),
+    SAVE_STEP(),
+  ],
+  examples: () => T('Örnek: "ABC projesindeki son test döngüsünde kaç senaryo geçti, kaçı kaldı?".'),
+};
+LINKS.testrail = {
+  name: 'TestRail',
+  urlHint: 'https://sirket.testrail.io',
+  userLabel: () => T('E-posta'),
+  userHint: () => T('TestRail hesabınızın e-postası.'),
+  steps: () => [
+    T('TestRail adresinizi yazın (ör. https://sirket.testrail.io). Yöneticinizin "Administration" → "Site Settings" → "API" bölümünde API erişimini açmış olması gerekir.'),
+    T('Sağ üstteki adınız → "My Settings" → "API Keys" → "Add Key" ile bir anahtar oluşturun ve sayfayı kaydedin.'),
+    SAVE_STEP(),
+  ],
+  examples: () => T('Örnek: "TestRail\'de R45 koşusunda kalan testleri listele ve ilk üçünün adımlarını göster".'),
+};
+LINKS.postman = {
+  name: 'Postman',
+  urlHint: 'https://api.getpostman.com',
+  defaultUrl: 'https://api.getpostman.com',
+  noEmail: true,
+  steps: () => [
+    T('Adresi olduğu gibi bırakın. Postman\'da sağ üstteki profil resmi → "Settings" → "API Keys" → "Generate API Key" deyin.'),
+    T('Atölye koleksiyonlardaki istekleri ve monitör sonuçlarını okur; ortam değişkenlerinin değerlerini, başlık değerlerini ve kimlik bilgilerini göstermez.'),
+    SAVE_STEP(),
+  ],
+  examples: () => T('Örnek: "Postman\'daki Ödeme API koleksiyonunda hangi istekler var, hangilerinin testi yok?".'),
+};
+LINKS.browserstack = {
+  name: 'BrowserStack',
+  urlHint: 'https://api.browserstack.com',
+  defaultUrl: 'https://api.browserstack.com',
+  userLabel: () => T('Kullanıcı adı'),
+  userHint: () => T('BrowserStack "Access Key" bölümünde görünen kullanıcı adı (e-posta değil).'),
+  tokenLabel: () => T('Erişim anahtarı (Access Key)'),
+  steps: () => [
+    T('Adresi olduğu gibi bırakın. BrowserStack\'te Automate sayfasını açın; "Access Key" bölümündeki kullanıcı adını ve erişim anahtarını kopyalayın.'),
+    T('"Kaydet ve sına" deyin.'),
+  ],
+  examples: () => T('Örnek: "BrowserStack\'teki son koşuda hangi cihazlarda test kaldı ve sebebi ne?".'),
+};
+const NEW_LINK = '+'; // açık form yeni kayıt için (kayıt kimlikleri harf ve rakamdan oluşur)
+const links = { status: null, tab: 'jira', result: {}, edit: null };
 // Kayıtlı parola/anahtar alanda nokta nokta görünür; gerçek değer tarayıcıya hiç gelmez. Alan değiştirilmeden
 // bırakılırsa sunucuya boş gönderilir ve kayıtlı değer korunur.
 const SAVED_SECRET = '\u2022'.repeat(12);
@@ -5571,14 +6106,14 @@ const ROLES = {
   analist: {
     name: () => T('Analist'),
     work: 'ask',
-    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 's3', 'tarayici', 'chrome', 'fikirhane', 'repo'],
+    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'reportportal', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'testotomasyon', 's3', 'tarayici', 'chrome', 'fikirhane', 'repo'],
     emptyProject: 'analistProject',
     emptyGeneral: 'analistGeneral',
   },
   gelistirici: {
     name: () => T('Geliştirici'),
     work: 'agent',
-    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'graylogprod', 'reportportal', 'testotomasyon', 'jenkins', 'fortify', 'sonarqube', 'weblogic', 's3', 'tarayici', 'chrome', 'fikirhane', 'tomcat', 'repo'],
+    tabs: ['jira', 'confluence', 'bitbucket', 'graylog', 'reportportal', 'xray', 'zephyr', 'testrail', 'postman', 'browserstack', 'testotomasyon', 'jenkins', 'fortify', 'sonarqube', 'weblogic', 's3', 'tarayici', 'chrome', 'fikirhane', 'tomcat', 'repo'],
     emptyProject: 'project',
     emptyGeneral: 'general',
   },
@@ -5591,13 +6126,22 @@ ROLES.sahip = { ...ROLES.analist, name: () => T('Proje Sahibi') };
 ROLES.test = { ...ROLES.analist, name: () => T('Test') };
 state.role = 'analist';
 function currentRole() { return ROLES[state.role] || ROLES.analist; }
-// Outlook, Teams, Tempo ve veritabanları (Oracle, PostgreSQL) her modda ama yalnızca yerel LLM oturumunda vardır
+// Outlook, Teams, Tempo, veritabanları ve veri kaynakları (Oracle, PostgreSQL, MongoDB, Redis, Kafka, Couchbase) ve SAP her modda ama yalnızca yerel LLM oturumunda vardır
 // (e-postalar, mesajlar, iş kayıtları ve sorgu sonuçları yalnızca yerel modele okutulur). Tempo Jira'nın hemen arkasında
 // listelenir; diğerleri tarayıcıdan önce.
-const LOCAL_ONLY_TABS = ['outlook', 'teams', 'oracle', 'postgres'];
+const LOCAL_ONLY_TABS = ['outlook', 'teams', 'oracle', 'postgres', 'mongodb', 'redis', 'kafka', 'couchbase', 'sap'];
 const withJiraTempo = (tabs) => { const at = tabs.indexOf('jira'); return at < 0 ? [...tabs, 'tempo'] : [...tabs.slice(0, at + 1), 'tempo', ...tabs.slice(at + 1)]; };
 const withOutlook = (tabs) => { const at = tabs.indexOf('tarayici'); return at < 0 ? [...tabs, ...LOCAL_ONLY_TABS] : [...tabs.slice(0, at), ...LOCAL_ONLY_TABS, ...tabs.slice(at)]; };
-const roleTabs = () => (currentEngine() === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs);
+// Kullanıcının kılavuzla eklediği API'ler her modda vardır; "yalnızca yerel model" işaretli olan yalnızca yerel oturumda
+const API_NEW = 'api-yeni'; // API ekleme ekranı (bir bağlantı değil)
+// MCP sunucularından tek klasöre özel olan yalnızca o klasörün oturumlarında seçilebilir; aynı adlı genel sunucunun önüne geçer
+const sameFolder = (a, b) => String(a || '').replace(/[\\/]+$/, '').toLowerCase() === String(b || '').replace(/[\\/]+$/, '').toLowerCase();
+const mcpTabs = () => {
+  const here = (links.status?.mcps || []).filter((m) => !m.scope || sameFolder(m.scope, state.cwd));
+  return here.filter((m) => m.scope || !here.some((x) => x.scope && x.name === m.name)).map((m) => m.link);
+};
+const apiTabs = (engine) => [...(links.status?.apis || []).filter((a) => engine === 'yerel' || !a.localOnly).map((a) => a.link), ...mcpTabs()];
+const roleTabs = () => [...(currentEngine() === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs), ...apiTabs(currentEngine())];
 function applyRole() {
   const sel = $('#roleSelect');
   sel.replaceChildren(...['analist', 'sahip', 'test', 'gelistirici'].filter((id) => ROLES[id]).map((id) => el('option', { value: id, text: ROLES[id].name() })));
@@ -5622,7 +6166,7 @@ $('#roleSelect').addEventListener('change', () => {
 // Bağlantılar oturum açılırken yüklenir. Bağlantı sonradan kurulduysa, oturum eski bir sürümle açıldıysa ya da
 // araç sunucusu başlatılamadıysa yapay zekâ "araç tanımlı değil" der; bunu kullanıcıya önceden ve sebebiyle söyleriz.
 state.mcpServers = null; // Claude Code'un bildirdiği { sunucu adı: durum } (Copilot bildirmez)
-const linkServer = (link) => (LINKS[link]?.custom ? link : 'atolye');
+const linkServer = (link) => LINKS[link]?.server || (LINKS[link]?.custom ? link : 'atolye');
 const linkWarned = new Set();
 function warnIfLinkUnavailable() { activeLinks.forEach(warnOneLink); }
 function warnOneLink(activeLink) {
@@ -5633,7 +6177,7 @@ function warnOneLink(activeLink) {
   let text = '';
   if (currentEngine() === 'copilot') {
     // Copilot hangi araçların yüklendiğini bildirmez; veri bağlantılarında Atölye REST ile getirir, tarayıcıda getiremez
-    if (LINKS[activeLink].custom && links.status?.services?.tarayici?.library) text = T('Copilot\'ta tarayıcı araçları kuruluş politikasıyla kapalı olabilir. Bu durumda Copilot, bağlantı kurulurken yüklenen Playwright\'ı bir betikle kullanır; yeni bir şey kurması gerekmez.');
+    if (LINKS[activeLink].custom && !LINKS[activeLink].mcp && links.status?.services?.tarayici?.library) text = T('Copilot\'ta tarayıcı araçları kuruluş politikasıyla kapalı olabilir. Bu durumda Copilot, bağlantı kurulurken yüklenen Playwright\'ı bir betikle kullanır; yeni bir şey kurması gerekmez.');
     else if (LINKS[activeLink].custom) text = T('{name} bağlantısı yapay zekânın kendi aracıyla çalışır. Kuruluşunuzun Copilot politikası üçüncü taraf araçları kapatmışsa Copilot bunu kullanamaz; bu durumda sağ üstten bir yerel modeli seçip yeni bir oturum açın.', { name });
   } else if (state.mcpServers) {
     const status = state.mcpServers[linkServer(activeLink)];
@@ -5659,11 +6203,20 @@ const LINK_TOOLS = {
   confluence: 'confluence_search, confluence_get_page, confluence_list_attachments, confluence_get_attachment, confluence_create_page, confluence_update_page, confluence_copy_page',
   bitbucket: 'bitbucket_list_repos, bitbucket_my_review_prs, bitbucket_list_pull_requests, bitbucket_get_pull_request, bitbucket_pr_build_status, bitbucket_get_file, bitbucket_list_branches, bitbucket_create_branch, bitbucket_delete_branch',
   graylog: 'graylog_search, graylog_list_streams',
-  graylogprod: 'graylog_prod_search, graylog_prod_list_streams',
   jenkins: 'jenkins_list_jobs, jenkins_get_build, jenkins_get_console, jenkins_trigger_build',
   fortify: 'fortify_list_versions, fortify_list_issues, fortify_get_issue',
   oracle: 'oracle_list_tables, oracle_describe_table, oracle_query',
   postgres: 'postgres_list_tables, postgres_describe_table, postgres_query',
+  mongodb: 'mongodb_list_collections, mongodb_describe, mongodb_find, mongodb_aggregate',
+  redis: 'redis_scan, redis_get, redis_info',
+  kafka: 'kafka_list_topics, kafka_describe_topic, kafka_read_messages, kafka_list_groups, kafka_group_lag',
+  couchbase: 'couchbase_list_keyspaces, couchbase_query',
+  sap: 'sap_list_services, sap_describe_service, sap_query',
+  xray: 'xray_get_test, xray_execution_results, xray_plan_tests',
+  zephyr: 'zephyr_list_cases, zephyr_get_case, zephyr_list_cycles, zephyr_cycle_results',
+  testrail: 'testrail_list_projects, testrail_list_cases, testrail_get_case, testrail_list_runs, testrail_run_tests',
+  postman: 'postman_list_collections, postman_get_collection, postman_list_environments, postman_list_monitors, postman_get_monitor',
+  browserstack: 'browserstack_list_builds, browserstack_list_sessions, browserstack_get_session',
   outlook: 'outlook_search_mail, outlook_get_mail, outlook_list_folders, outlook_list_events',
   reportportal: 'reportportal_list_projects, reportportal_list_launches, reportportal_get_launch, reportportal_list_items, reportportal_get_logs',
   sonarqube: 'sonarqube_list_projects, sonarqube_quality_gate, sonarqube_measures, sonarqube_list_issues, sonarqube_list_hotspots',
@@ -5739,6 +6292,13 @@ function withLinkHint(text) {
   // Birden fazla bağlantı: her birinin notu eklenir ve yapay zekâdan sonuçları birleştirmesi istenir
   return `${text}\n\n${T('(Bu soruda {n} bağlantı birlikte seçili: {names}. Gerekiyorsa hepsinden veri topla, sonuçları bağlantılar arasında ilişkilendir ve tek bir özet hâlinde sun.)', { n: activeLinks.length, names: linkNames(activeLinks) })}\n${activeLinks.map((id) => withOneLinkHint('', id).trim()).join('\n')}`;
 }
+// Türün birden çok bağlantısı varsa yapay zekâya adları ve hangisinin canlı olduğu söylenir (araçlar "baglanti" alanı ister)
+function recordsHint(id) {
+  if (LINKS[id]?.api) return ` ${T('(API\'nin adı: "{name}"; araçlarda "baglanti" alanına bunu yaz. Önce api_islemler ile uygun işlemi bul, sonra çalıştır.)', { name: LINKS[id].name })}`;
+  const list = (links.status?.services?.[id]?.items || []).filter((r) => r.connected);
+  if (list.length < 2) return '';
+  return ` ${T('(Kayıtlı bağlantılar: {list}. Hangisi olduğu sorudan anlaşılmıyorsa tahmin etme, sor; canlı ortama yalnızca açıkça istendiyse bak.)', { list: list.map((r) => (r.prod ? T('{name} [canlı]', { name: r.name }) : r.name)).join(', ') })}`;
+}
 /**
  * engine ve all: notun yazıldığı oturumun motoru ve birlikte seçili bağlantılar. Verilmezse açık oturumunki geçerlidir;
  * iş ve akış adımı kaydedilirken o işin/adımın kendi motoru ve bağlantıları verilir (bkz. jobLinkHint).
@@ -5760,15 +6320,20 @@ function withOneLinkHint(text, activeLink, { engine = currentEngine(), all = act
   if (activeLink === 'tarayici' && engine === 'copilot' && br?.library) {
     return `${text}\n\n${T('(Tarayıcı araçları (browser_navigate vb.) bu oturumda varsa onları kullan. Yoksa yeni bir kütüphane KURMA: Playwright bu bilgisayarda kurulu. Bir Node.js betiği yazıp çalıştır; kütüphane: require("{library}"), tarayıcı: chromium.launch({ channel: "{channel}", headless: {headless} }). Ekran görüntülerini çalışma klasörüne kaydet ve ne gördüğünü anlat.)', { library: br.library.replace(/\\/g, '/'), channel: br.browser, headless: String(Boolean(br.headless)) })}${fk}`;
   }
+  if (LINKS[activeLink].mcp) return `${text}\n\n${T('("{name}" MCP sunucusunun araçlarını kullan; araç adlarında "{name}" geçer.)', { name: LINKS[activeLink].name })}`;
   const tc = activeLink === 'tomcat' ? ` ${tomcatHint()}` : activeLink === 'tempo' ? ` ${tempoHint()}` : '';
-  return `${text}\n\n${T('({name} bağlantısını kullan; araçlar: {tools})', { name: LINKS[activeLink].name, tools: LINK_TOOLS[activeLink] })}${tc}${fk}`;
+  return `${text}\n\n${T('({name} bağlantısını kullan; araçlar: {tools})', { name: LINKS[activeLink].name, tools: LINK_TOOLS[activeLink] })}${recordsHint(activeLink)}${tc}${fk}`;
 }
 const linksDlg = $('#linksDialog');
 
 async function loadLinks() {
   links.status = await fetch('/api/integrations').then((r) => r.json()).catch(() => null);
+  registerApis();
   renderLinksBadge();
   renderLinkSelect();
+  // Kayıt eklenip silinince araçların alanları ("baglanti") değişir: işlem listesi yeniden okunur
+  for (const id of Object.keys(fetchTools)) delete fetchTools[id];
+  activeLinks.forEach(loadFetchTools);
 }
 // Üst çubuktaki sayı: bu modda görünen bağlantılardan kaçının kurulu olduğu
 function renderLinksBadge() {
@@ -5781,24 +6346,35 @@ function renderLinksBadge() {
 // ---------- Solda gruplu liste: Bağlantılar ve Ayarlar pencerelerinin ortak parçası ----------
 // Gruplu, aranabilir ve ok tuşlarıyla gezilen liste, dar ekrandaki açılır kutu ve sağdaki bölüm başlığı iki pencerede
 // aynıdır. groups: [[grup adı, [kimlik…]]…]. state(id): true / false = durum noktası, null = noktasız satır (yeri
-// korunur); state hiç verilmezse listede nokta olmaz.
-function drawRail({ nav, jump, groups, filter, current, name, state, select, empty }) {
+// korunur); state hiç verilmezse listede nokta olmaz. open (Set) verilirse grup başlıkları açılıp kapanan düğme olur:
+// kapalı grubun satırları çizilmez, arama yapılırken eşleşen gruplar açık görünür.
+function drawRail({ nav, jump, groups, filter, current, name, state, select, empty, open = null }) {
   const q = filter.trim().toLocaleLowerCase('tr');
   const hit = (s) => s.toLocaleLowerCase('tr').includes(q);
   // Arama satır adında ve grup adında yapılır ("veri" yazınca Oracle ve PostgreSQL çıkar)
   const shown = groups.map(([group, ids]) => [group, !q || hit(group) ? ids : ids.filter((id) => hit(name(id)))]).filter(([, ids]) => ids.length);
   // Liste her çizimde yenilenir: kaydırma yeri ve klavye odağı korunur
   const top = nav.scrollTop;
-  const focused = nav.contains(document.activeElement) ? document.activeElement.dataset.link : null;
+  const active = nav.contains(document.activeElement) ? document.activeElement.dataset : {};
+  const groupToggle = (group, ids) => {
+    const expanded = Boolean(q) || open.has(group);
+    const stateful = state ? ids.filter((id) => state(id) !== null) : [];
+    const n = stateful.filter(state).length;
+    return el('button', { class: 'links-group-name links-group-toggle', type: 'button', 'data-group': group, 'aria-expanded': String(expanded), disabled: Boolean(q),
+      onclick: () => { if (open.has(group)) open.delete(group); else open.add(group); drawRail({ nav, jump, groups, filter, current, name, state, select, empty, open }); } },
+    el('span', { class: 'links-chevron', 'aria-hidden': 'true' }), el('span', { class: 'links-item-name', text: group }),
+    n ? el('span', { class: 'links-group-count', text: String(n), title: T('{n} kurulu', { n }) }) : null);
+  };
   nav.replaceChildren(...(shown.length ? shown.map(([group, ids]) => el('div', { class: 'links-group', role: 'group', 'aria-label': group },
-    el('div', { class: 'links-group-name', text: group }),
-    ...ids.map((id) => {
+    open ? groupToggle(group, ids) : el('div', { class: 'links-group-name', text: group }),
+    ...(open && !q && !open.has(group) ? [] : ids).map((id) => {
       const on = state ? state(id) : null;
       return el('button', { class: 'links-item', type: 'button', 'data-link': id, 'aria-current': id === current ? 'true' : null, title: on === null ? null : `${name(id)}: ${on ? T('Kurulu') : T('Kurulmadı')}`, onclick: () => select(id) },
         state ? el('span', { class: `links-dot${on ? ' on' : on === null ? ' none' : ''}` }) : null, el('span', { class: 'links-item-name', text: name(id) }));
     }))) : [el('div', { class: 'links-empty', text: empty })]));
   nav.scrollTop = top;
-  if (focused) nav.querySelector(`[data-link="${focused}"]`)?.focus();
+  const again = active.link ? [...nav.querySelectorAll('[data-link]')].find((x) => x.dataset.link === active.link) : active.group ? [...nav.querySelectorAll('[data-group]')].find((x) => x.dataset.group === active.group) : null;
+  again?.focus();
   // Dar ekranda liste yerine açılır kutu
   jump.replaceChildren(...groups.map(([group, ids]) => el('optgroup', { label: group }, ...ids.map((id) => {
     const on = state ? state(id) : null;
@@ -5813,20 +6389,24 @@ function drawRailHead(head, { group, title, state = null }) {
     state === null ? null : el('span', { class: `links-pill${state ? ' on' : ''}`, text: state ? T('Kurulu') : T('Kurulmadı') }),
   ].filter(Boolean));
 }
+const ROWS = '.links-item, .links-group-toggle:not(:disabled)'; // ok tuşlarıyla gezilen satırlar
 // Arama kutusu, liste ve açılır kutunun olayları. draw yalnızca listeyi yeniden çizer; select bölümü açar.
 function wireRail({ filter, nav, jump, setFilter, draw, select }) {
   filter.addEventListener('input', () => { setFilter(filter.value); draw(); });
   filter.addEventListener('keydown', (e) => {
     const first = nav.querySelector('.links-item');
     if (e.key === 'Escape' && filter.value) { e.preventDefault(); filter.value = ''; setFilter(''); draw(); }
-    else if (e.key === 'ArrowDown' && first) { e.preventDefault(); first.focus(); }
+    else if (e.key === 'ArrowDown' && nav.querySelector(ROWS)) { e.preventDefault(); nav.querySelector(ROWS).focus(); }
     else if (e.key === 'Enter' && first) { e.preventDefault(); select(first.dataset.link); }
   });
   // Listede ok tuşlarıyla gezilir; Enter ya da boşluk seçer
   nav.addEventListener('keydown', (e) => {
-    const items = [...nav.querySelectorAll('.links-item')];
+    const items = [...nav.querySelectorAll(ROWS)];
     const at = items.indexOf(document.activeElement);
     if (at < 0) return;
+    // Grup başlığında sağ ok açar, sol ok kapatır
+    const expanded = items[at].getAttribute('aria-expanded');
+    if ((e.key === 'ArrowRight' && expanded === 'false') || (e.key === 'ArrowLeft' && expanded === 'true')) { e.preventDefault(); items[at].click(); return; }
     const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null;
     if (to === null) return;
     e.preventDefault();
@@ -5843,30 +6423,37 @@ function wireRail({ filter, nav, jump, setFilter, draw, select }) {
 const LINK_GROUPS = [
   [() => T('İş ve doküman'), ['jira', 'tempo', 'confluence']],
   [() => T('Kod ve kalite'), ['bitbucket', 'jenkins', 'fortify', 'sonarqube']],
-  [() => T('Kayıt ve sunucu'), ['graylog', 'graylogprod', 'weblogic', 'tomcat']],
-  [() => T('Veritabanı'), ['oracle', 'postgres']],
+  [() => T('Kayıt ve sunucu'), ['graylog', 'weblogic', 'tomcat']],
+  [() => T('Veritabanı ve veri akışı'), ['oracle', 'postgres', 'mongodb', 'couchbase', 'redis', 'kafka']],
+  [() => T('ERP ve CRM'), ['sap']],
   [() => T('Dosya depolama'), ['s3']],
-  [() => T('Test'), ['reportportal', 'testotomasyon', 'tarayici', 'chrome', 'fikirhane']],
+  [() => T('Test'), ['xray', 'zephyr', 'testrail', 'reportportal', 'postman', 'browserstack', 'testotomasyon', 'tarayici', 'chrome', 'fikirhane']],
   [() => T('İletişim'), ['outlook', 'teams']],
   [() => T('Bu bilgisayar'), ['repo']],
 ];
 links.filter = '';
-const linkName = (id) => (id === 'repo' ? T('İlk repom') : LINKS[id].name);
+links.open = new Set(); // açık grup başlıkları; pencere her açıldığında hepsi kapalı başlar
+const linkName = (id) => (id === API_NEW ? T('API ya da MCP ekle') : id === 'repo' ? T('İlk repom') : LINKS[id].name);
 // Kurulu mu? "İlk repom" bir bağlantı değil, işlemdir: durumu yoktur (null)
 function linkState(id) {
-  if (id === 'repo') return null;
+  if (id === 'repo' || id === API_NEW) return null;
   return Boolean(links.status?.services?.[id]?.connected);
 }
 // Bu modda görünen bağlantılar
-const visibleLinks = () => roleTabs().filter((id) => id === 'repo' || LINKS[id]);
+// API'ler listede motordan bağımsız durur: yalnızca yerel modele açık olan da her zaman düzenlenebilsin
+const visibleLinks = () => [...new Set([...roleTabs(), ...apiTabs('yerel'), ...(links.status?.mcps || []).map((m) => m.link), API_NEW])].filter((id) => id === 'repo' || id === API_NEW || LINKS[id]);
 function linkGroups() {
   const visible = visibleLinks();
-  const groups = LINK_GROUPS.map(([name, ids]) => [name(), ids.filter((id) => visible.includes(id))]);
-  const rest = visible.filter((id) => !LINK_GROUPS.some(([, ids]) => ids.includes(id)));
+  const mine = visible.filter((id) => LINKS[id]?.api || LINKS[id]?.mcp);
+  const groups = [[T('API ve MCP'), mine], ...LINK_GROUPS.map(([name, ids]) => [name(), ids.filter((id) => visible.includes(id))])];
+  const rest = visible.filter((id) => id !== API_NEW && !mine.includes(id) && !LINK_GROUPS.some(([, ids]) => ids.includes(id)));
   if (rest.length) groups.push([T('Diğer'), rest]);
   return groups.filter(([, ids]) => ids.length);
 }
 function selectLink(id) {
+  // Ekleme ekranından gelinen yeni kayıt listede görünsün
+  if (links.tab === API_NEW && (LINKS[id]?.api || LINKS[id]?.mcp)) links.open.add(T('API ve MCP'));
+  if (links.tab !== id) { links.edit = null; apiUi.edit = ''; apiUi.update = ''; mcpUi.edit = ''; mcpUi.errors = []; if (!apiUi.busy) apiUi.errors = []; }
   links.tab = id;
   renderLinks();
   $('#linksBody').scrollTop = 0;
@@ -5875,14 +6462,19 @@ function selectLink(id) {
 function renderLinksNav() {
   const groups = linkGroups();
   drawRail({ nav: $('#linksTabs'), jump: $('#linksJump'), groups, filter: links.filter, current: links.tab,
-    name: linkName, state: linkState, select: selectLink, empty: T('Eşleşen bağlantı yok.') });
+    name: linkName, state: linkState, select: selectLink, empty: T('Eşleşen bağlantı yok.'), open: links.open });
+  // Dar ekranda liste yerine açılır kutu görünür: ekleme orada da ilk seçenek
+  $('#linksJump').prepend(el('option', { value: API_NEW, text: T('+ API ya da MCP ekle') }));
+  $('#linksJump').value = links.tab;
+  $('#linksAddApi').setAttribute('aria-current', String(links.tab === API_NEW));
   const stateful = groups.flatMap(([, ids]) => ids).filter((id) => linkState(id) !== null);
   $('#linksSummary').textContent = T('{n} / {total} kurulu', { n: stateful.filter(linkState).length, total: stateful.length });
 }
 function renderLinksHead() {
   const id = links.tab;
-  drawRailHead($('#linksHead'), { group: linkGroups().find(([, ids]) => ids.includes(id))?.[0], title: linkName(id), state: linkState(id) });
+  drawRailHead($('#linksHead'), { group: id === API_NEW ? T('API ve MCP') : linkGroups().find(([, ids]) => ids.includes(id))?.[0], title: linkName(id), state: linkState(id) });
 }
+$('#linksAddApi').onclick = () => selectLink(API_NEW);
 wireRail({ filter: $('#linksFilter'), nav: $('#linksTabs'), jump: $('#linksJump'), setFilter: (v) => { links.filter = v; }, draw: renderLinksNav, select: selectLink });
 
 function renderLinks() {
@@ -5890,6 +6482,9 @@ function renderLinks() {
   if (!visibleLinks().includes(links.tab)) links.tab = visibleLinks()[0];
   renderLinksNav();
   renderLinksHead();
+  if (links.tab === API_NEW) return renderAddTab();
+  if (LINKS[links.tab].mcp) return renderMcpTab(links.tab);
+  if (LINKS[links.tab].api) return renderApiTab(links.tab);
   if (links.tab === 'repo') return renderRepoTab();
   if (links.tab === 'tarayici') return renderBrowserTab();
   if (links.tab === 'fikirhane') return renderFikirhaneTab();
@@ -5903,70 +6498,120 @@ function renderLinks() {
 
   const id = links.tab;
   const def = LINKS[id];
-  const cur = services[id] || {};
-  const url = el('input', { type: 'url', value: cur.url || '', placeholder: def.urlHint, spellcheck: 'false', autocomplete: 'off' });
-  const email = el('input', { type: def.userLabel ? 'text' : 'email', value: cur.email || '', placeholder: def.userLabel ? '' : T('yalnızca Cloud (atlassian.net / bitbucket.org) için'), autocomplete: 'off', spellcheck: 'false' });
-  const token = secretInput(cur.hasToken, T('API anahtarını yapıştırın'));
-  // Oracle: değişiklik yapan ifadelere izin (oracle_execute); kapalıyken bağlantı yalnızca okur
-  const dbWrite = id === 'oracle' ? el('input', { type: 'checkbox', checked: Boolean(cur.write) }) : null;
-  const result = el('div', { class: 'links-result' });
-  const show = (r) => {
-    links.result[id] = r;
-    result.hidden = !r;
-    if (!r) return;
-    result.className = `links-result ${r.ok ? 'ok' : r.pending ? '' : 'err'}`;
-    result.textContent = r.pending ? T('Bağlantı sınanıyor…')
+  // Aynı türden birden çok bağlantı eklenebilir (bkz. src/ornekler.js): üstte kayıtların listesi, altta "+ Yeni ekle".
+  // links.edit: açık formun kaydı (kimliği ya da NEW_LINK); hiç kayıt yoksa form kendiliğinden açıktır.
+  const items = services[id]?.items || [];
+  let editing = links.edit?.service === id ? links.edit.id : null;
+  if (editing !== null && editing !== NEW_LINK && !items.some((r) => r.id === editing)) editing = null;
+  if (editing === null && !items.length) editing = NEW_LINK;
+  const resultKey = (rec) => `${id}|${rec}`;
+  const open = (rec) => { links.edit = rec === null ? null : { service: id, id: rec }; renderLinks(); };
+  const resultBox = (rec) => {
+    const r = links.result[resultKey(rec)];
+    const box = el('div', { class: `links-result ${r?.ok ? 'ok' : r?.pending ? '' : 'err'}` });
+    box.hidden = !r;
+    if (!r) return box;
+    box.textContent = r.pending ? T('Bağlantı sınanıyor…')
       : r.ok ? T('Bağlantı başarılı: {user} olarak giriş yapıldı.', { user: r.user })
         : T('Bağlanılamadı: {error}', { error: r.error });
-    if (!r.ok && !r.pending) result.append(el('div', {}, askErrorButton(T('{name} bağlantısını kurma', { name: def.name }), r.error)));
+    if (!r.ok && !r.pending) box.append(el('div', {}, askErrorButton(T('{name} bağlantısını kurma', { name: def.name }), r.error)));
+    return box;
   };
-  const runTest = async () => {
-    show({ pending: true });
-    const r = await fetch(`/api/integrations/${id}/test?lang=${getLang()}`, { method: 'POST' }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-    links.result[id] = r;
-    if (links.tab === id) renderLinks(); // nokta ve düğmeler güncellensin
+  const runTest = async (rec) => {
+    links.result[resultKey(rec)] = { pending: true };
+    if (links.tab === id) renderLinks();
+    const r = await fetch(`/api/integrations/${id}/test?id=${encodeURIComponent(rec)}&lang=${getLang()}`, { method: 'POST' }).then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
+    links.result[resultKey(rec)] = r;
+    // Sınama sürerken kullanıcı başka bir form açtıysa yazdıkları silinmesin
+    if (links.tab === id && links.edit?.service !== id) renderLinks();
+    return r;
   };
-  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet ve sına'), onclick: async () => {
-    saveBtn.disabled = true;
-    try {
-      const res = await fetch(`/api/integrations/${id}?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: url.value, email: email.value, token: secretValue(token), ...(dbWrite ? { write: dbWrite.checked } : {}) }) });
-      const data = await res.json();
-      if (!res.ok) return show({ ok: false, error: data.error });
-      await loadLinks();
-      await runTest();
-    } catch (e) { show({ ok: false, error: e.message }); // sunucuya ulaşılamadı: sessizce geçilmesin
-    } finally { saveBtn.disabled = false; }
-  } });
-  const removeBtn = el('button', { class: 'btn ghost', type: 'button', text: T('Bağlantıyı kaldır'), onclick: async () => {
-    if (!confirm(T('{name} bağlantısı ve kayıtlı API anahtarı silinsin mi?', { name: def.name }))) return;
-    await fetch(`/api/integrations/${id}`, { method: 'DELETE' });
-    links.result[id] = null;
+  const removeRecord = async (r) => {
+    if (!confirm(T('{name} bağlantısı ve kayıtlı API anahtarı silinsin mi?', { name: `${def.name} ${r.name}` }))) return;
+    await fetch(`/api/integrations/${id}?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+    delete links.result[resultKey(r.id)];
+    links.edit = null;
     await loadLinks();
     renderLinks();
-  } });
+  };
+  const list = items.length ? el('div', { class: 'link-records' }, ...items.map((r) => el('div', { class: `link-record${editing === r.id ? ' editing' : ''}` },
+    el('div', { class: 'link-record-main' },
+      el('div', { class: 'link-record-name' }, el('span', { class: `links-dot${r.connected ? ' on' : ''}` }), el('strong', { text: r.name }), r.prod ? el('span', { class: 'link-prod', text: T('CANLI') }) : null),
+      el('div', { class: 'link-record-url', text: r.url || '—', title: r.url })),
+    // Form açıkken satır düğmeleri gizlenir: yazılanlar yeniden çizimde kaybolmasın
+    editing === null ? el('div', { class: 'link-record-actions' },
+      r.connected ? el('button', { class: 'btn ghost', type: 'button', text: T('Sına'), disabled: Boolean(links.result[resultKey(r.id)]?.pending), 'aria-label': `${T('Sına')}: ${r.name}`, onclick: () => runTest(r.id) }) : null,
+      el('button', { class: 'btn ghost', type: 'button', text: T('Düzenle'), 'aria-label': `${T('Düzenle')}: ${r.name}`, onclick: () => open(r.id) }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Kaldır'), 'aria-label': `${T('Kaldır')}: ${r.name}`, onclick: () => removeRecord(r) })) : null,
+    editing === null ? resultBox(r.id) : null))) : null;
 
-  const steps = el('ol', { class: 'links-steps' }, ...def.steps().map((s) => (Array.isArray(s)
-    ? el('li', {}, el('span', { text: `${s[0]} ` }), el('a', { href: s[1], target: '_blank', rel: 'noopener noreferrer', text: s[1] }))
-    : el('li', { text: s }))));
-  $('#linksBody').replaceChildren(...[
-    steps,
-    el('label', { class: 'links-field' }, el('span', { text: T('Adres') }), url),
-    def.noEmail ? null : el('label', { class: 'links-field' }, el('span', { text: def.userLabel ? def.userLabel() : T('E-posta') }), email, el('small', { text: def.userHint ? def.userHint() : T('Şirket içi kurulumda (kişisel erişim belirteci) boş bırakın.') })),
-    el('label', { class: 'links-field' }, el('span', { text: def.tokenLabel ? def.tokenLabel() : T('API anahtarı') }), token,
-      links.status?.files ? savedWhere(T('Kayıt yeri: {claude} ve {copilot}', links.status.files)) : null),
-    dbWrite ? el('label', { class: 'links-field' },
-      el('span', {}, dbWrite, el('span', { text: ` ${T('Değişiklik yapan ifadelere izin ver')}` })),
-      el('small', { text: T('Açıkken yapay zekâ INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, FLASHBACK gibi ifadeleri ve PL/SQL bloklarını da çalıştırabilir. Her ifade çalışmadan önce size gösterilir ve onayınız istenir ("hep izin ver" yoktur; izinleri atlama kipinde de sorulur); yalnızca Agent kipinde çalışır, zamanlanmış işlerde çalışmaz. Onayladığınız ifade kalıcıdır (commit edilir), geri alınamaz. Canlı (üretim) veritabanında açmayın. Seçenek "Kaydet ve sına" ile kaydedilir.') })) : null,
-    el('div', { class: 'links-actions' }, saveBtn,
-      cur.connected ? el('button', { class: 'btn', type: 'button', text: T('Bağlantıyı sına'), onclick: runTest }) : null,
-      cur.hasToken || cur.url ? removeBtn : null,
-      helpButton(id)),
-    result,
+  const needsClient = id === 'oracle' && (oracleClientUi.active || Object.entries(links.result).some(([k, r]) => k.startsWith('oracle|') && r?.needsClient));
+  const retest = () => { const failed = items.find((r) => links.result[resultKey(r.id)]?.needsClient) || items[0]; if (failed) runTest(failed.id); };
+  // MongoDB / Kafka: sürücü pakette gelmez; inmemişse kutusu en üstte durur
+  const driver = ['mongodb', 'kafka'].includes(id) ? driverBox(id, () => { if (links.edit === null) items.filter((r) => r.connected).forEach((r) => runTest(r.id)); }) : null;
+  const body = [driver, list];
+  if (editing === null) {
+    body.push(
+      el('div', { class: 'links-actions' }, el('button', { class: 'btn', type: 'button', text: T('+ Yeni ekle'), onclick: () => open(NEW_LINK) }), helpButton(id)),
+      items.length > 1 ? el('p', { class: 'links-intro', text: T('Sorunuzda bağlantının adını geçirin (ör. "{name}"); hangisi olduğu belli değilse yapay zekâ size sorar.', { name: items[1].name }) }) : null,
+    );
+  } else {
+    const cur = items.find((r) => r.id === editing) || {};
+    const isNew = editing === NEW_LINK;
+    const name = el('input', { type: 'text', value: cur.name || '', placeholder: T('ör. Test, Prod, Raporlama'), maxlength: '40', spellcheck: 'false', autocomplete: 'off' });
+    const prod = el('input', { type: 'checkbox', checked: Boolean(cur.prod) });
+    const url = el('input', { type: 'text', inputmode: 'url', value: cur.url || (isNew ? def.defaultUrl || '' : ''), placeholder: def.urlHint, spellcheck: 'false', autocomplete: 'off' });
+    const email = el('input', { type: def.userLabel ? 'text' : 'email', value: cur.email || '', placeholder: def.userLabel ? '' : T('yalnızca Cloud (atlassian.net / bitbucket.org) için'), autocomplete: 'off', spellcheck: 'false' });
+    const token = secretInput(cur.hasToken, def.tokenOptional ? T('Gerekmiyorsa boş bırakın') : T('API anahtarını yapıştırın'));
+    // Oracle: değişiklik yapan ifadelere izin (oracle_execute); kapalıyken bağlantı yalnızca okur
+    const dbWrite = id === 'oracle' ? el('input', { type: 'checkbox', checked: Boolean(cur.write) }) : null;
+    const result = el('div');
+    const showError = (error) => { links.result[resultKey(editing)] = { ok: false, error }; result.replaceChildren(resultBox(editing)); };
+    const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet ve sına'), onclick: async () => {
+      saveBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/integrations/${id}?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+          ...(isNew ? { create: true } : { id: editing }), name: name.value, prod: prod.checked, url: url.value, email: email.value, token: secretValue(token),
+          ...(def.tokenOptional && !token.value ? { clearToken: true } : {}), ...(dbWrite ? { write: dbWrite.checked } : {}) }) });
+        const data = await res.json();
+        if (!res.ok) return showError(data.error);
+        delete links.result[resultKey(NEW_LINK)];
+        links.edit = null;
+        await loadLinks();
+        await runTest(data.saved);
+      } catch (e) { showError(e.message); // sunucuya ulaşılamadı: sessizce geçilmesin
+      } finally { saveBtn.disabled = false; }
+    } });
+    const steps = el('ol', { class: 'links-steps' }, ...def.steps().map((s) => (Array.isArray(s)
+      ? el('li', {}, el('span', { text: `${s[0]} ` }), el('a', { href: s[1], target: '_blank', rel: 'noopener noreferrer', text: s[1] }))
+      : el('li', { text: s }))));
+    if (links.result[resultKey(editing)]) result.append(resultBox(editing));
+    body.push(
+      items.length ? el('div', { class: 'command-head', text: isNew ? T('Yeni {name} bağlantısı', { name: def.name }) : T('{name} düzenleniyor', { name: cur.name }) }) : null,
+      steps,
+      el('label', { class: 'links-field' }, el('span', { text: T('Bağlantının adı') }), name, el('small', { text: items.length ? T('Aynı türdeki bağlantıları birbirinden ayırır; sorularınızda bu adı kullanın.') : T('İsteğe bağlı. Bu türden birden çok bağlantı ekleyecekseniz (ör. test ve canlı ortam) ayırt edici bir ad yazın.') })),
+      el('label', { class: 'links-field' }, el('span', { text: T('Adres') }), url),
+      def.noEmail ? null : el('label', { class: 'links-field' }, el('span', { text: def.userLabel ? def.userLabel() : T('E-posta') }), email, el('small', { text: def.userHint ? def.userHint() : T('Şirket içi kurulumda (kişisel erişim belirteci) boş bırakın.') })),
+      el('label', { class: 'links-field' }, el('span', { text: def.tokenLabel ? def.tokenLabel() : T('API anahtarı') }), token,
+        links.status?.files ? savedWhere(T('Kayıt yeri: {claude} ve {copilot}', links.status.files)) : null),
+      el('label', { class: 'links-field' },
+        el('span', {}, prod, el('span', { text: ` ${T('Canlı (prod) ortam')}` })),
+        el('small', { text: T('İşaretlerseniz yapay zekâya bunun canlı ortam olduğu ve buraya yalnızca siz açıkça istediğinizde bakması gerektiği söylenir.') })),
+      dbWrite ? el('label', { class: 'links-field' },
+        el('span', {}, dbWrite, el('span', { text: ` ${T('Değişiklik yapan ifadelere izin ver')}` })),
+        el('small', { text: T('Açıkken yapay zekâ INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, FLASHBACK gibi ifadeleri ve PL/SQL bloklarını da çalıştırabilir. Her ifade çalışmadan önce size gösterilir ve onayınız istenir ("hep izin ver" yoktur; izinleri atlama kipinde de sorulur); yalnızca Agent kipinde çalışır, zamanlanmış işlerde çalışmaz. Onayladığınız ifade kalıcıdır (commit edilir), geri alınamaz. Canlı (üretim) veritabanında açmayın. Seçenek "Kaydet ve sına" ile kaydedilir.') })) : null,
+      el('div', { class: 'links-actions' }, saveBtn,
+        items.length ? el('button', { class: 'btn ghost', type: 'button', text: T('Vazgeç'), onclick: () => { delete links.result[resultKey(NEW_LINK)]; open(null); } }) : null,
+        helpButton(id)),
+      result,
+    );
+  }
+  body.push(
     // Oracle istemcisi kutusu: yalnızca bağlantı istemci gerektiren bir hata verdiyse ya da indirme başlatıldıysa
-    id === 'oracle' && (links.result[id]?.needsClient || oracleClientUi.active) ? oracleClientBox(runTest) : null,
+    needsClient ? oracleClientBox(retest) : null,
     el('p', { class: 'links-intro', text: def.examples() }),
-  ].filter(Boolean));
-  show(links.result[id] || null);
+  );
+  $('#linksBody').replaceChildren(...body.filter(Boolean));
   const f = links.status?.files;
   $('#linksNote').textContent = f
     ? T('Bilgiler yalnızca bu bilgisayarda, Atölye ve Copilot CLI ayar dosyalarında saklanır: {claude} ve {copilot}. API anahtarı bu dosyalarda düz metin olarak durur; anahtara gereğinden geniş izin vermeyin.', f) + ' ' + T('Not: şirketinizin Copilot politikası üçüncü taraf MCP sunucularını kapatmışsa bu araçlar yalnızca yerel LLM oturumlarında kullanılabilir.')
@@ -5976,8 +6621,16 @@ function renderLinks() {
 $('#linksBtn').onclick = async () => {
   await loadLinks();
   repoUi.info = null; // Git ve Bitbucket durumu her açılışta yeniden okunur
+  // Yarıda kalmış depo indirmesi varsa pencere ilk açılışta o sekmede açılır: "Devam et" hemen görünür
+  if (!repoUi.pointed && repoInterrupted()) links.tab = 'repo';
+  repoUi.pointed = true;
   $('#linksFilter').value = '';
   links.filter = '';
+  links.open.clear();
+  links.edit = null;
+  apiUi.edit = '';
+  apiUi.update = '';
+  mcpUi.edit = '';
   renderLinks();
   linksDlg.showModal();
   $('#linksTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
@@ -5993,7 +6646,6 @@ const HELP_PROMPTS = {
   bitbucket: () => T('Bitbucket bağlantısını kurmak istiyorum ama teknik biri değilim. Bitbucket adresimi nereden bulurum ve HTTP erişim belirtecini (API anahtarı) nasıl oluştururum? Adım adım, sade bir dille anlat; takıldığım yerde soracağım.'),
   oracle: () => T('Veritabanı bağlantısını (Oracle / PostgreSQL) kurmak istiyorum. Bağlantı adresini (sunucu, port, servis ya da veritabanı adı) nereden öğrenirim, yalnızca okuma yetkisi olan bir kullanıcıyı nasıl isterim ve bağlanamazsam neleri kontrol etmeliyim? Adım adım anlat.'),
   postgres: () => T('Veritabanı bağlantısını (Oracle / PostgreSQL) kurmak istiyorum. Bağlantı adresini (sunucu, port, servis ya da veritabanı adı) nereden öğrenirim, yalnızca okuma yetkisi olan bir kullanıcıyı nasıl isterim ve bağlanamazsam neleri kontrol etmeliyim? Adım adım anlat.'),
-  graylogprod: () => T('Graylog canlı (prod) ortam bağlantısını kurmak istiyorum ama teknik biri değilim. Canlı Graylog adresini nereden bulurum, erişim belirtecini (API token) nasıl oluştururum ve yalnızca okuma yetkisi olan bir belirteç nasıl alırım? Adım adım, sade bir dille anlat.'),
   graylog: () => T('Graylog bağlantısını kurmak istiyorum ama teknik biri değilim. Graylog adresimi nereden bulurum ve erişim belirtecini (API token) nasıl oluştururum? Adım adım, sade bir dille anlat; takıldığım yerde soracağım.'),
   reportportal: () => T('ReportPortal bağlantısını kurmak istiyorum ama teknik biri değilim. ReportPortal adresimi ve proje adımı nereden bulurum, API anahtarını nasıl oluştururum? Adım adım, sade bir dille anlat.'),
   teams: () => T('Teams bağlantısını kurmak istiyorum ama teknik biri değilim. Microsoft Graph Explorer\'da şirket hesabımla nasıl giriş yaparım, Chat.Read iznine nasıl onay veririm ve erişim anahtarını (access token) nereden kopyalarım? "Yönetici onayı gerekiyor" uyarısı çıkarsa ne yapmalıyım? Adım adım anlat.'),
@@ -6046,58 +6698,187 @@ if (typeof window.atolyeAlinti === 'string' && window.chrome?.webview) {
   btn.onclick = () => notice(T('Ekran alıntısı için Atölye penceresini kapatıp yeniden açın: Atölye güncellendi, pencere hâlâ eski programla çalışıyor.'), 'info');
 }
 
-const helpButton = (id) => el('button', { class: 'btn ghost links-help', type: 'button', text: T('Yapay zekâdan yardım al'), title: T('Hazır bir soruyla yeni bir sohbet açar; göndermeden önce düzenleyebilirsiniz'), onclick: () => askAi(HELP_PROMPTS[id]()) });
+const helpButton = (id) => el('button', { class: 'btn ghost links-help', type: 'button', text: T('Yapay zekâdan yardım al'), title: T('Hazır bir soruyla yeni bir sohbet açar; göndermeden önce düzenleyebilirsiniz'), onclick: () => askAi(HELP_PROMPTS[id] ? HELP_PROMPTS[id]() : T('{name} bağlantısını kurmak istiyorum ama teknik biri değilim. Adresi nereden bulurum, erişim anahtarını ya da yalnızca okuma yetkisi olan bir kullanıcıyı nasıl edinirim ve bağlanamazsam neleri kontrol etmeliyim? Adım adım, sade bir dille anlat; takıldığım yerde soracağım.', { name: LINKS[id].name })) });
 const askErrorButton = (what, error) => el('button', { class: 'btn ghost', type: 'button', text: T('Bu hatayı yapay zekâya sor'),
   onclick: () => askAi(T('{what} sırasında şu hatayı aldım, teknik biri değilim. Sebebi ne olabilir ve nasıl düzeltirim? Adım adım anlat.\n\nHata: {error}', { what, error })) });
 
 // ---------- İlk repom: depo indirme ----------
-const repoUi = { info: null, repos: null, result: null, busy: false, progress: null, els: null, timer: null };
+// İndirme sırasını sunucu yürütür (bkz. src/repo-kuyruk.js); bu sayfa başlatır ve durumu gösterir. Eskiden sıra bu
+// sayfadaydı: sayfa yenilenince ya da Atölye kapanıp açılınca kalan depolar unutuluyor, yarım kalan depo "klasör zaten
+// var" diye yeniden denenemiyordu. Artık pencere, sekme ya da Atölye kapanıp açılsa da iş ve sonucu sunucudan okunur.
+const repoUi = { info: null, repos: null, note: null, is: null, els: null, timer: null, asking: false, seen: new Set(), handled: '', watched: '', fresh: false, pointed: false, drawn: {} };
 
-// Süren indirmenin durumu repoUi.progress'te durur ve sekmenin O ANKİ öğelerine yazılır. Eskiden indirmeyi başlatan
-// tıklama kendi düğmesini ve kutusunu güncelliyordu: sekme yeniden çizilince (soldan başka bağlantıya bakıp dönmek,
-// pencereyi kapatıp açmak) ilerleme satırı kayboluyor, düğme "İndiriliyor…"da takılmış gibi kalıyordu.
-const repoStageText = (asama) => ({ hazirlik: T('Sunucu hazırlıyor'), aliniyor: T('Dosyalar alınıyor'), isleniyor: T('İşleniyor'), yaziliyor: T('Dosyalar yazılıyor'), suruyor: T('Sürüyor') })[asama] || '';
-function drawRepoProgress() {
-  const p = repoUi.progress;
-  const { cloneBtn, result } = repoUi.els || {};
-  if (!p || !cloneBtn?.isConnected) return;
-  cloneBtn.disabled = true;
-  cloneBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor… ({i}/{n})', p) }));
-  const live = p.live;
-  const stage = repoStageText(live?.asama) && `${repoStageText(live.asama)}${live.yuzde == null ? '' : ` ${T('%{p}', { p: live.yuzde })}`}`;
-  const elapsed = Date.now() - p.start;
-  // Bağlı Bitbucket'ın anahtarı kullanılmıyorsa Git kendi giriş penceresini açabilir; pencere Atölye'nin arkasında kalabilir
-  const waitingLogin = live && !live.girisli && !live.asama && elapsed > 20_000;
-  result.hidden = false;
-  result.className = 'links-result';
-  result.replaceChildren(
-    el('div', {}, el('span', { class: 'btn-spin' }), el('span', { text: [T('İndiriliyor ({i}/{n}): {name}', p), stage, fmtDuration(elapsed)].filter(Boolean).join(' · ') })),
-    el('div', { text: waitingLogin
-      ? T('Henüz ilerleme yok. Git bir giriş penceresi açmış olabilir (Atölye\'nin arkasında kalmış olabilir); açıldıysa orada giriş yapın.')
-      : T('Büyük depolarda birkaç dakika sürebilir. Bu pencereyi kapatabilirsiniz: indirme arkada sürer, biten depolar solda proje olarak belirir.') }));
-}
-// Saniyede bir süre yenilenir, iki saniyede bir sunucudan git'in ilerlemesi sorulur
-async function repoTick() {
-  const p = repoUi.progress;
-  if (!p) return;
-  p.ticks = (p.ticks || 0) + 1;
-  if (p.ticks % 2 === 0) {
-    const d = await fetch('/api/repo/indirmeler').then((r) => r.json()).catch(() => null);
-    if (repoUi.progress !== p) return; // bu arada sıradaki depoya geçildi
-    if (d) p.live = (d.indirmeler || []).find((x) => x.name === p.name) || d.indirmeler?.[0] || p.live;
+const repoStageText = (asama) => ({ hazirlik: T('Sunucu hazırlıyor'), aliniyor: T('Dosyalar alınıyor'), isleniyor: T('İşleniyor'), yaziliyor: T('Dosyalar yazılıyor'), suruyor: T('Sürüyor'), onariliyor: T('Yarım kalan indirme tamamlanıyor'), bekliyor: T('Birazdan yeniden denenecek') })[asama] || '';
+const repoBusy = () => repoUi.is?.durum === 'suruyor';
+const repoDone = (o) => o.durum === 'tamam' || o.durum === 'vardi';
+const repoLeft = () => (repoUi.is?.ogeler || []).filter((o) => !repoDone(o));
+const repoLines = (text) => [...new Set(String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean))];
+// Yarıda kalmış iş: kullanıcı durdurmadı, Atölye kapandı ya da sıra bir engele (disk, klasör, Git) takıldı
+const repoInterrupted = () => repoUi.is?.durum === 'durdu' && repoUi.is.neden !== 'iptal' && repoLeft().length > 0;
+
+// Sunucudan gelen iş durumu. Bu sayfa açıkken inen depolar soldaki listeye eklenir; sayfa açılırken zaten inmiş olanlar
+// eklenmez (sunucu onları proje listesine yazmıştır; kullanıcı sonradan listeden kaldırdıysa geri gelmesin).
+function repoTake(d, { first = false } = {}) {
+  if (!d?.is) return;
+  const is = d.is.var ? d.is : null;
+  repoUi.is = is;
+  for (const dir of is ? [...is.ogeler.filter(repoDone).map((o) => o.dir), is.kok] : []) {
+    if (!dir || repoUi.seen.has(pathKey(dir))) continue;
+    repoUi.seen.add(pathKey(dir));
+    if (first) continue;
+    setCollapsed(pathKey(dir), false);
+    if (addProject(dir)) renderSessions();
   }
-  drawRepoProgress();
+  // İş bitti ya da durdu: inenler adres kutusundan düşer, olmayanlar yeniden denenebilsin diye kalır
+  const mark = is && !repoBusy() ? `${is.basladi}:${is.durum}:${is.neden}:${is.bitti}` : '';
+  const changed = Boolean(mark) && repoUi.handled !== mark;
+  repoUi.handled = mark;
+  if (changed) {
+    const inen = new Set(is.ogeler.filter(repoDone).map((o) => o.url));
+    repoUi.url = [...new Set([...repoLines(repoUi.url).filter((u) => !inen.has(u)), ...repoLeft().map((o) => o.url)])].join('\n');
+    repoUi.fresh = !first;
+    // İş, kullanıcı sekmeye bakarken durduysa nedeni zaten gördü: bu sayfada ayrıca kart çıkmaz (bkz. repoCard)
+    const watching = !first && links.tab === 'repo' && linksDlg.open;
+    if (watching) { repoUi.watched = mark; renderRepoTab(); }
+  }
+  // Olmayan ya da bekleyen depo varsa Bağlantılar düğmesinde işaret: kullanıcı nereden süreceğini görsün
+  $('#linksBtn').classList.toggle('needs-look', Boolean(is) && !repoBusy() && repoLeft().length > 0);
+  repoCard();
 }
-// İndirme bitti: sonuç pencerede kalır, oturum kullanıcı isteyince açılır (eskiden pencere habersiz kapanıyordu)
-function openDownloaded(res) {
-  repoUi.result = null;
+async function repoPoll(opts) {
+  if (repoUi.asking) return;
+  repoUi.asking = true;
+  const d = await fetch(`/api/repo/is?lang=${getLang()}`).then((r) => r.json()).catch(() => null);
+  repoUi.asking = false;
+  repoTake(d, opts);
+  repoWatch();
+  drawRepoJob();
+}
+// İş sürerken saniyede bir sorulur (pencere kapalıyken de: biten depolar solda belirsin)
+function repoWatch() {
+  if (repoBusy() && !repoUi.timer) repoUi.timer = setInterval(repoPoll, 1000);
+  else if (!repoBusy() && repoUi.timer) { clearInterval(repoUi.timer); repoUi.timer = null; }
+}
+async function repoAct(path, body = {}) {
+  const d = await api(`${path}?lang=${getLang()}`, body).catch(() => null);
+  repoTake(d);
+  repoWatch();
+  drawRepoJob();
+  return d;
+}
+// Bağlantılar penceresini İlk repom sekmesinde açar
+function repoShow() {
+  links.tab = 'repo';
+  if (linksDlg.open) renderLinks(); else $('#linksBtn').click();
+}
+// Yarıda kalmış indirme, oturum açılınca kart olarak da görünür (bkz. renderYaridaCard): kullanıcı Bağlantılar'a bakmasa
+// da kaldığı yerden sürdürebilir. Hiçbir şey kendiliğinden sürmez. Kart boş ekranın önerilerini gizlemez.
+const REPO_CARD_OFF = 'atolye:depoKartiKapali';
+function repoCard() {
+  const is = repoUi.is;
+  const old = $('.repo-card', dom.messages);
+  if (!repoInterrupted() || repoUi.watched === repoUi.handled || store.get(REPO_CARD_OFF, '') === String(is.basladi)) { old?.remove(); return; }
+  if (old) return;
+  const resume = is.neden === 'kesildi'; // engele takıldıysa (disk, klasör, Git) önce nedeni görmeli
+  const card = el('div', { class: 'notice info yarida-card repo-card' },
+    el('span', { text: T('Depo indirme yarıda kaldı: {n} depo bekliyor. İnen depolar yerinde duruyor; yeniden indirilmez.', { n: repoLeft().length }) }),
+    el('span', { class: 'yarida-actions' },
+      el('button', { class: 'btn', type: 'button', text: resume ? T('Kaldığı yerden devam et') : T('İndirmeye bak'), onclick: () => {
+        card.remove();
+        if (resume) repoAct('/api/repo/is/devam');
+        repoShow();
+      } }),
+      el('button', { class: 'btn ghost', type: 'button', text: T('Şimdi değil'), onclick: () => { store.set(REPO_CARD_OFF, String(is.basladi)); card.remove(); } })));
+  dom.messages.append(card);
+  scrollDown();
+}
+// İnen depolarla yeni oturum: depoyu tanıtan hazır soru yazılır (eskiden pencere habersiz kapanıp oturum açıyordu)
+function repoOpenSession() {
+  const is = repoUi.is;
+  const done = (is?.ogeler || []).filter(repoDone);
+  if (!done.length) return;
+  const multi = Boolean(is.kok) && done.length > 1;
+  if (!repoLeft().length) repoAct('/api/repo/is/temizle'); // hepsi indi: sonuç listesi görevini tamamladı
   linksDlg.close();
-  newSession(res.open);
-  dom.input.value = res.multi
-    ? T('Bu klasöre birden fazla depo indirdim ({names}) ve teknik biri değilim. Her birinin ne işe yaradığını ve birbirleriyle ilişkisini sade bir dille özetle.', { names: res.done.map((d) => d.name).join(', ') })
+  newSession(multi ? is.kok : done[0].dir);
+  dom.input.value = multi
+    ? T('Bu klasöre birden fazla depo indirdim ({names}) ve teknik biri değilim. Her birinin ne işe yaradığını ve birbirleriyle ilişkisini sade bir dille özetle.', { names: done.map((d) => d.ad).join(', ') })
     : T('Bu depoyu yeni indirdim ve teknik biri değilim. Ne işe yaradığını, klasör yapısını ve nereden başlamam gerektiğini sade bir dille özetle.');
   autoGrow();
   updateSendBtn();
+}
+
+// İşin kutusu: özet satırı, depo depo durum ve düğmeler. Sekmenin O ANKİ öğelerine yazılır (sekme yeniden çizilince
+// ilerleme kaybolmasın). Düğmeler yalnızca seçenekler değişince yenilenir: saniyede bir yenilense tıklama kaçardı.
+function drawRepoJob() {
+  const { cloneBtn, job } = repoUi.els || {};
+  if (!job?.isConnected) return;
+  const is = repoUi.is;
+  const busy = repoBusy();
+  const items = is?.ogeler || [];
+  const n = items.length;
+  const i = Math.min(n, items.filter((o) => o.durum !== 'bekliyor' && o.durum !== 'iniyor').length + 1);
+  cloneBtn.disabled = busy;
+  cloneBtn.replaceChildren(...(busy ? [el('span', { class: 'btn-spin' }), el('span', { text: T('İndiriliyor… ({i}/{n})', { i, n }) })] : [T('Depoları indir')]));
+  job.hidden = !is;
+  if (!is) { repoUi.drawn = {}; return; }
+  const [head, list, actions] = job.children;
+  const cur = items.find((o) => o.durum === 'iniyor');
+  const live = is.canli;
+  const stage = (l) => { const s = repoStageText(l?.asama); return s && `${s}${l.yuzde == null ? '' : ` ${T('%{p}', { p: l.yuzde })}`}`; };
+  const left = repoLeft();
+  const done = items.filter(repoDone);
+  const failed = items.filter((o) => o.durum === 'hata');
+
+  if (busy) {
+    const elapsed = cur ? Date.now() - cur.basladi : 0;
+    // Bağlı Bitbucket'ın anahtarı kullanılmıyorsa Git kendi giriş penceresini açabilir; pencere Atölye'nin arkasında kalabilir
+    const waitingLogin = live && !live.girisli && !live.asama && elapsed > 20_000;
+    head.replaceChildren(
+      el('div', {}, el('span', { class: 'btn-spin' }), el('span', { text: [T('İndiriliyor ({i}/{n}): {name}', { i, n, name: cur?.ad || '' }), stage(live), cur ? fmtDuration(elapsed) : ''].filter(Boolean).join(' · ') })),
+      el('div', { text: waitingLogin
+        ? T('Henüz ilerleme yok. Git bir giriş penceresi açmış olabilir (Atölye\'nin arkasında kalmış olabilir); açıldıysa orada giriş yapın.')
+        : T('Büyük depolarda birkaç dakika sürebilir. Bu pencereyi kapatabilirsiniz: indirme arkada sürer, biten depolar solda proje olarak belirir.') }));
+  } else {
+    const text = is.durum === 'bitti'
+      ? (left.length ? T('{ok} depo hazır, {bad} depo indirilemedi. "Yeniden dene" yalnızca indirilemeyenleri dener.', { ok: done.length, bad: left.length }) : T('{n} depo hazır.', { n: done.length }))
+      : is.neden === 'kesildi' ? T('İndirme yarıda kaldı: Atölye bu sırada kapanmış ya da yeniden başlamış. {n} depo bekliyor. "Devam et" kaldığı yerden sürdürür; inen depolar yeniden indirilmez.', { n: left.length })
+        : is.neden === 'iptal' ? T('İndirme durduruldu. {n} depo bekliyor; "Devam et" kaldığı yerden sürdürür.', { n: left.length })
+          : T('İndirme durdu: sıradaki depolar da aynı nedenle inemeyecekti. Aşağıdaki nedeni giderip "Devam et" deyin; {n} depo bekliyor.', { n: left.length });
+    head.replaceChildren(el('div', { class: left.length ? 'repo-job-warn' : 'repo-ok', text }),
+      ...(done.length ? [el('div', { text: T('İndirilen depolar solda proje olarak eklendi. Yeni oturum açarsanız depoyu tanıtan hazır bir soru yazılır; göndermeden önce düzenleyebilirsiniz.') })] : []));
+  }
+
+  // Depo depo durum: yalnızca değiştiyse yeniden çizilir
+  const listKey = JSON.stringify([items, live]);
+  if (repoUi.drawn.list !== listKey || !list.children.length) {
+    repoUi.drawn.list = listKey;
+    list.replaceChildren(...items.map((o) => {
+      const kind = repoDone(o) ? 'ok' : o.durum === 'hata' ? 'err' : o.durum === 'iniyor' ? 'run' : 'wait';
+      const state = o.durum === 'iniyor'
+        ? [live?.deneme > 1 ? T('{n}. deneme', { n: live.deneme }) : '', stage(live) || T('İndiriliyor…')].filter(Boolean).join(' · ')
+        : { tamam: T('İndirildi'), vardi: T('Zaten vardı'), hata: T('Olmadı'), yarim: T('Yarıda kaldı'), bekliyor: T('Sırada') }[o.durum] || '';
+      const details = [repoDone(o) ? o.dir : '', ...(repoDone(o) ? o.notlar || [] : []), o.metin || ''].filter(Boolean);
+      return el('div', { class: `repo-job-row ${kind}` },
+        kind === 'run' ? el('span', { class: 'btn-spin' }) : el('span', { class: 'repo-job-mark', text: { ok: '✓', err: '✕', wait: '•' }[kind] }),
+        el('span', { class: 'repo-job-name', text: o.ad }),
+        el('span', { class: 'repo-job-state', text: state }),
+        ...details.map((t) => el('div', { class: 'repo-job-detail', text: t })));
+    }));
+  }
+
+  const actKey = [busy, is.durum, left.length > 0, done.length > 0, failed[0]?.metin || ''].join('|');
+  if (repoUi.drawn.act !== actKey || !actions.children.length) {
+    repoUi.drawn.act = actKey;
+    actions.replaceChildren(...(busy
+      ? [el('button', { class: 'btn', type: 'button', text: T('Durdur'), title: T('İnen depolar kalır; kalanlar "Devam et" ile sürer'), onclick: (e) => { e.currentTarget.disabled = true; repoAct('/api/repo/is/durdur'); } })]
+      : [
+        left.length ? el('button', { class: 'btn primary', type: 'button', text: is.durum === 'bitti' ? T('Yeniden dene') : T('Devam et'), onclick: (e) => { e.currentTarget.disabled = true; repoAct('/api/repo/is/devam', { parent: repoUi.els?.parent?.value || '' }); } }) : null,
+        done.length ? el('button', { class: `btn${left.length ? '' : ' primary'}`, type: 'button', text: T('Yeni oturum aç'), onclick: repoOpenSession }) : null,
+        failed.length ? askErrorButton(T('Depo indirme'), failed[0].metin) : null,
+        el('button', { class: 'btn ghost', type: 'button', text: T('Listeyi temizle'), title: T('Yalnızca bu listeyi kaldırır; indirilen depolara dokunulmaz'), onclick: () => repoAct('/api/repo/is/temizle') }),
+      ].filter(Boolean)));
+  }
 }
 
 async function renderRepoTab() {
@@ -6111,12 +6892,11 @@ async function renderRepoTab() {
   // Birden fazla depo: her satıra bir adres. Listeden işaretlenenler de buraya eklenir.
   const urls = el('textarea', { rows: '3', placeholder: 'https://bitbucket.sirket.com/scm/abc/depo-adi.git', spellcheck: 'false', autocomplete: 'off' });
   urls.value = repoUi.url || '';
-  const lines = () => [...new Set(urls.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))];
+  const lines = () => repoLines(urls.value);
   urls.oninput = () => { repoUi.url = urls.value; syncChecks(); };
-  const parent = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', value: repoUi.parent || info.defaultParent || '' });
+  // Klasör: bu sayfada yazılan, yoksa süren ya da son işin klasörü (sayfa yenilenince de aynı yer görünsün), yoksa varsayılan
+  const parent = el('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', value: repoUi.parent || repoUi.is?.parent || info.defaultParent || '' });
   parent.oninput = () => { repoUi.parent = parent.value; };
-  const result = el('div', { class: 'links-result' });
-  result.hidden = true;
   let syncChecks = () => {};
 
   // Bitbucket bağlıysa depolar listeden işaretlenir (birden fazla seçilebilir)
@@ -6147,7 +6927,7 @@ async function renderRepoTab() {
       listBtn.disabled = true;
       listBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('Yükleniyor…') }));
       const r = await fetch(`/api/repo/list?project=${encodeURIComponent(project.value.trim())}`).then((x) => x.json()).catch((e) => ({ error: e.message }));
-      if (r.error) { repoUi.repos = null; repoUi.result = { failed: [{ name: T('Depo listesini alma'), error: r.error }] }; } else { repoUi.repos = r.repos; repoUi.result = null; }
+      if (r.error) { repoUi.repos = null; repoUi.note = { name: T('Depo listesini alma'), error: r.error }; } else { repoUi.repos = r.repos; repoUi.note = null; }
       if (links.tab === 'repo') renderRepoTab();
     } });
     drawList();
@@ -6161,52 +6941,24 @@ async function renderRepoTab() {
     el('span', { text: `${T('Git bu bilgisayarda bulunamadı. Depo indirmek için gerekir; şu adresten kurun, sonra "Depoları indir" düğmesine yeniden basın:')} ` }),
     el('a', { href: 'https://git-scm.com/download/win', target: '_blank', rel: 'noopener noreferrer', text: 'https://git-scm.com/download/win' }),
     info.asked ? el('div', { text: T('Yeniden bakıldı: Git hâlâ bulunamıyor. Kurulum yeni bittiyse birkaç saniye sonra yeniden deneyin.') }) : null);
-  const cloneBtn = el('button', { class: 'btn primary', type: 'button', disabled: repoUi.busy, onclick: async () => {
+  const cloneBtn = el('button', { class: 'btn primary', type: 'button', disabled: repoBusy(), onclick: async () => {
     const todo = lines();
-    if (!todo.length) { repoUi.result = { failed: [{ name: T('Depo indirme'), error: T('Önce en az bir depo adresi girin ya da listeden seçin.') }] }; return renderRepoTab(); }
+    if (!todo.length) { repoUi.note = { name: T('Depo indirme'), error: T('Önce en az bir depo adresi girin ya da listeden seçin.') }; return renderRepoTab(); }
     if (!repoUi.info.git) {
       cloneBtn.disabled = true;
       cloneBtn.replaceChildren(el('span', { class: 'btn-spin' }), el('span', { text: T('Git aranıyor…') }));
       const fresh = await fetch('/api/repo/info').then((r) => r.json()).catch(() => null);
       if (fresh) repoUi.info = fresh;
-      if (!repoUi.info.git) { repoUi.info.asked = true; repoUi.result = null; if (links.tab === 'repo') renderRepoTab(); return; }
+      if (!repoUi.info.git) { repoUi.info.asked = true; repoUi.note = null; if (links.tab === 'repo') renderRepoTab(); return; }
       gitNote?.remove();
     }
-    const target = parent.value; // indirme başlarkenki klasör: alan sonradan değişse de bu indirme oraya iner
-    repoUi.busy = true;
-    repoUi.result = null;
-    const done = [];
-    const failed = [];
-    clearInterval(repoUi.timer);
-    repoUi.timer = setInterval(repoTick, 1000);
-    for (const [i, url] of todo.entries()) {
-      const name = url.replace(/[\\/]+$/, '').split(/[\\/:]/).pop().replace(/\.git$/i, '');
-      // İlerleme hem düğmede (her zaman görünür) hem altındaki kutuda gösterilir
-      repoUi.progress = { i: i + 1, n: todo.length, name, start: Date.now(), live: null };
-      drawRepoProgress();
-      repoUi.els?.result.scrollIntoView({ block: 'nearest' });
-      const r = await fetch(`/api/repo/clone?lang=${getLang()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, parent: target }) })
-        .then((x) => x.json()).catch((e) => ({ ok: false, error: e.message }));
-      if (r.ok) done.push({ name, dir: r.dir, url }); else failed.push({ name, error: r.error, url });
-    }
-    clearInterval(repoUi.timer);
-    repoUi.timer = null;
-    repoUi.busy = false;
-    repoUi.progress = null;
-    for (const d of done) { setCollapsed(pathKey(d.dir), false); addProject(d.dir); }
-    // Aynı klasörde birden fazla depo varsa o kök klasör de proje olarak eklenir: depoların tümü hakkında
-    // (birbirleriyle ilişkisi, ortak arama vb.) oradan soru sorulabilir.
-    const parentOf = (d) => d.replace(/[\\/]+[^\\/]+[\\/]*$/, '');
-    const root = done.length ? parentOf(done[0].dir) : '';
-    const inRoot = root ? state.projects.filter((p) => samePath(parentOf(p), root)).length : 0;
-    const addRoot = Boolean(root) && inRoot >= 2;
-    if (addRoot) { setCollapsed(pathKey(root), false); addProject(root); }
-    // İndirilenler listeden düşer; olmayanlar yeniden denenebilsin diye kalır
-    repoUi.url = failed.map((f) => f.url).join('\n');
-    // Sonuç pencerede kalır ("İndirildi: …" ve yeni oturum düğmesi); pencere bu arada kapatıldıysa yeniden açılınca görünür
-    const multi = addRoot && done.length > 1;
-    repoUi.result = { done, failed, open: done.length ? (multi ? root : done[0].dir) : '', multi, fresh: true };
-    if (links.tab === 'repo') renderRepoTab();
+    // Sıra sunucuya verilir: bu pencere, sekme ya da Atölye penceresi kapansa da indirme sürer
+    cloneBtn.disabled = true;
+    repoUi.note = null;
+    repoUi.els?.note?.replaceChildren();
+    const d = await repoAct('/api/repo/is', { urls: todo, parent: parent.value });
+    if (!d?.is) { repoUi.note = { name: T('Depo indirme'), error: T('Atölye sunucusuna ulaşılamadı; birkaç saniye sonra yeniden deneyin.') }; if (links.tab === 'repo') renderRepoTab(); return; }
+    repoUi.els?.job.scrollIntoView({ block: 'nearest' });
   } }, T('Depoları indir'));
 
   const steps = el('ol', { class: 'links-steps' },
@@ -6216,39 +6968,34 @@ async function renderRepoTab() {
       : T('Depo sayfasındaki "Clone" (Kopyala) düğmesinden HTTPS adresini kopyalayıp aşağıya yapıştırın; birden fazla depo için her satıra bir adres yazın. Bitbucket sekmesinden bağlantı kurarsanız depolar burada listelenir ve giriş otomatik yapılır.') }),
     el('li', { text: T('"Depoları indir" deyin: depolar aşağıdaki klasöre iner ve solda proje olarak eklenir. Bitince sonuç burada görünür; tek tıkla, depoyu tanıtan hazır bir soruyla yeni oturum açabilirsiniz.') }));
 
+  // Yerel uyarı (boş liste, depo listesi alınamadı) ve indirme işinin kutusu (özet, depo depo durum, düğmeler)
+  const note = el('div', {}, ...(repoUi.note ? [el('div', { class: 'links-result err', text: T('Olmadı ({name}): {error}', repoUi.note) })] : []));
+  const job = el('div', { class: 'links-result repo-job' }, el('div', { class: 'repo-job-head' }), el('div', { class: 'repo-job-list' }), el('div', { class: 'links-actions' }));
+  job.hidden = true;
+
   body.replaceChildren(...[
     steps,
     picker,
     el('label', { class: 'links-field' }, el('span', { text: T('Depo adresleri (her satıra bir tane)') }), urls),
-    el('label', { class: 'links-field' }, el('span', { text: T('İndirileceği klasör') }), parent, el('small', { text: T('Her depo bu klasörün içinde kendi adıyla bir alt klasöre iner.') })),
+    el('label', { class: 'links-field' }, el('span', { text: T('İndirileceği klasör') }), parent, el('small', { text: T('Her depo bu klasörün içinde kendi adıyla bir alt klasöre iner. Daha önce indirilmiş depolara dokunulmaz; yarım kalmış indirme kaldığı yerden tamamlanır.') })),
     gitNote,
     el('div', { class: 'links-actions' }, cloneBtn, helpButton('repo')),
-    result,
+    note,
+    job,
   ].filter(Boolean));
   if (info.asked && gitNote) cloneBtn.scrollIntoView({ block: 'nearest' }); // açıklama düğmenin hemen üstünde: ikisi de görünür
-  repoUi.els = { cloneBtn, result };
-  const res = repoUi.result;
-  if (repoUi.busy) {
-    drawRepoProgress();
-  } else if (res) {
-    result.hidden = false;
-    result.className = `links-result ${res.failed?.length ? 'err' : 'ok'}`;
-    result.replaceChildren(...[
-      ...(res.done || []).map((d) => el('div', { class: 'repo-ok', text: T('İndirildi: {name} → {dir}', d) })),
-      ...(res.failed || []).map((f) => el('div', { text: T('Olmadı ({name}): {error}', f) })),
-      res.open ? el('div', { text: T('İndirilen depolar solda proje olarak eklendi. Yeni oturum açarsanız depoyu tanıtan hazır bir soru yazılır; göndermeden önce düzenleyebilirsiniz.') }) : null,
-      (res.open || res.failed?.length) ? el('div', { class: 'links-actions' },
-        res.open ? el('button', { class: 'btn primary', type: 'button', text: T('Yeni oturum aç'), onclick: () => openDownloaded(res) }) : null,
-        res.failed?.length ? askErrorButton(T('Depo indirme'), res.failed[0].error) : null) : null,
-    ].filter(Boolean));
+  repoUi.els = { cloneBtn, job, note, parent };
+  repoUi.drawn = {};
+  drawRepoJob();
+  // Süren iş ya da yeni biten sonuç görünür olsun (sekme seçilince liste başa sarılır; ondan sonra kaydırılır)
+  if (repoBusy() || repoUi.fresh) {
+    if (linksDlg.open) repoUi.fresh = false; // pencere kapalıyken bittiyse ilk açılışta gösterilir
+    requestAnimationFrame(() => { if (job.isConnected) job.scrollIntoView({ block: 'nearest' }); });
   }
-  // Süren indirme ya da yeni biten sonuç görünür olsun (sekme seçilince liste başa sarılır; ondan sonra kaydırılır)
-  if (repoUi.busy || res?.fresh) {
-    if (res && linksDlg.open) res.fresh = false; // pencere kapalıyken bittiyse ilk açılışta gösterilir
-    requestAnimationFrame(() => { if (result.isConnected) result.scrollIntoView({ block: 'nearest' }); });
-  }
+  repoPoll(); // sekme açılırken sunucudaki güncel durum
   $('#linksNote').textContent = T('İndirme, bilgisayarınızdaki Git ile yapılır. Bitbucket bağlıysa kayıtlı API anahtarı yalnızca bu indirme için kullanılır; sonraki çekme/gönderme işlemlerinde Git kendi giriş penceresini açabilir.');
 }
+repoPoll({ first: true }); // Atölye açılırken: süren ya da yarıda kalmış indirme var mı?
 
 // ---------- Konuşmayı başka bir motora aktarma ----------
 // Konuşma sürerken motor değiştirilirse iki yol sunulur: yeni oturum ya da "bu konuşmayla devam et". Devamda o anki motor
@@ -6620,7 +7367,7 @@ async function jobFromSession(note = '') {
 
 /** Seçilen motorda kullanılabilecek kurulu bağlantılar (yerel LLM'de Outlook, Teams, Tempo da gelir) */
 function jobLinkChoices(engine) {
-  const tabs = engine === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs;
+  const tabs = [...(engine === 'yerel' ? withJiraTempo(withOutlook(currentRole().tabs)) : currentRole().tabs), ...apiTabs(engine)];
   return Object.entries(links.status?.services || {}).filter(([id, s]) => s.connected && LINKS[id] && tabs.includes(id)).map(([id]) => id);
 }
 /** Mesajın sonuna eklenecek bağlantı notları (normal gönderimdekiyle aynı); engine: işi ya da adımı yapacak motor */
@@ -8384,7 +9131,10 @@ function renderSplitStrip() {
   const hit = splitOf(state.sessionId, state.liveId);
   if (!hit) { box.hidden = true; box.replaceChildren(); delete box.dataset.sig; return; }
   const { run, index } = hit;
-  const sig = JSON.stringify([run.id, run.status, run.error, run.compiled, index, getLang(), run.tasks.map((t) => [t.name, t.status, t.sessionId, t.liveId, t.error])]);
+  const sig = JSON.stringify([run.id, run.status, run.error, run.compiled, index, getLang(), run.tasks.map((t) => [t.name, t.status, t.sessionId, t.liveId, t.error, t.after])]);
+  // Aşamalı tur (orkestrasyon): alt görev, `after` ile gösterdiği alt görevler bitince başlar (sıralar 0'dan)
+  const staged = run.tasks.some((t) => t.after?.length);
+  const bekledigi = (t) => (t.after?.length && t.status === 'pending' ? `\n${T('{list} bitince başlar', { list: t.after.map((n) => `${n + 1}.`).join(', ') })}` : '');
   if (!box.hidden && box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const act = (text, onclick, cls = 'btn small') => el('button', { class: cls, type: 'button', text, onclick });
@@ -8393,7 +9143,7 @@ function renderSplitStrip() {
     if (i) steps.append(el('span', { class: 'flow-line' }));
     steps.append(el('button', {
       class: `flow-step ${t.status} ${i === index ? 'current' : ''}`, type: 'button', disabled: !(t.sessionId || t.liveId),
-      title: `${t.name}\n${T(SPLIT_STATE[t.status] || SPLIT_STATE.pending)}${t.error ? `: ${t.error}` : ''}`, onclick: () => openSplitPart(run, i),
+      title: `${t.name}\n${T(SPLIT_STATE[t.status] || SPLIT_STATE.pending)}${t.error ? `: ${t.error}` : ''}${bekledigi(t)}`, onclick: () => openSplitPart(run, i),
     }, splitDot(t, i), el('span', { class: 'flow-step-text' }, el('b', { text: t.name }), el('small', { text: splitTaskMeta(t) }))));
   });
   const done = run.tasks.filter((t) => t.status === 'done').length;
@@ -8405,7 +9155,8 @@ function renderSplitStrip() {
   let kind = '';
   if (run.status === 'running') {
     title = T('Alt ajanlar çalışıyor: {done}/{total} bitti', { done, total });
-    hint = T('Alt görevler aynı anda, her biri kendi oturumunda çalışıyor. Hepsi bitince sonuçlar ana oturuma gönderilir.');
+    hint = staged ? T('Alt görevler aşamalarla, her biri kendi oturumunda çalışıyor: bekleyen alt görev, beklediği bitince başlar. Hepsi bitince sonuçlar ana oturuma gönderilir.')
+      : T('Alt görevler aynı anda, her biri kendi oturumunda çalışıyor. Hepsi bitince sonuçlar ana oturuma gönderilir.');
     buttons.push(act(T('Durdur'), () => splitAction(run, 'stop')));
   } else if (run.status === 'compiling') {
     title = T('Sonuçlar ana oturuma gönderiliyor');
@@ -8644,6 +9395,40 @@ $('#handoffClose').onclick = () => handoffDlg().close();
 // buradan indirir: paket Oracle'ın sitesinden gelir (bkz. src/oracle-client.js). İndirme bitince bağlantı yeniden sınanır.
 const oracleClientUi = { status: null, timer: null, active: false };
 const mb = (n) => Math.round((n || 0) / 1e6);
+/** Pakette gelmeyen sürücünün (MongoDB, Kafka) indirme kutusu; sürücü hazırsa görünmez */
+function driverBox(id, onDone) {
+  const box = el('div', { class: 'links-steps oracle-client', role: 'status', hidden: true });
+  let timer = null;
+  let started = false; // kutu bu ekranda bir indirmeyi izledi: bitince bağlantılar yeniden sınanır
+  const draw = (st) => {
+    if (!st?.id) return;
+    const busy = st.phase === 'download';
+    box.hidden = st.installed && !started;
+    const text = busy ? T('{name} sürücüsü indiriliyor… %{p}', { name: st.name, p: st.size ? Math.min(100, Math.floor((st.received / st.size) * 100)) : 0 })
+      : st.installed ? T('{name} sürücüsü hazır.', { name: st.name })
+        : !st.supported ? T('{name} sürücüsü bu sürümde yok.', { name: st.name })
+          : st.phase === 'error' ? T('Sürücü indirilemedi: {error}', { error: st.error })
+            : T('{name} bağlantısı için küçük bir sürücü gerekiyor ({size} MB). Atölye\'yi büyütmemek için pakette gelmez; npm\'den bir kez iner ve bu bilgisayarda kalır.', { name: st.name, size: (st.size / 1048576).toLocaleString(getLang(), { maximumFractionDigits: 1 }) });
+    box.replaceChildren(...[
+      el('span', { text }),
+      !busy && !st.installed && st.supported ? el('div', { class: 'links-actions' },
+        el('button', { class: 'btn', type: 'button', text: st.phase === 'error' ? T('Yeniden dene') : T('Sürücüyü indir'), onclick: () => ask('POST') }),
+        el('a', { href: st.page, target: '_blank', rel: 'noopener noreferrer', text: T('Paket sayfası ({license} lisansı)', { license: st.license }) })) : null,
+    ].filter(Boolean));
+  };
+  const ask = async (method = 'GET') => {
+    clearTimeout(timer);
+    const st = await fetch(`/api/suruculer/${id}`, { method }).then((r) => r.json()).catch(() => null);
+    if (st?.phase === 'download') started = true;
+    if (st) draw(st);
+    if (started && st?.installed) onDone?.();
+    // İndirme sürerken saniyede bir sorulur; kutu ekrandan kalkınca durur
+    else if (started && (!st || st.phase === 'download') && box.isConnected) timer = setTimeout(ask, 1000);
+  };
+  ask();
+  return box;
+}
+
 function oracleClientBox(onDone) {
   const box = el('div', { class: 'links-steps oracle-client' });
   const draw = () => {
@@ -8756,10 +9541,10 @@ function renderTeamsTab() {
   $('#linksNote').textContent = f ? T('Yalnızca "Teams açık" bilgisi Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Erişim anahtarı ve mesajlar hiçbir yere kaydedilmez.', f) : '';
 }
 
-// ---------- Tempo (timesheet) bağlantısı ----------
+// ---------- Tempo bağlantısı ----------
 // Jira'nın iş kaydı eklentisi. Ayrı adres ya da anahtar yoktur: Jira bağlantısınınkiler kullanılır. Burada yalnızca açılır,
 // sınanır ve kullanıcının kendi kuralları yazılır. Ne girileceğini yapay zekâ geçmiş kayıtlardan öğrenip sohbette sorar.
-LINKS.tempo = { name: T('Tempo (timesheet)') };
+LINKS.tempo = { name: 'Tempo' };
 LINK_TOOLS.tempo = 'tempo_profile, tempo_status, tempo_log_work, tempo_delete_worklog';
 const tempoHint = () => T('(Timesheet için önce tempo_profile ile geçmiş düzenimi ve tempo_status ile eksik günleri öğren. Hangi güne, hangi işe, kaç saat gireceğini geçmişime göre bir tablo hâlinde öner ve bana sor; ben onaylamadan tempo_log_work çağırma. Onaylananları tek çağrıda gir, sonra tempo_status ile kontrol et.)');
 const tempoUi = { result: null, notes: null };
@@ -8808,6 +9593,506 @@ function renderTempoTab() {
   show(tempoUi.result);
   const f = links.status?.files;
   $('#linksNote').textContent = f ? T('Yalnızca "Tempo açık" bilgisi ve kurallarınız Atölye ve Copilot CLI ayar dosyalarına yazılır: {claude} ve {copilot}. Jira anahtarı Jira bağlantısında durur.', f) : '';
+}
+
+// ---------- Kullanıcının API'leri: kılavuzdan bağlantı ----------
+// Kullanıcı kılavuzu verir (dosya, adres ya da metin); sunucu adresi, giriş yöntemini ve işlemleri çıkarır (bkz.
+// src/api-kilavuz.js), kullanıcı gözden geçirip kaydeder. Her API listede ve mesaj kutusunun altındaki seçicide kendi adıyla
+// ayrı bir bağlantıdır ("api-<kimlik>"). Aynı anda birden çok kılavuz verilebilir; sırayla onaylanır.
+const apiUi = { queue: [], total: 0, errors: [], busy: '', result: {}, detail: {}, edit: '', update: '', filter: '' };
+HELP_PROMPTS[API_NEW] = () => T('Bir API\'nin kılavuzunu Atölye\'ye ekleyip yapay zekâya kullandırmak istiyorum ama teknik biri değilim. API ekibinden tam olarak ne istemeliyim (OpenAPI / Swagger dosyası, sunucu adresi, API anahtarı, yalnızca okuma yetkisi)? Onlara gönderebileceğim kısa bir mesaj da yaz.');
+/** Sunucudan gelen API'ler bağlantı listesine eklenir, silinenler çıkarılır */
+function registerApis() {
+  for (const id of Object.keys(LINKS)) if (LINKS[id].api || LINKS[id].mcp) { delete LINKS[id]; delete LINK_TOOLS[id]; }
+  for (const a of links.status?.apis || []) {
+    LINKS[a.link] = { name: a.name, api: a.id };
+    LINK_TOOLS[a.link] = `api_islemler, api_oku${a.write ? ', api_yaz' : ''}`;
+  }
+  for (const m of links.status?.mcps || []) {
+    const base = `mcp-${m.name.toLowerCase()}`.slice(0, 30); // işlerin ve akışların kabul ettiği bağlantı kimliği
+    let id = base;
+    for (let n = 2; LINKS[id]; n++) id = `${base.slice(0, 28)}-${n}`;
+    m.link = id;
+    LINKS[id] = { name: m.name, mcp: true, custom: true, server: m.name };
+    links.status.services[id] = { connected: m.enabled };
+  }
+}
+const apiCall = (path, body, method = body ? 'POST' : 'GET') => fetch(`/api/apiler${path}?lang=${getLang()}`, { method, ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) })
+  .then((r) => r.json()).catch((e) => ({ error: e.message }));
+const API_KINDS = { openapi: 'OpenAPI', swagger: 'Swagger', postman: 'Postman' };
+const apiKind = (kind) => API_KINDS[kind] || T('Belge');
+const apiErr = (text) => el('div', { class: 'links-result err', role: 'alert', text });
+const readFile64 = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(',')[1] || '');
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(file);
+});
+
+/** inputs: [{ label, body: async () => istek }]. target: yenilenecek API'nin kimliği ('' ise yeni API) */
+async function readApiGuides(inputs, target = '') {
+  if (apiUi.busy || !inputs.length) return;
+  apiUi.errors = [];
+  if (!apiUi.queue.length) apiUi.total = 0;
+  for (const [i, x] of inputs.entries()) {
+    apiUi.busy = inputs.length > 1 ? T('Kılavuz okunuyor ({n}/{total}): {name}', { n: i + 1, total: inputs.length, name: x.label }) : T('Kılavuz okunuyor: {name}', { name: x.label });
+    redrawApi();
+    let d;
+    try { d = await apiCall('/oku', await x.body()); } catch (e) { d = { error: e?.message || String(e) }; }
+    if (d.error) apiUi.errors.push(inputs.length > 1 ? `${x.label}: ${d.error}` : d.error);
+    else if (target) { apiUi.busy = ''; return applyApiUpdate(target, d); } else { apiUi.queue.push(d); apiUi.total++; }
+  }
+  apiUi.busy = '';
+  redrawApi();
+}
+/** Yalnızca API ekranı açıksa çizilir: okuma sürerken başka bağlantıya geçen kullanıcının formu silinmesin */
+function redrawApi() { if ((links.tab === API_NEW && mcpUi.kind === 'api') || LINKS[links.tab]?.api) renderLinks(); }
+
+async function applyApiUpdate(id, draft) {
+  const before = links.status.apis.find((a) => a.id === id);
+  if (!draft.ops.length && before?.count && !confirm(T('Yeni kılavuzda hiç işlem bulunamadı. Kayıtlı {n} işlem silinip bu kılavuz kullanılsın mı?', { n: before.count }))) return redrawApi();
+  const r = await apiCall('', { id, draft: draft.draft });
+  apiUi.update = '';
+  delete apiUi.detail[id];
+  if (r.error) apiUi.errors = [r.error];
+  else apiUi.result[id] = { ok: true, text: T('Kılavuz yenilendi: {before} işlem vardı, şimdi {after} işlem var. Giriş bilgileri korundu.', { before: before?.count ?? 0, after: draft.ops.length }) };
+  await loadLinks();
+  redrawApi();
+}
+
+/** Kılavuz verme alanı: bırakma kutusu, adres ve yapıştırma. target: yenilenecek API */
+function apiSource(target = '') {
+  if (apiUi.busy) return el('div', { class: 'api-drop busy', role: 'status' }, el('span', { class: 'btn-spin' }), el('span', { text: apiUi.busy }));
+  const files = (list) => readApiGuides([...list].slice(0, target ? 1 : 20).map((f) => ({ label: f.name, body: async () => {
+    if (f.size > 15 * 1024 * 1024) throw new Error(T('{name} 15 MB\'tan büyük', { name: f.name }));
+    return { name: f.name, data: await readFile64(f) };
+  } })), target);
+  const input = el('input', { type: 'file', multiple: !target, class: 'api-file', accept: '.json,.yaml,.yml,.md,.markdown,.txt,.html,.htm,.pdf,.docx,.pptx,.xlsx' });
+  input.onchange = () => files(input.files);
+  const drop = el('label', { class: 'api-drop' }, input,
+    icon('<path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>'),
+    el('strong', { text: target ? T('Yeni kılavuz dosyasını buraya bırakın ya da seçin') : T('Kılavuz dosyalarını buraya bırakın ya da seçin') }),
+    el('span', { text: T('OpenAPI / Swagger (JSON, YAML), Postman koleksiyonu, Markdown, Word, PDF ya da web sayfası') }));
+  for (const ev of ['dragenter', 'dragover']) drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('drag'); });
+  for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, () => drop.classList.remove('drag'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer.files.length) files(e.dataTransfer.files); });
+  const url = el('input', { type: 'text', inputmode: 'url', placeholder: 'https://api.sirket.com/swagger', spellcheck: 'false', autocomplete: 'off', 'aria-label': T('Kılavuzun adresi') });
+  const readUrl = () => { const v = url.value.trim(); if (v) readApiGuides([{ label: v, body: async () => ({ url: /^https?:\/\//i.test(v) ? v : `https://${v}` }) }], target); else url.focus(); };
+  url.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); readUrl(); } });
+  const paste = el('textarea', { rows: '6', spellcheck: 'false', placeholder: 'GET /siparisler/{no}\ncurl https://api.sirket.com/v1/siparisler', 'aria-label': T('Kılavuz metni') });
+  return el('div', { class: 'api-source' }, drop,
+    el('label', { class: 'links-field' }, el('span', { text: T('Ya da kılavuzun adresi') }),
+      el('div', { class: 'links-row' }, url, el('button', { class: 'btn', type: 'button', text: T('Oku'), onclick: readUrl })),
+      el('small', { text: T('Swagger sayfasının adresi de olur; Atölye arkasındaki belgeyi bulur.') })),
+    el('details', { class: 'api-more' }, el('summary', { text: T('Ya da metni yapıştırın') }),
+      el('div', { class: 'links-field' }, paste, el('small', { text: T('Belgeden bir bölüm ya da birkaç curl örneği yeterlidir. Gerçek parola ve anahtarları yapıştırmayın.') })),
+      el('div', { class: 'links-actions' }, el('button', { class: 'btn', type: 'button', text: T('Metni oku'), onclick: () => { if (paste.value.trim()) readApiGuides([{ label: T('yapıştırılan metin'), body: async () => ({ text: paste.value }) }], target); else paste.focus(); } }))));
+}
+
+const METHOD_CLASS = { GET: 'get', POST: 'post', PUT: 'put', PATCH: 'put', DELETE: 'delete' };
+/** İşlem listesi: aranır, bölümlerine göre gruplanır; uzun listede ilk 200'ü çizilir */
+function apiOps(ops) {
+  const box = el('div', { class: 'api-ops-list' });
+  const draw = (q) => {
+    const f = q.trim().toLocaleLowerCase('tr');
+    const hit = ops.filter((o) => !f || `${o.method} ${o.path} ${o.summary} ${o.tag} ${o.id}`.toLocaleLowerCase('tr').includes(f));
+    const rows = [];
+    let tag = null;
+    for (const o of [...hit].sort((a, b) => (a.tag || '').localeCompare(b.tag || '', 'tr')).slice(0, 200)) {
+      if (o.tag !== tag) { tag = o.tag; if (tag) rows.push(el('div', { class: 'api-tag', text: tag })); }
+      rows.push(el('div', { class: `api-op${o.deprecated ? ' old' : ''}` }, el('span', { class: `api-method ${METHOD_CLASS[o.method] || ''}`, text: o.method }),
+        el('div', { class: 'api-op-main' }, el('code', { text: o.path }), o.summary ? el('span', { text: o.summary }) : null)));
+    }
+    if (hit.length > 200) rows.push(el('div', { class: 'links-empty', text: T('… ve {n} işlem daha; aramayla daraltın.', { n: hit.length - 200 }) }));
+    box.replaceChildren(...(rows.length ? rows : [el('div', { class: 'links-empty', text: T('Eşleşen işlem yok.') })]));
+  };
+  draw('');
+  if (ops.length <= 8) return box;
+  const search = el('input', { type: 'search', placeholder: T('İşlem ara…'), 'aria-label': T('İşlem ara…'), spellcheck: 'false', autocomplete: 'off' });
+  search.addEventListener('input', () => draw(search.value));
+  return el('div', { class: 'api-ops' }, el('div', { class: 'links-field' }, search), box);
+}
+const apiCounts = (total, read) => T('{total} işlem: {read} okuma, {write} değişiklik', { total, read, write: total - read });
+
+/** Yeni API'nin (draft) ya da kayıtlı API'nin (cur) formu */
+function apiForm({ draft = null, cur = null }) {
+  const auth = cur?.auth || draft.auth || { type: 'none' };
+  const field = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint ? el('small', { text: hint }) : null);
+  const input = (value, attrs = {}) => el('input', { type: 'text', value: value || '', spellcheck: 'false', autocomplete: 'off', ...attrs });
+  const name = input(cur?.name || draft?.title?.slice(0, 40), { maxlength: '40', placeholder: T('ör. Stok API') });
+  const servers = draft?.servers || [];
+  const url = input(cur?.url || servers[0], { inputmode: 'url', placeholder: 'https://api.sirket.com/v1' });
+  const pickServer = servers.length > 1 ? el('select', { class: 'links-select', 'aria-label': T('Kılavuzdaki adresler'), onchange: (e) => { url.value = e.target.value; } }, ...servers.map((s) => el('option', { value: s, text: s }))) : null;
+  const type = el('select', { class: 'links-select' }, ...[['none', T('Giriş gerekmiyor')], ['bearer', T('Erişim belirteci (Bearer)')], ['key', T('API anahtarı')], ['basic', T('Kullanıcı adı ve parola')], ['oauth', T('OAuth (istemci kimliği ve gizli anahtar)')]].map(([v, t]) => el('option', { value: v, text: t })));
+  type.value = auth.type;
+  const a = {
+    user: input(auth.user), name: input(auth.name, { placeholder: 'X-API-Key' }), tokenUrl: input(auth.tokenUrl, { placeholder: 'https://giris.sirket.com/oauth/token' }), scope: input(auth.scope),
+    in: el('select', { class: 'links-select' }, el('option', { value: 'header', text: T('İstek başlığında') }), el('option', { value: 'query', text: T('Adreste (sorgu parametresi)') })),
+    secret: secretInput(cur?.auth?.hasSecret, T('Buraya yapıştırın')),
+  };
+  a.in.value = auth.in || 'header';
+  const authBox = el('div', { class: 'api-auth' });
+  // İşlev olarak: aynı kutu (a.secret, a.user) birden çok türde geçer, hepsi birden kurulursa sonuncuya taşınır
+  const drawAuth = () => authBox.replaceChildren(...({
+    none: () => [], bearer: () => [field(T('Erişim belirteci'), a.secret, T('"Bearer" sözcüğünü yazmanız gerekmez.'))],
+    key: () => [field(T('API anahtarı'), a.secret), el('div', { class: 'api-two' }, field(T('Anahtarın gönderildiği alan'), a.name), field(T('Yeri'), a.in))],
+    basic: () => [el('div', { class: 'api-two' }, field(T('Kullanıcı adı'), a.user), field(T('Parola'), a.secret))],
+    oauth: () => [el('div', { class: 'api-two' }, field(T('İstemci kimliği (client ID)'), a.user), field(T('Gizli anahtar (client secret)'), a.secret)), field(T('Belirteç adresi (token URL)'), a.tokenUrl), field(T('Kapsam (scope, isteğe bağlı)'), a.scope)],
+  })[type.value]());
+  type.onchange = () => {
+    // Başka giriş türünde kayıtlı anahtar kullanılmaz: noktalar kalırsa kayıtlı sanılır
+    if (a.secret.value === SAVED_SECRET && type.value !== auth.type) a.secret.value = '';
+    drawAuth();
+  };
+  drawAuth();
+  const check = (on, label, hint) => { const box = el('input', { type: 'checkbox', checked: Boolean(on) }); return { box, node: el('label', { class: 'links-field' }, el('span', {}, box, el('span', { text: ` ${label}` })), el('small', { text: hint })) }; };
+  const write = check(cur?.write, T('Değişiklik yapan işlemlere izin ver'), T('Kapalıyken yapay zekâ yalnızca veri okur. Açıkken kayıt ekleme, güncelleme ve silme de isteyebilir; her istek önce size gösterilir ve onayınız istenir.'));
+  const prod = check(cur?.prod, T('Canlı (prod) ortam'), T('İşaretlerseniz yapay zekâya bunun canlı ortam olduğu ve buraya yalnızca siz açıkça istediğinizde bakması gerektiği söylenir.'));
+  const local = check(cur?.localOnly, T('Yalnızca yerel modelle kullan'), T('API kişisel ya da gizli veri döndürüyorsa işaretleyin: bu bağlantı yalnızca yerel LLM oturumlarında görünür.'));
+  const headers = el('textarea', { rows: '2', spellcheck: 'false', placeholder: 'X-Tenant: 42' });
+  headers.value = cur?.headers || '';
+  const result = el('div');
+  const saveBtn = el('button', { class: 'btn primary', type: 'button', text: cur ? T('Kaydet ve sına') : T('Ekle ve sına'), onclick: async () => {
+    saveBtn.disabled = true;
+    result.replaceChildren();
+    const r = await apiCall('', { ...(cur ? { id: cur.id } : { draft: draft.draft }), name: name.value, url: url.value, headers: headers.value, write: write.box.checked, prod: prod.box.checked, localOnly: local.box.checked,
+      auth: { type: type.value, user: a.user.value, name: a.name.value, in: a.in.value, tokenUrl: a.tokenUrl.value, scope: a.scope.value, secret: secretValue(a.secret) } });
+    saveBtn.disabled = false;
+    if (r.error) { result.replaceChildren(apiErr(r.error)); result.scrollIntoView({ block: 'nearest' }); return; }
+    if (draft) { apiUi.queue.shift(); if (!apiUi.queue.length) apiUi.total = 0; }
+    apiUi.edit = '';
+    delete apiUi.detail[r.saved];
+    await loadLinks();
+    // Sırada başka kılavuz varsa onunla sürer; sınama arka planda biter ve API'nin kendi ekranında görünür
+    testApi(r.saved);
+    selectLink(draft && apiUi.queue.length ? API_NEW : `api-${r.saved}`);
+  } });
+  return [
+    field(T('Adı'), name, T('Listede ve sorularınızda bu adla geçer.')),
+    el('label', { class: 'links-field' }, el('span', { text: T('Sunucu adresi') }), pickServer, url, el('small', { text: url.value ? T('İstekler yalnızca bu adresin altına gider.') : T('Kılavuzda tam adres yazmıyor; API ekibinden öğrenip yazın.') })),
+    field(T('Giriş yöntemi'), type, !cur && auth.type !== 'none' ? T('Kılavuza göre seçildi.') : !cur ? T('Kılavuzda giriş yöntemi bulunamadı; API anahtar istiyorsa buradan seçin.') : ''),
+    authBox, write.node, prod.node, local.node,
+    el('details', { class: 'api-more', open: Boolean(headers.value) }, el('summary', { text: T('Her isteğe eklenecek başlıklar (isteğe bağlı)') }), el('div', { class: 'links-field' }, headers, el('small', { text: T('Her satıra bir tane, "Ad: değer" biçiminde. Kayıtlı değerler gizli görünür.') }))),
+    result,
+    el('div', { class: 'links-actions' }, saveBtn,
+      el('button', { class: 'btn ghost', type: 'button', text: draft && apiUi.queue.length > 1 ? T('Bunu atla') : T('Vazgeç'), onclick: () => {
+        if (draft) { apiUi.queue.shift(); if (!apiUi.queue.length) apiUi.total = 0; } else apiUi.edit = '';
+        renderLinks();
+      } })),
+  ];
+}
+const apiNote = () => { $('#linksNote').textContent = T('API\'nin bilgileri ve anahtarı yalnızca bu bilgisayarda, ~/.atolye/apiler.json dosyasında düz metin olarak saklanır. Anahtar yapay zekâya gösterilmez.'); };
+
+function renderApiAddTab() {
+  const draft = apiUi.queue[0];
+  const errors = apiUi.errors.map(apiErr);
+  if (!draft || apiUi.busy) {
+    $('#linksBody').replaceChildren(
+      el('p', { class: 'links-intro', text: T('API\'nin kılavuzunu verin: Atölye sunucu adresini, giriş yöntemini ve yapılabilecek işlemleri kılavuzdan çıkarır, siz gözden geçirip eklersiniz. Birden çok dosyayı birlikte verebilirsiniz; her biri ayrı bir bağlantı olur.') }),
+      ...errors, apiSource(), el('div', { class: 'links-actions' }, helpButton(API_NEW)));
+    return apiNote();
+  }
+  const read = draft.ops.filter((o) => o.method === 'GET').length;
+  const n = apiUi.total - apiUi.queue.length + 1;
+  $('#linksBody').replaceChildren(...[
+    ...errors,
+    apiUi.total > 1 ? el('div', { class: 'command-head', text: T('Kılavuz {n}/{total}', { n, total: apiUi.total }) }) : null,
+    el('div', { class: 'api-found' },
+      el('div', { class: 'api-found-head' }, el('strong', { text: draft.title || T('Adsız API') }), el('span', { class: 'api-kind', text: `${apiKind(draft.kind)}${draft.version ? ` · ${draft.version}` : ''}` })),
+      draft.description ? el('p', { text: draft.description.slice(0, 220) }) : null,
+      draft.ops.length ? el('details', {}, el('summary', { text: apiCounts(draft.ops.length, read) }), apiOps(draft.ops))
+        : el('p', { class: 'api-warn', text: T('Kılavuzda "GET /yol" biçiminde bir işlem bulunamadı. Yine de ekleyebilirsiniz: yapay zekâ gerektiğinde kılavuzun metnini okuyup işlemi oradan çıkarır.') }),
+      draft.skipped ? el('p', { class: 'api-warn', text: T('{n} istek alınmadı (başka bir sunucuya gidiyor ya da sınır aşıldı). Başka sunucu için ayrı bir API ekleyin.', { n: draft.skipped }) }) : null,
+      draft.guideCut ? el('p', { class: 'api-warn', text: T('Kılavuz çok uzun; metninin yalnızca baş kısmı saklanır.') }) : null),
+    ...apiForm({ draft }),
+  ].filter(Boolean));
+  apiNote();
+}
+
+async function testApi(id) {
+  apiUi.result[id] = { pending: true };
+  if (LINKS[links.tab]?.api === id && !apiUi.edit) renderLinks();
+  const r = await apiCall(`/${encodeURIComponent(id)}/sina`, {});
+  const v = { op: r.op, status: r.status };
+  apiUi.result[id] = r.error ? { ok: false, text: T('Bağlanılamadı: {error}', { error: r.error }), error: r.error }
+    : r.code === 'auth' ? { ok: false, text: T('Sunucuya ulaşıldı ama giriş kabul edilmedi ({op}, HTTP {status}). Giriş yöntemini ve anahtarı kontrol edin.', v), error: `HTTP ${r.status}` }
+      : r.code === 'server' ? { ok: false, text: T('Sunucu hata verdi ({op}, HTTP {status}). API şu an çalışmıyor olabilir; biraz sonra yeniden sınayın.', v), error: `HTTP ${r.status}` }
+        : r.sure ? { ok: true, text: T('Bağlantı çalışıyor ({op}, HTTP {status}).', v) }
+          : { ok: true, warn: true, text: T('Sunucuya ulaşıldı ama girişin doğru olduğu kesinleşmedi ({op}, HTTP {status}); sınamaya uygun, parametresiz bir okuma işlemi yok ya da beklenen yanıtı vermedi. İlk sorunuzda belli olur.', v) };
+  if (LINKS[links.tab]?.api === id && !apiUi.edit && !apiUi.update) renderLinks();
+}
+
+function renderApiTab(link) {
+  const cur = links.status.apis.find((a) => a.link === link);
+  apiNote();
+  if (apiUi.edit === cur.id) return $('#linksBody').replaceChildren(...apiForm({ cur }));
+  const r = apiUi.result[cur.id];
+  const box = r ? el('div', { class: `links-result ${r.pending ? '' : r.warn ? 'warn' : r.ok ? 'ok' : 'err'}`, role: 'status', text: r.pending ? T('Bağlantı sınanıyor…') : r.text }) : null;
+  if (r?.error) box.append(el('div', {}, askErrorButton(T('{name} bağlantısını kurma', { name: cur.name }), r.error)));
+  const btn = (text, onclick, attrs = {}) => el('button', { class: 'btn ghost', type: 'button', text, onclick, ...attrs });
+  const detail = apiUi.detail[cur.id];
+  if (!detail) apiCall(`/${encodeURIComponent(cur.id)}`).then((d) => { apiUi.detail[cur.id] = d; if (links.tab === link && !apiUi.edit && !apiUi.update) renderLinks(); });
+  const fact = (k, v) => el('div', {}, el('dt', { text: k }), el('dd', { text: v, title: v }));
+  const authName = { none: T('Giriş gerekmiyor'), bearer: T('Erişim belirteci (Bearer)'), key: `${T('API anahtarı')} (${cur.auth.name})`, basic: `${T('Kullanıcı adı ve parola')} (${cur.auth.user})`, oauth: 'OAuth' }[cur.auth.type];
+  $('#linksBody').replaceChildren(...[
+    box, ...apiUi.errors.map(apiErr),
+    el('div', { class: 'links-actions' },
+      el('button', { class: 'btn primary', type: 'button', text: T('Bu API ile sohbet aç'), onclick: () => { apiChat(link); } }),
+      btn(T('Sına'), () => testApi(cur.id), { disabled: Boolean(r?.pending) }), btn(T('Düzenle'), () => { apiUi.edit = cur.id; apiUi.update = ''; renderLinks(); }),
+      btn(T('Kılavuzu yenile'), () => {
+        apiUi.errors = [];
+        // Adresten eklenen kılavuz aynı adresten yeniden okunur; dosya ve metin yeniden istenir
+        if (cur.source?.type === 'url' && apiUi.update !== cur.id) { apiUi.update = cur.id; return readApiGuides([{ label: cur.source.value, body: async () => ({ url: cur.source.value }) }], cur.id); }
+        apiUi.update = apiUi.update === cur.id ? '' : cur.id;
+        renderLinks();
+      }, { disabled: Boolean(apiUi.busy) }),
+      btn(T('Kaldır'), async () => {
+        if (!confirm(T('{name} API\'si ve kayıtlı anahtarı silinsin mi?', { name: cur.name }))) return;
+        const res = await apiCall(`/${encodeURIComponent(cur.id)}`, null, 'DELETE');
+        if (res.error) { apiUi.errors = [res.error]; return renderLinks(); }
+        delete apiUi.result[cur.id]; delete apiUi.detail[cur.id];
+        await loadLinks();
+        selectLink(links.status?.apis?.[0]?.link || API_NEW);
+      })),
+    apiUi.update === cur.id ? apiSource(cur.id) : null,
+    el('dl', { class: 'api-facts' },
+      fact(T('Adres'), cur.url), fact(T('Giriş'), authName),
+      fact(T('İzin'), cur.write ? T('Okur; değişiklik için her seferinde onay ister') : T('Yalnızca okur')),
+      cur.prod ? fact(T('Ortam'), T('CANLI')) : null, cur.localOnly ? fact(T('Oturum'), T('Yalnızca yerel model')) : null,
+      fact(T('Kılavuz'), [apiKindOf(cur), cur.version, new Date(cur.updatedAt).toLocaleDateString(locale())].filter(Boolean).join(' · '))),
+    cur.count ? el('div', { class: 'command-head', text: apiCounts(cur.count, cur.readCount) }) : el('p', { class: 'links-intro', text: T('Bu kılavuzdan hazır işlem çıkmadı; yapay zekâ kılavuzun metnini okuyarak çalışır.') }),
+    !cur.count ? null : detail?.ops ? apiOps(detail.ops) : detail?.error ? apiErr(detail.error) : el('div', { class: 'links-empty', text: T('Yükleniyor…') }),
+  ].filter(Boolean));
+}
+const apiKindOf = (a) => a.source?.value || T('yapıştırılan metin');
+/** Araç listesi oturum açılırken yüklenir: yeni eklenen API için yeni oturum açılır ve bağlantı seçili gelir */
+function apiChat(link) {
+  if (!LINKS[link]) return;
+  linksDlg.close();
+  newSession(state.cwd);
+  setActiveLink(link);
+  dom.input.focus();
+}
+
+// ---------- Kullanıcının MCP sunucuları ve geliştirme araçları (IDE) ----------
+// Kayıt ve deneme Ayarlar > MCP sunucuları ile ortaktır (bkz. src/mcp-sunuculari.js). Burada her sunucu, API'ler gibi, listede ve
+// mesaj kutusundaki seçicide kendi adıyla bir bağlantıdır. Yapılandırma yapıştırılır, Atölye alanları kendisi doldurur.
+const mcpUi = { kind: 'api', ide: 'intellij', queue: [], total: 0, sse: 0, errors: [], busy: false, result: {}, edit: '' };
+const mcpCall = (path, body) => sCall(`/api/settings/mcp-sunuculari${path}`, body);
+const mcpOf = (link) => links.status?.mcps?.find((m) => m.link === link);
+const mcpKey = (m) => ({ name: m.name, scope: m.scope });
+const mcpErrors = () => mcpUi.errors.map(apiErr);
+const mcpEmptyDraft = () => ({ name: '', type: 'stdio', command: '', url: '', secrets: '', missing: [], manual: true });
+const mcpNote = () => { $('#linksNote').textContent = T('Bilgiler yalnızca bu bilgisayarda, ~/.atolye/baglantilar.json dosyasında düz metin olarak saklanır. Sunucunun araçları yeni açılan oturumlarda kullanılır.'); };
+
+async function readMcpConfig(text) {
+  mcpUi.busy = true;
+  const r = await mcpCall('/oku', { text });
+  mcpUi.busy = false;
+  mcpUi.errors = r.ok ? [] : [r.error];
+  if (r.ok) { mcpUi.queue = r.servers; mcpUi.total = r.servers.length; mcpUi.sse = r.sse; }
+  if (links.tab === API_NEW) renderLinks();
+}
+/** Yapılandırma yapıştırma kutusu */
+function mcpPaste(label, hint) {
+  const box = el('textarea', { rows: '6', spellcheck: 'false', autocomplete: 'off', placeholder: '{\n  "mcpServers": {\n    "stok": { "command": "npx", "args": ["-y", "stok-mcp"] }\n  }\n}' });
+  const read = el('button', { class: 'btn primary', type: 'button', text: T('Yapılandırmayı oku'), onclick: () => { if (!box.value.trim()) return box.focus(); read.disabled = true; readMcpConfig(box.value).finally(() => { read.disabled = false; }); } });
+  return [el('label', { class: 'links-field' }, el('span', { text: label }), box, el('small', { text: hint })), el('div', { class: 'links-actions' }, read)];
+}
+
+async function saveMcp(body) {
+  const r = await mcpCall('', body);
+  if (r.ok) await loadLinks();
+  return r;
+}
+const mcpLinkOf = (name, scope) => links.status?.mcps?.find((m) => m.name === name && m.scope === scope)?.link;
+
+/** Yeni (draft) ya da kayıtlı (cur) sunucunun formu */
+function mcpForm({ draft = null, cur = null }) {
+  const d = draft || { name: cur.name, type: cur.type === 'stdio' ? 'stdio' : 'http', command: cur.command, url: cur.url, secrets: '', missing: [] };
+  const saved = cur ? (cur.type === 'stdio' ? cur.env : cur.headers) : [];
+  const field = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint ? el('small', { text: hint }) : null);
+  const input = (value, attrs) => el('input', { type: 'text', value: value || '', spellcheck: 'false', autocomplete: 'off', ...attrs });
+  const name = input(d.name, { maxlength: '40', placeholder: 'stok-sunucusu' });
+  const type = el('select', { class: 'links-select' }, el('option', { value: 'stdio', text: T('Bu bilgisayarda çalışan program (stdio)') }), el('option', { value: 'http', text: T('Adresle bağlanılan sunucu (HTTP)') }));
+  type.value = d.type;
+  const command = input(d.command, { placeholder: 'npx -y paket-adi' });
+  const url = input(d.url, { inputmode: 'url', placeholder: 'https://sunucu.example/mcp' });
+  const secrets = el('textarea', { rows: '3', spellcheck: 'false', autocomplete: 'off' });
+  secrets.value = d.secrets || '';
+  const missing = (d.missing || []).map((m) => ({ command: T('Komut'), url: T('Adres') })[m] || m).join(', ');
+  const target = el('div', { class: 'api-auth' });
+  const draw = () => {
+    const stdio = type.value === 'stdio';
+    const kept = cur && type.value === (cur.type === 'stdio' ? 'stdio' : 'http') && saved.length;
+    secrets.placeholder = kept ? T('Kayıtlı: {names} (değiştirmek için hepsini yeniden yazın; silmek için - yazın)', { names: saved.join(', ') }) : stdio ? 'API_KEY=...' : 'Authorization: Bearer ...';
+    target.replaceChildren(
+      stdio ? field(T('Komut'), command, T('Bu komut bilgisayarınızda sizin yetkinizle çalışır; yalnızca güvendiğiniz sunucuları ekleyin.')) : field(T('Adres'), url),
+      field(stdio ? T('Ortam değişkenleri (isteğe bağlı)') : T('Başlıklar (isteğe bağlı)'), secrets, stdio ? T('Her satıra bir AD=değer.') : T('Her satıra bir Ad: değer; erişim anahtarı buraya yazılır.')));
+  };
+  type.onchange = draw;
+  draw();
+  const project = state.cwd && !isGeneral(state.cwd) ? state.cwd : '';
+  const dirs = [...new Set([cur?.scope, project].filter(Boolean))];
+  const scope = el('select', { class: 'links-select' }, el('option', { value: '', text: T('Tüm klasörler') }), ...dirs.map((x) => el('option', { value: x, text: T('Yalnızca {dir}', { dir: x }) })));
+  scope.value = cur?.scope || '';
+  const result = el('div');
+  const save = el('button', { class: 'btn primary', type: 'button', text: cur ? T('Kaydet ve sına') : T('Ekle ve sına'), onclick: async () => {
+    save.disabled = true;
+    result.replaceChildren();
+    const body = { original: cur ? mcpKey(cur) : undefined, name: name.value.trim(), type: type.value, command: command.value, url: url.value, scope: scope.value, enabled: cur ? cur.enabled : true, ...(type.value === 'http' ? { headers: secrets.value } : { env: secrets.value }) };
+    const r = await saveMcp(body);
+    save.disabled = false;
+    if (!r.ok) { result.replaceChildren(apiErr(r.error)); result.scrollIntoView({ block: 'nearest' }); return; }
+    if (draft) mcpUi.queue.shift();
+    mcpUi.edit = '';
+    const link = mcpLinkOf(body.name, body.scope);
+    testMcp(link);
+    selectLink(draft && mcpUi.queue.length ? API_NEW : link);
+  } });
+  return [
+    missing ? el('div', { class: 'links-result warn', text: T('Yapılandırmada yer tutucu var; gerçek değeri yazın: {names}', { names: missing }) }) : null,
+    field(T('Ad'), name, T('Harf, rakam, - ve _ kullanın.')), field(T('Tür'), type), target,
+    field(T('Nerede kullanılsın'), scope, T('Bir klasör seçerseniz yalnızca o klasördeki oturumlar görür.')),
+    result,
+    el('div', { class: 'links-actions' }, save, el('button', { class: 'btn ghost', type: 'button', text: draft && mcpUi.queue.length > 1 ? T('Bunu atla') : T('Vazgeç'), onclick: () => { if (draft) mcpUi.queue.shift(); else mcpUi.edit = ''; renderLinks(); } })),
+  ].filter(Boolean);
+}
+
+/** Kayıtlı sunucuyu başlatıp araçlarını okur (gizli değerler sunucudaki kayıttan gelir) */
+async function testMcp(link) {
+  const m = mcpOf(link);
+  if (!m) return;
+  mcpUi.result[link] = { pending: true };
+  if (links.tab === link && !mcpUi.edit) renderLinks();
+  const r = await mcpCall('/test', { original: mcpKey(m), name: m.name, scope: m.scope, type: m.type === 'stdio' ? 'stdio' : 'http', command: m.command, url: m.url });
+  mcpUi.result[link] = r.ok ? { ok: r.tools.length > 0, warn: !r.tools.length, tools: r.tools, text: r.tools.length ? T('Bağlantı çalışıyor; {n} araç var.', { n: r.tools.length }) : T('Sunucu yanıt verdi ama hiç araç bildirmedi.') } : { ok: false, text: r.error, error: r.error };
+  if (links.tab === link && !mcpUi.edit) renderLinks();
+}
+
+function renderMcpTab(link) {
+  const m = mcpOf(link);
+  mcpNote();
+  if (mcpUi.edit === link) return $('#linksBody').replaceChildren(...mcpForm({ cur: m }));
+  const r = mcpUi.result[link];
+  const box = r ? el('div', { class: `links-result ${r.pending ? '' : r.warn ? 'warn' : r.ok ? 'ok' : 'err'}`, role: 'status', text: r.pending ? T('Bağlantı sınanıyor…') : r.text }) : null;
+  if (r?.error) box.append(el('div', {}, askErrorButton(T('{name} bağlantısını kurma', { name: m.name }), r.error)));
+  const btn = (text, onclick, attrs = {}) => el('button', { class: 'btn ghost', type: 'button', text, onclick, ...attrs });
+  const act = async (path, body) => {
+    const res = await mcpCall(path, body);
+    mcpUi.errors = res.ok ? [] : [res.error];
+    await loadLinks();
+    return res.ok;
+  };
+  const fact = (k, v) => el('div', {}, el('dt', { text: k }), el('dd', { text: v, title: v }));
+  const secrets = m.type === 'stdio' ? m.env : m.headers;
+  $('#linksBody').replaceChildren(...[
+    box, ...mcpErrors(),
+    m.enabled ? null : el('div', { class: 'links-result', text: T('Bu sunucu kapalı; oturumlarda kullanılmaz.') }),
+    el('div', { class: 'links-actions' },
+      m.enabled ? el('button', { class: 'btn primary', type: 'button', text: T('Bununla sohbet aç'), disabled: !roleTabs().includes(link), title: roleTabs().includes(link) ? null : T('Yalnızca {dir}', { dir: m.scope }), onclick: () => apiChat(link) }) : null,
+      btn(T('Sına'), () => testMcp(link), { disabled: Boolean(r?.pending) }),
+      m.oauth && (m.oauth.signedIn || !r?.tools) ? btn(m.oauth.signedIn ? T('Girişi yönet') : T('Giriş yap'), () => { linksDlg.close(); openSettingsTab('mcp'); }) : null,
+      btn(T('Düzenle'), () => { mcpUi.edit = link; renderLinks(); }),
+      btn(m.enabled ? T('Kapat') : T('Aç'), async () => { await act('/enabled', { ...mcpKey(m), enabled: !m.enabled }); renderLinks(); }),
+      btn(T('Kaldır'), async () => {
+        if (!confirm(T('{name} MCP sunucusu ve kayıtlı bilgileri silinsin mi?', { name: m.name }))) return;
+        if (await act('/remove', mcpKey(m))) { delete mcpUi.result[link]; selectLink(links.status?.mcps?.[0]?.link || links.status?.apis?.[0]?.link || API_NEW); } else renderLinks();
+      })),
+    el('dl', { class: 'api-facts' },
+      fact(T('Tür'), m.type === 'stdio' ? T('Bu bilgisayarda çalışan program (stdio)') : T('Adresle bağlanılan sunucu (HTTP)')),
+      fact(m.type === 'stdio' ? T('Komut') : T('Adres'), m.type === 'stdio' ? m.command : m.url),
+      fact(T('Kapsam'), m.scope ? T('Yalnızca {dir}', { dir: m.scope }) : T('Tüm klasörler')),
+      secrets.length ? fact(m.type === 'stdio' ? T('Ortam') : T('Başlıklar'), secrets.join(', ')) : null,
+      m.oauth?.signedIn ? fact(T('Giriş'), T('Giriş yapıldı')) : null),
+    r?.tools?.length ? el('div', { class: 'command-head', text: T('{n} araç', { n: r.tools.length }) }) : null,
+    r?.tools?.length ? el('div', { class: 'mcp-tools' }, ...r.tools.map((t) => el('code', { text: t }))) : r ? null : el('p', { class: 'links-intro', text: T('Araçlarını görmek için Sına deyin.') }),
+  ].filter(Boolean));
+}
+
+// Belgelerinden doğrulanan IDE'ler. IntelliJ'in MCP sunucusu yerleşiktir; VS Code ve Eclipse'te üçüncü taraf eklenti gerekir.
+const IDES = { intellij: 'IntelliJ IDEA', vscode: 'VS Code', eclipse: 'Eclipse' };
+const ECLIPSE_PARTS = [['eclipse-ide', () => T('Kod inceleme, arama, test, derleme'), true], ['eclipse-coder', () => T('Dosya düzenleme, yeniden düzenleme (refactoring)')], ['eclipse-runner', () => T('Çalıştırma ve hata ayıklama')], ['eclipse-git', () => T('Git işlemleri')], ['eclipse-context', () => T('Önbellek ve yerel dosya geçmişi')]];
+const extLink = (href, text) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', text });
+function ideScreen() {
+  const id = mcpUi.ide;
+  const steps = (...items) => el('ol', { class: 'links-steps' }, ...items.map((x) => el('li', {}, ...[x].flat())));
+  const pick = segmented(Object.entries(IDES), id, (v) => { mcpUi.ide = v; mcpUi.errors = []; renderLinks(); }, T('Geliştirme aracı'));
+  if (id === 'intellij') return [pick,
+    steps(T('IntelliJ IDEA 2025.2 ya da daha yenisinde Settings > AI (eski sürümlerde Tools) > MCP Server bölümünü açın, "Enable MCP Server" kutusunu işaretleyip Apply deyin.'),
+      T('Aynı bölümde "Copy HTTP Stream Config" düğmesine basın ve aşağıya yapıştırın.'),
+      T('WebStorm ve CLion gibi diğer JetBrains IDE\'lerinde de aynı bölüm vardır.')),
+    ...mcpPaste(T('IDE\'den kopyalanan yapılandırma'), T('IDE açık olduğu sürece çalışır. IDE\'deki "brave mode" kapalı kalırsa komutlar için IDE de onayınızı ister.')),
+    extLink('https://www.jetbrains.com/help/idea/mcp-server.html', T('JetBrains belgesi'))];
+  if (id === 'vscode') return [pick,
+    steps(T('VS Code\'un dışarıya açtığı yerleşik bir MCP sunucusu yok; bunun için üçüncü taraf bir eklenti gerekir.'),
+      [T('VS Code\'a şu eklentiyi kurun:'), ' ', extLink('https://marketplace.visualstudio.com/items?itemName=JuehangQin.vscode-mcp-server', 'VS Code MCP Server (JuehangQin)')],
+      T('Projenizi açın ve alttaki durum çubuğundan MCP sunucusunu başlatın.')),
+    el('div', { class: 'links-result warn', text: T('Bu eklenti parola istemez ve komut çalıştırabilir. Gerekmiyorsa eklentinin ayarlarından "shell" araçlarını kapatın.') }),
+    el('div', { class: 'links-actions' }, el('button', { class: 'btn primary', type: 'button', text: T('VS Code bağlantısını ekle'), onclick: () => { mcpUi.queue = [{ name: 'vscode', type: 'http', command: '', url: 'http://localhost:3000/mcp', secrets: '', missing: [] }]; mcpUi.total = 1; mcpUi.errors = []; renderLinks(); } })),
+    el('details', { class: 'api-more' }, el('summary', { text: T('VS Code\'da kayıtlı MCP sunucularını buraya almak istiyorum') }),
+      ...mcpPaste(T('mcp.json içeriği'), T('VS Code\'da komut paletinden "MCP: Open User Configuration" ile açılan dosyanın tamamını yapıştırın.')))];
+  const token = secretInput(false, T('Buraya yapıştırın'));
+  const base = el('input', { type: 'text', inputmode: 'url', value: 'http://localhost:8124', spellcheck: 'false', autocomplete: 'off' });
+  const parts = ECLIPSE_PARTS.map(([key, label, on]) => { const box = el('input', { type: 'checkbox', checked: Boolean(on) }); return { key, box, node: el('label', { class: 'settings-toggle' }, box, el('span', { text: label() })) }; });
+  const result = el('div');
+  const add = el('button', { class: 'btn primary', type: 'button', text: T('Ekle ve sına'), onclick: async () => {
+    const chosen = parts.filter((p) => p.box.checked);
+    if (!token.value.trim()) return token.focus();
+    if (!chosen.length) return result.replaceChildren(apiErr(T('En az bir araç grubu seçin.')));
+    add.disabled = true;
+    const done = [];
+    let error = '';
+    for (const p of chosen) {
+      const r = await mcpCall('', { name: p.key, type: 'http', url: `${base.value.trim().replace(/\/+$/, '')}/mcp/${p.key}`, scope: '', headers: `Authorization: Bearer ${token.value.trim().replace(/^Bearer\s+/i, '')}` });
+      if (!r.ok) { error = r.error; break; }
+      done.push(p.key);
+    }
+    await loadLinks();
+    add.disabled = false;
+    const made = done.map((n) => mcpLinkOf(n, '')).filter(Boolean);
+    made.forEach(testMcp);
+    if (error) return result.replaceChildren(apiErr(error));
+    selectLink(made[0]);
+  } });
+  return [pick,
+    steps([T('Eclipse\'in yerleşik MCP sunucusu yok; üçüncü taraf ve açık kaynak AssistAI eklentisini kurun:'), ' ', extLink('https://github.com/gradusnikov/eclipse-chatgpt-plugin', 'AssistAI')],
+      T('Window > Preferences > Assist AI > HTTP MCP Server bölümünde "Enable HTTP MCP Server" kutusunu işaretleyin, Generate ile bir belirteç (token) üretip Apply deyin.'),
+      T('Belirteci aşağıya yapıştırın ve kullanılacak araçları seçin.')),
+    el('label', { class: 'links-field' }, el('span', { text: T('Erişim belirteci') }), token),
+    el('label', { class: 'links-field' }, el('span', { text: T('Adres') }), base),
+    el('div', { class: 'links-field' }, el('span', { text: T('Araçlar') }), ...parts.map((p) => p.node), el('small', { text: T('Her grup ayrı bir bağlantı olur. Başka bir Eclipse eklentisi kullanıyorsanız yapılandırmasını "MCP sunucusu" bölümüne yapıştırın.') })),
+    result, el('div', { class: 'links-actions' }, add)];
+}
+/** Yan yana seçenekler (radyo grubu) */
+function segmented(options, value, onpick, label) {
+  return el('div', { class: 'mcp-kinds', role: 'radiogroup', 'aria-label': label }, ...options.map(([id, text]) => {
+    const b = el('input', { type: 'radio', name: `sec-${label}`, value: id, checked: id === value });
+    b.onchange = () => onpick(id);
+    return el('label', { class: id === value ? 'on' : '' }, b, el('span', { text }));
+  }));
+}
+
+/** Ekleme ekranı: önce ne ekleneceği seçilir. Gözden geçirilen taslak varken seçim gizlenir. */
+function renderAddTab() {
+  const pick = segmented([['api', T('API kılavuzu')], ['mcp', T('MCP sunucusu')], ['ide', T('IDE')]], mcpUi.kind, (v) => { mcpUi.kind = v; mcpUi.errors = []; renderLinks(); }, T('Ne eklemek istiyorsunuz?'));
+  if (mcpUi.kind === 'api') {
+    renderApiAddTab();
+    if (!apiUi.queue.length || apiUi.busy) $('#linksBody').prepend(pick);
+    return;
+  }
+  mcpNote();
+  const draft = mcpUi.queue[0];
+  if (draft) {
+    return $('#linksBody').replaceChildren(...[...mcpErrors(),
+      mcpUi.total > 1 ? el('div', { class: 'command-head', text: T('Sunucu {n}/{total}', { n: mcpUi.total - mcpUi.queue.length + 1, total: mcpUi.total }) }) : null,
+      mcpUi.sse ? el('div', { class: 'links-result warn', text: T('{n} sunucu alınmadı: eski SSE yöntemini kullanıyor.', { n: mcpUi.sse }) }) : null,
+      ...mcpForm({ draft })].filter(Boolean));
+  }
+  $('#linksBody').replaceChildren(pick, ...mcpErrors(), ...(mcpUi.kind === 'ide' ? ideScreen() : [
+    el('p', { class: 'links-intro', text: T('MCP sunucusu, bir programın araçlarını yapay zekâya açar. Sunucunun belgesindeki yapılandırmayı yapıştırın; Atölye alanları kendisi doldurur, siz gözden geçirip eklersiniz.') }),
+    ...mcpPaste(T('Yapılandırma, adres ya da komut'), T('Örnekler: "mcpServers" içeren JSON, https://… adresi, npx komutu ya da "claude mcp add" satırı.')),
+    el('div', { class: 'links-actions' }, el('button', { class: 'btn ghost', type: 'button', text: T('Elle doldur'), onclick: () => { mcpUi.queue = [mcpEmptyDraft()]; mcpUi.total = 1; mcpUi.sse = 0; mcpUi.errors = []; renderLinks(); } }))]));
 }
 
 // ---------- S3 nesne depolama bağlantısı ----------
@@ -9097,12 +10382,13 @@ function renderTestTab() {
   cloneBtn.onclick = busy(cloneBtn, T('İndiriliyor…'), async () => {
     const info = await fetch('/api/repo/info').then((x) => x.json()).catch(() => ({}));
     const r = await api(`/api/repo/clone?lang=${getLang()}`, { url: d.repoUrl.trim(), parent: info.defaultParent }).catch((e) => ({ ok: false, error: e.message }));
-    // Depo daha önce indirilmişse o klasör kullanılır
-    if (!r.ok && r.code !== 'exists') return show({ ok: false, text: r.error || '?' });
+    // Depo daha önce indirilmişse sunucu dokunmadan o klasörü döndürür (ok + vardi); aynı adda başka bir klasör varsa
+    // (exists) o klasör bu depo değildir, kullanılmaz
+    if (!r.ok) return show({ ok: false, text: r.error || '?' });
     d.dir = r.dir; dir.value = r.dir;
-    if (r.ok) addProject(r.dir);
+    addProject(r.dir);
     await detect();
-    if (r.ok) show({ ok: true, text: `${T('Depo indirildi: {dir}', { dir: r.dir })} ${testUi.result?.ok ? testUi.result.text : ''}`.trim() });
+    show({ ok: true, text: [r.vardi ? '' : T('Depo indirildi: {dir}', { dir: r.dir }), ...(r.notlar || []), testUi.result?.ok ? testUi.result.text : ''].filter(Boolean).join(' ') });
   });
   const saveBtn = el('button', { class: 'btn primary', type: 'button', text: T('Kaydet') });
   saveBtn.onclick = busy(saveBtn, T('Kaydet'), async () => {
@@ -9655,7 +10941,11 @@ const argText = (v) => (v && typeof v === 'object' ? JSON.stringify(v) : String(
 const fetchLinks = () => activeLinks.filter((id) => (fetchTools[id] || []).length > 0);
 const usesFetchProtocol = () => currentEngine() === 'copilot' && fetchLinks().length > 0;
 /** İstenen işlem, bu soruda seçili bağlantılardan hangisine ait? */
-const fetchServiceOf = (op) => (autoFetch.service || []).find((id) => (fetchTools[id] || []).some((t) => t.name === op)) || null;
+// API'lerin araçları ortaktır: birden çok API seçiliyse hangisi olduğu isteğin "baglanti" alanından anlaşılır
+const fetchServiceOf = (op, args = {}) => {
+  const ids = (autoFetch.service || []).filter((id) => (fetchTools[id] || []).some((t) => t.name === op));
+  return ids.find((id) => LINKS[id]?.api && LINKS[id].name === args?.baglanti) || ids[0] || null;
+};
 
 /** Soruya, yapay zekânın veriyi nasıl isteyeceğini anlatan yönerge eklenir */
 function withFetchProtocol(text) {
@@ -9698,7 +10988,7 @@ function linkCall(body) {
 
 /** write: değişiklik yapan işlem; buraya yalnızca kullanıcı onay kartındaki düğmeye bastığında gelinir */
 async function runAutoFetch(req, card, write = false) {
-  const name = LINKS[fetchServiceOf(req.name)]?.name || req.name;
+  const name = LINKS[fetchServiceOf(req.name, req.args)]?.name || req.name;
   const what = Object.entries(req.args).map(([k, v]) => `${k}=${argText(v)}`).join(', ') || req.name;
   if (card) { card.classList.add('resolved'); $('.actions', card)?.remove(); card.append(el('div', { class: 'resolved-note', text: write ? T('İşlem yapılıyor…') : T('Veri getiriliyor…') })); }
   const live = state.liveId;
@@ -9728,7 +11018,7 @@ function checkFetchRequest() {
   const req = parseFetchRequest(autoFetch.text);
   autoFetch.text = '';
   if (!req) { autoFetch.active = false; return; } // yapay zekâ yanıt verdi: akış bitti
-  const service = fetchServiceOf(req.name);
+  const service = fetchServiceOf(req.name, req.args);
   const tool = (fetchTools[service] || []).find((t) => t.name === req.name);
   const name = LINKS[service]?.name || req.name;
   if (!tool) {
@@ -9784,7 +11074,8 @@ function renderFetchDialog() {
   pick.onchange = () => { fetchUi.tool = pick.value; fetchUi.result = null; renderFetchDialog(); };
   const inputs = {};
   const fields = Object.entries(tool.properties || {}).map(([key, p]) => {
-    const input = el('input', { type: p.type === 'number' ? 'number' : 'text', spellcheck: 'false', autocomplete: 'off' });
+    const input = p.enum ? el('select', { class: 'links-select' }, el('option', { value: '', text: T('Seçin…') }), ...p.enum.map((v) => el('option', { value: v, text: v })))
+      : p.type === 'boolean' ? el('input', { type: 'checkbox' }) : el('input', { type: p.type === 'number' ? 'number' : 'text', spellcheck: 'false', autocomplete: 'off' });
     inputs[key] = input;
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
     return el('label', { class: 'links-field' }, el('span', { text: `${p.description || key}${tool.required.includes(key) ? ' *' : ''}` }), input);
@@ -9798,6 +11089,7 @@ function renderFetchDialog() {
   async function run() {
     const args = {};
     for (const [k, input] of Object.entries(inputs)) {
+      if (input.type === 'checkbox') { if (input.checked) args[k] = true; continue; }
       const v = input.value.trim();
       if (v) args[k] = input.type === 'number' ? Number(v) : v;
     }

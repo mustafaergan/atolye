@@ -199,7 +199,8 @@ const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 test("bağlantı bilgileri Claude Code ve Copilot CLI'ın kendi ayar dosyalarına yazılır; diğer ayarlar korunur", () => {
   fs.writeFileSync(process.env.ATOLYE_CLAUDE_JSON, JSON.stringify({ numStartups: 5, mcpServers: { baska: { command: 'x' } } }));
   const st = integrations.save('jira', { url: `${base}/`, token: ' gizli-anahtar ' });
-  assert.deepEqual(st.services.jira, { url: base, email: '', hasToken: true, connected: true });
+  assert.deepEqual((({ items, ...ilk }) => ilk)(st.services.jira), { url: base, email: '', hasToken: true, connected: true });
+  assert.deepEqual(st.services.jira.items.map((r) => [r.id, r.name, r.hasToken, r.connected]), [['', 'Ana', true, true]]);
   assert.equal(JSON.stringify(st).includes('gizli-anahtar'), false, 'anahtar arayüze gönderilmez');
 
   const claude = read(process.env.ATOLYE_CLAUDE_JSON);
@@ -423,22 +424,6 @@ test('Graylog: belirteçle giriş, log arama ve akış listesi', async () => {
   assert.equal((await callTool('graylog_list_streams', {}, env)).content[0].text, 's1 | Uygulama — uygulama logları');
   integrations.save('graylog', { url: base, token: 'yanlis' });
   assert.match((await integrations.test('graylog')).error, /401/);
-  integrations.remove('graylog');
-});
-
-test('Graylog test ve prod ayrı bağlantılardır: ayrı adres, belirteç ve araçlar', async () => {
-  integrations.save('graylog', { url: base, token: 'gl-belirtec' });
-  integrations.save('graylogprod', { url: `${base}/`, token: 'gl-belirtec' });
-  assert.deepEqual(await integrations.test('graylogprod'), { ok: true, user: 'Graylog 7.0.5' });
-  const env = read(process.env.ATOLYE_CLAUDE_JSON).mcpServers.atolye.env;
-  assert.equal(env.GRAYLOGPROD_URL, base);
-  assert.deepEqual(availableTools(env).map((t) => t.name), ['graylog_search', 'graylog_list_streams', 'graylog_prod_search', 'graylog_prod_list_streams']);
-  assert.match((await callTool('graylog_prod_search', { query: 'level:3' }, env)).content[0].text, /sorgu=level:3/);
-  // Yalnızca test kuruluysa canlı araçlar sunulmaz
-  integrations.remove('graylogprod');
-  const onlyTest = read(process.env.ATOLYE_CLAUDE_JSON).mcpServers.atolye.env;
-  assert.deepEqual(availableTools(onlyTest).map((t) => t.name), ['graylog_search', 'graylog_list_streams']);
-  assert.deepEqual(integrations.readTools('graylogprod'), []);
   integrations.remove('graylog');
 });
 

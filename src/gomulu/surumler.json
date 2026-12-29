@@ -30,6 +30,14 @@
       "purify.min.js": "4393b00a2550753ce7ea2b54034f88d9a0759242af9d28c4315823ee52aaf4f9"
     }
   },
+  "js-yaml": {
+    "surum": "4.3.3",
+    "dosyalar": {
+      "LICENSE": "a07bc24468b9654ce76a547d47a2db282d07733b715db4c73a98bd63961f9550",
+      "js-yaml.mjs": "1b05350b86cc631f5f6329311ea5b1222b0da672dbc769076762782e01e91952",
+      "package.json": "ac45cef1b096171fdc6e35805928607f3e20fb435f212b86d665feecb861abc6"
+    }
+  },
   "node-pty": {
     "surum": "1.1.0",
     "dosyalar": {

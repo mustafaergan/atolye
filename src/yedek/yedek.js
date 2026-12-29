@@ -76,7 +76,7 @@ export function ayarYaz(env, ayar) {
 export const varsayilanKlasor = ({ home = os.homedir(), belgeler = null } = {}) => path.join(belgeler || home, 'Atolye-Yedek');
 
 // ---------- Yedeğe girecek dosyalar ----------
-const HARIC_UST = new Set(['yedek', 'gecis-gecici', 'oracle-client', 'guncelleme-durumu.json', 'gecis.json', 'gecis-raporu.json', 'gecis-on-rapor.json']);
+const HARIC_UST = new Set(['yedek', 'gecis-gecici', 'oracle-client', 'guncelleme-durumu.json', 'depo-indirme.json', 'gecis.json', 'gecis-raporu.json', 'gecis-on-rapor.json']);
 const haricUst = (ad) => { const a = ad.toLowerCase(); return HARIC_UST.has(a) || a.startsWith('geri-yukleme'); };
 const HARIC_YOL = new Set(['tomcat/calisma']);
 // Geçici dosyalar ve yedek dosyalarının kendisi (yedek klasörü veri klasörünün içindeyse yedek kendini içermesin)

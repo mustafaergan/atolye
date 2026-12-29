@@ -36,13 +36,17 @@ import { cleanFlow, createFlowRunner, flowProblem, isWait, MAX_FLOWS } from './a
 import { flowDraft, flowRevise } from './akis-taslak.js';
 import { createSplitRunner, splitDraft } from './bolme.js';
 import { cozumle, createOrchestrator, SORUN_METNI } from './orkestra.js';
-import { LOCAL_ONLY_SERVICES } from './atlassian.js';
+import { hazirYapilar, orkestraTaslak, ornekPlan } from './orkestra-taslak.js';
+import { LOCAL_ONLY_SERVICES, localOnlyLinks } from './atlassian.js';
+import * as apiler from './api-baglantilari.js';
 import * as integrations from './integrations.js';
 import * as fikirhane from './fikirhane.js';
 import { applyUpdate, checkUpdate, clearRolledBack, previousVersion } from './update.js';
 import { createMigration, gecisGerekmez } from './gecis/gecis.js';
 import { createAutoUpdater, createJourney, updateLogReason, updateLogStep } from './guncelleme-yolu.js';
 import * as repo from './repo.js';
+import { createRepoQueue } from './repo-kuyruk.js';
+import { isGorunumu, repoHataMetni, repoNotlari } from './repo-metin.js';
 import { recentLog } from './log.js';
 import { oneShot, shortTitle } from './title.js';
 import { attachDir, KEEP_DAYS, MAX_FILE_BYTES, saveAttachments } from './attachments.js';
@@ -61,6 +65,7 @@ import * as chrome from './chrome.js';
 import * as tomcat from './tomcat.js';
 import { scanProject } from './intellij.js';
 import * as oracleClient from './oracle-client.js';
+import * as suruculer from './suruculer.js';
 import { bridge, bridgeHandlers } from './kopru.js';
 import { searchSessions } from './search.js';
 import { validWork } from './workmode.js';
@@ -69,6 +74,7 @@ import { checkBrowser, installedMcp, installPlaywrightMcp, playwrightLibrary } f
 import { msg, normalizeLang } from './messages.js';
 import * as motorlar from './motorlar.js';
 import * as mcpSunuculari from './mcp-sunuculari.js';
+import * as mcpOauth from './mcp-oauth.js';
 import * as motorKatalogu from './motor-katalogu.js';
 import { hata as yedekKodu, yedekYonetici } from './yedek/yedek.js';
 import { yeniSurec } from './yeniden-baslat.js';
@@ -174,7 +180,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   const flowRunner = createFlowRunner({
     manager,
     store,
-    localOnly: LOCAL_ONLY_SERVICES,
+    localOnly: localOnlyLinks,
     general: (cwd) => samePath(cwd, GENERAL_DIR),
     canRun: async (step, run) => {
       if (samePath(run.cwd, GENERAL_DIR)) await fs.mkdir(GENERAL_DIR, { recursive: true });
@@ -188,10 +194,14 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   // Alt ajanlara bölme (bkz. bolme.js): alt görevler aynı anda, her biri kendi oturumunda çalışır; bitince sonuçlar ana
   // oturuma gönderilir. Her alt görev başlamadan önce motoru ve klasörü denetlenir.
+  // Yalnızca yerel oturumlara sunulan bir bağlantı (Outlook, Teams, veritabanı…) açık mı: o veri buluta çıkmamalı
+  const yerelVeriAcik = () => apiler.localOnlyIds().length > 0 || LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected);
   const splitRunner = createSplitRunner({
     manager,
     store,
     general: (cwd) => samePath(cwd, GENERAL_DIR),
+    // Aşamalı turda bekleyen alt görev, beklediğinin çıktısını alır: yerel modelin çıktısı yerel olmayan modele verilmez
+    canShare: (from, to) => !(yerelVeriAcik() && from.engine === 'yerel' && to.engine !== 'yerel'),
     canRun: async (task, run) => {
       if (samePath(run.cwd, GENERAL_DIR)) await fs.mkdir(GENERAL_DIR, { recursive: true });
       if (!(await fs.stat(run.cwd).catch(() => null))?.isDirectory()) return msg(run.lang, 'Klasör bulunamadı: {dir}', { dir: run.cwd });
@@ -207,16 +217,24 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   let copilotHazir = false;
   const copilotDenetle = async (force = false) => { copilotHazir = Boolean((await detectCopilot({ force }).catch(() => null))?.available); };
   copilotDenetle().catch(() => {});
-  const orkestraDurumu = () => cozumle(store.get().orkestra, [
+  const orkestraMotorlari = () => [
     ...(copilotHazir ? [{ key: 'copilot', name: 'GitHub Copilot' }] : []),
     ...settings.localStatus().models.map((m) => ({ key: `yerel:${m.id}`, name: m.name })),
     ...motorlar.status().motorlar.map((m) => ({ key: `acp:${m.id}`, name: m.ad })),
-  ], { yerelVeri: LOCAL_ONLY_SERVICES.some((s) => integrations.status().services[s]?.connected) });
-  const orchestrator = createOrchestrator({ manager, store, splitRunner, durum: orkestraDurumu });
-  const orkestraYaniti = (lang) => {
-    const d = orkestraDurumu();
-    return { ok: true, ayar: store.get().orkestra, durum: { ...d, mesaj: d.sorun ? msg(lang, SORUN_METNI[d.sorun]) : '' } };
+  ];
+  // Bir ayarın (kayıtlı olan ya da taslak) bu bilgisayardaki motorlarla durumu
+  const orkestraDurumuOf = (ayar, lang) => {
+    const d = cozumle(ayar, orkestraMotorlari(), { yerelVeri: yerelVeriAcik() });
+    return lang ? { ...d, mesaj: d.sorun ? msg(lang, SORUN_METNI[d.sorun]) : '' } : d;
   };
+  const orkestraDurumu = () => orkestraDurumuOf(store.get().orkestra);
+  const orchestrator = createOrchestrator({ manager, store, splitRunner, durum: orkestraDurumu });
+  // hazir: tek tıkla kurulabilen yapılar (bkz. orkestra-taslak.js); her biri şemasıyla gösterilebilsin diye durumuyla gelir
+  // ornek: kuralların örnek bir plandaki etkisi (hiçbir şey çalışmaz); ayarlar ekranı her kayıttan sonra yeniden çizer
+  const orkestraYaniti = (lang) => ({
+    ok: true, ayar: store.get().orkestra, durum: orkestraDurumuOf(store.get().orkestra, lang), ornek: ornekPlan(orkestraDurumu(), lang),
+    hazir: hazirYapilar(store.get().orkestra, orkestraMotorlari(), lang).map((h) => ({ ...h, durum: orkestraDurumuOf(h.ayar, lang) })),
+  });
 
   // Güncelleme yolculuğu (bkz. guncelleme-yolu.js): adımlar kaydedilir, kesilirse kaldığı yerden sürer; "otomatik"
   // işaretli sürüm Atölye boştayken kendiliğinden kurulur. Boşta: sohbet turu, onay bekleyen soru, arka plan işi ve
@@ -229,10 +247,28 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Sürmekte olan güncellemenin adımı: ekranda gösterilir, her yeni adım ve uzun süren adım kayda yazılır
     step: (since) => updateLogStep(path.join(ROOT, 'atolye-guncelle.log'), since),
   });
+  // "İlk repom" indirme işi (bkz. repo-kuyruk.js): sırayı sunucu yürütür, her adım diske yazılır
+  const yolAnahtari = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const depoKuyrugu = createRepoQueue({
+    // Testler yalıtılmış klasör vermediyse gerçek ~/.atolye'ye yazılmaz
+    ...(process.env.NODE_TEST_CONTEXT && !process.env.ATOLYE_STATE_FILE ? { file: path.join(os.tmpdir(), `atolye-test-depo-${process.pid}.json`) } : {}),
+    config: () => integrations.config('bitbucket'),
+    onDone: (dir) => store.addProject(dir),
+    // Aynı klasörde birden fazla depo varsa o kök klasör de proje olarak eklenir: depoların tümü hakkında (birbirleriyle
+    // ilişkisi, ortak arama vb.) oradan soru sorulabilir
+    onFinish: (g) => {
+      const inen = g.ogeler.find((o) => o.durum === 'tamam' || o.durum === 'vardi');
+      if (!inen) return null;
+      const kok = path.dirname(inen.dir);
+      if (store.get().projects.filter((p) => yolAnahtari(path.dirname(p)) === yolAnahtari(kok)).length < 2) return null;
+      store.addProject(kok);
+      return kok;
+    },
+  });
   const isIdle = () => !manager.list().some((e) => e.busy || e.tasks || e.waiting) && !store.jobs().some((j) => scheduler.isRunning(j.id)) && !flowRunner.isActive() && !splitRunner.isActive() && !orchestrator.isActive()
     && !terminaller.aktif() // terminalde süren komut: sunucu yeniden başlarsa yarıda kalır
     && !tarayici.mesgul() // yapay zekânın tarayıcıda süren işlemi
-    && !repo.activeClones().length; // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
+    && !repo.activeClones().length && !depoKuyrugu.calisiyorMu(); // süren depo indirmesi: sunucu yeniden başlarsa yarıda kalır
   // Store paketini Store günceller: Atölye kendi güncellemesini denetlemez ve kurmaz (bkz. dagitim.js)
   const autoUpdater = process.env.ATOLYE_UPDATE_CHECK === '0' || process.env.NODE_TEST_CONTEXT || storeMu()
     ? null
@@ -385,25 +421,19 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const r = await repo.cloneRepo({ url: req.body?.url, parent: req.body?.parent, bitbucketCfg: integrations.config('bitbucket') });
     console.log(`[depo] indirme: ${r.ok ? `tamam → ${r.dir}` : `olmadı (${r.code}) ${r.error || (r.minutes ? `${r.minutes} dk` : '')}`}`);
     if (r.ok) store.addProject(r.dir);
-    else if (r.code === 'bad-url') r.error = msg(lang, 'Geçerli bir depo adresi girin (ör. https://…/depo-adi.git)');
-    else if (r.code === 'no-git') r.error = msg(lang, 'Git bu bilgisayarda bulunamadı. https://git-scm.com adresinden kurup yeniden deneyin.');
-    else if (r.code === 'exists') r.error = msg(lang, 'Bu klasör zaten var: {dir}. Depo daha önce indirilmiş olabilir; soldan "Klasör ekle" ile açabilirsiniz.', { dir: r.dir });
-    else if (r.code === 'busy') r.error = msg(lang, 'Bu depo şu anda indiriliyor; bitmesini bekleyin.');
-    else if (r.code === 'auth') {
-      // Git'in kendi satırı da eklenir ("Bu hatayı yapay zekâya sor" ve destek için)
-      const git = String(r.error || '').split('\n').pop();
-      r.error = `${msg(lang, r.keyUsed
-        ? 'Bitbucket, kayıtlı API anahtarını bu depo için kabul etmedi (süresi dolmuş ya da bu depoya yetkisi olmayabilir). Bağlantılar > Bitbucket sekmesinden bağlantıyı sınayın ya da anahtarı yenileyin.'
-        : 'Bu depo giriş istiyor ve Git giriş yapamadı. Depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun; giriş kendiliğinden yapılır.')}${git ? ` (Git: ${git})` : ''}`;
-    } else if (r.code === 'stalled') {
-      r.error = msg(lang, r.keyUsed
-        ? 'İndirme {n} dakikadır ilerlemediği için durduruldu. Ağ bağlantınızı (VPN) denetleyip yeniden deneyin.'
-        : 'İndirme {n} dakikadır ilerlemediği için durduruldu. Git bir giriş penceresi açıp beklemiş olabilir: depo Bitbucket\'taysa Bağlantılar > Bitbucket sekmesinden bağlantı kurun, giriş kendiliğinden yapılır. Ağ bağlantınızı (VPN) da denetleyin.', { n: r.minutes });
-    } else if (r.code === 'timeout') r.error = msg(lang, 'İndirme {n} dakikada bitmediği için durduruldu. Depo çok büyük ya da ağ çok yavaş olabilir; yeniden deneyin.', { n: r.minutes });
-    res.json(r);
+    // Hatanın açıklaması ve indirme olduysa söylenecekler (bkz. repo-metin.js)
+    res.json(r.ok ? { ...r, notlar: repoNotlari(lang, r) } : { ...r, error: repoHataMetni(lang, r) });
   }));
-  // Süren indirmelerin ilerlemesi (arayüz indirme sırasında sorar)
+  // Süren indirmelerin ilerlemesi
   app.get('/api/repo/indirmeler', wrap(async (_req, res) => res.json({ indirmeler: repo.activeClones() })));
+  // İndirme işi: "Depoları indir" sırayı buraya verir; pencere ya da tarayıcı kapansa da sürer, arayüz durumu buradan
+  // okur. Atölye yeniden başladıysa yarıda kalan iş "devam" ile kaldığı yerden sürdürülür.
+  const isYaniti = (req, res, sonuc = {}) => res.json({ ...sonuc, is: isGorunumu(req.query.lang, depoKuyrugu.gorunum()) });
+  app.get('/api/repo/is', wrap(async (req, res) => isYaniti(req, res)));
+  app.post('/api/repo/is', wrap(async (req, res) => isYaniti(req, res, depoKuyrugu.baslat({ urls: req.body?.urls, parent: req.body?.parent }))));
+  app.post('/api/repo/is/devam', wrap(async (req, res) => isYaniti(req, res, depoKuyrugu.devam({ parent: req.body?.parent }))));
+  app.post('/api/repo/is/durdur', wrap(async (req, res) => isYaniti(req, res, depoKuyrugu.durdur())));
+  app.post('/api/repo/is/temizle', wrap(async (req, res) => isYaniti(req, res, depoKuyrugu.temizle())));
 
   // Test otomasyonu bağlantısı (bkz. testauto.js): depo klasörü ve çalıştırma komutu
   app.get('/api/testauto/detect', wrap(async (req, res) => res.json(testauto.detect(String(req.query.dir || '')))));
@@ -537,6 +567,9 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'katalog-giris-yok': msg(lang, 'Bu ajan için giriş komutu tanımlı değil'),
     'katalog-terminal-yok': msg(lang, 'Bu işletim sisteminde terminal penceresi buradan açılamıyor. Bir terminalde şunu çalıştırın: {detail}', { detail: err.detail || '' }),
     'mcp-bad-file': msg(lang, 'Bağlantı ayar dosyası okunamadı, değiştirilmedi: {detail}', { detail: err.detail || '' }),
+    'mcp-paste-empty': msg(lang, 'Yapılandırmayı yapıştırın'),
+    'mcp-paste-unknown': msg(lang, 'Burada bir MCP sunucusu bulunamadı. JSON yapılandırmasını, sunucunun adresini ya da onu başlatan komutu yapıştırın.'),
+    'mcp-paste-sse': msg(lang, 'Bu yapılandırma eski SSE yöntemini kullanıyor. Aynı aracın HTTP (HTTP Stream) ya da stdio yapılandırmasını kopyalayın.'),
     'mcp-bad-name': msg(lang, 'Sunucu adı 1-40 karakter olmalı; yalnızca harf, rakam, - ve _ kullanılabilir'),
     'mcp-reserved': msg(lang, '"{detail}" adı Atölye\'nin kendi bağlantılarına ayrılmış; başka bir ad seçin', { detail: err.detail || '' }),
     'mcp-bad-scope': msg(lang, 'Klasörün tam yolunu yazın ya da seçin'),
@@ -547,6 +580,16 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     'mcp-not-found': msg(lang, 'Bu MCP sunucusu bulunamadı; silinmiş olabilir'),
     'mcp-too-many': msg(lang, 'En fazla {n} MCP sunucusu eklenebilir', { n: mcpSunuculari.MAX_SERVERS }),
     'mcp-test-failed': msg(lang, 'Sunucuya bağlanılamadı: {detail}', { detail: err.detail || '' }),
+    'oauth-not-needed': msg(lang, 'Bu sunucu giriş istemiyor; doğrudan kullanılabilir'),
+    'oauth-client-needed': msg(lang, 'Bu hizmet istemci kimliği istiyor: hizmetin geliştirici sayfasında bir uygulama oluşturup dönüş adresi olarak {detail} yazın, sonra istemci kimliğini buraya girin', { detail: `http://localhost:${port}${mcpOauth.CALLBACK}` }),
+    'oauth-register': msg(lang, 'Hizmet Atölye\'yi istemci olarak kaydetmedi: {detail}', { detail: err.detail || '' }),
+    'oauth-metadata': msg(lang, 'Sunucunun giriş bilgileri okunamadı ya da tutarsız ({detail}); bu sunucu OAuth girişini desteklemiyor olabilir', { detail: err.detail || '-' }),
+    'oauth-no-pkce': msg(lang, 'Hizmet güvenli giriş yöntemini (PKCE) desteklemiyor; giriş yapılmadı'),
+    'oauth-insecure': msg(lang, 'Giriş için https adresi gerekir: {detail}', { detail: err.detail || '' }),
+    'oauth-unreachable': msg(lang, 'Sunucuya ulaşılamadı: {detail}', { detail: err.detail || '' }),
+    'oauth-denied': msg(lang, 'Giriş onaylanmadı: {detail}', { detail: err.detail || '' }),
+    'oauth-token': msg(lang, 'Erişim anahtarı alınamadı: {detail}', { detail: err.detail || '' }),
+    'oauth-state': msg(lang, 'Giriş isteğinin süresi doldu ya da tanınmadı; yeniden deneyin'),
     'bad-header': msg(lang, 'Başlık satırı geçersiz: {detail}. Her satır Ad: değer biçiminde olmalı.', { detail: err.detail || '' }),
   })[err.code] || err.message;
   const guard = (fn) => wrap(async (req, res) => {
@@ -621,6 +664,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   }));
   app.post('/api/settings/mcp-sunuculari/remove', guard(async (req) => { const st = mcpSunuculari.remove(req.body || {}); console.log(`[ayarlar] MCP sunucusu kaldırıldı: ${req.body?.name}`); return { ok: true, status: st }; }));
   app.post('/api/settings/mcp-sunuculari/enabled', guard(async (req) => { const st = mcpSunuculari.setEnabled(req.body || {}); console.log(`[ayarlar] MCP sunucusu ${req.body?.enabled ? 'açıldı' : 'kapatıldı'}: ${req.body?.name}`); return { ok: true, status: st }; }));
+  // Yapıştırılan yapılandırmadan form taslağı çıkarır: hiçbir şey kaydedilmez, çalıştırılmaz, log'a yazılmaz
+  app.post('/api/settings/mcp-sunuculari/oku', guard(async (req) => ({ ok: true, ...mcpSunuculari.parseConfig(req.body?.text) })));
   // Klasördeki .mcp.json sunucuları: Copilot'a ve eklenen motorlara yalnızca onaylananlar verilir
   app.get('/api/settings/mcp-sunuculari/proje', guard(async (req) => ({ ok: true, status: mcpSunuculari.projectServers(String(req.query.dir || '')) })));
   app.post('/api/settings/mcp-sunuculari/proje', guard(async (req) => {
@@ -632,6 +677,30 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const r = await mcpSunuculari.test(req.body || {}, { cwd: defaultCwd });
     console.log(`[ayarlar] MCP sunucusu denendi: ${req.body?.name || '?'} (${r.tools.length} araç)`);
     return r;
+  }));
+  // OAuth girişi: adres kullanıcının tarayıcısında açılır, hizmet /oauth/donus adresine geri gönderir (bkz. mcp-oauth.js)
+  app.post('/api/settings/mcp-sunuculari/giris', guard(async (req) => {
+    let r;
+    try { r = await mcpSunuculari.signIn(req.body || {}, { port }); } catch (err) {
+      // Kendiliğinden kayıt olmayan hizmet: arayüz istemci kimliği alanlarını açar
+      return { ok: false, error: settingsError(req.query.lang, err), needClient: ['oauth-client-needed', 'oauth-register'].includes(err.code) };
+    }
+    console.log(`[ayarlar] MCP girişi başlatıldı: ${req.body?.name}`);
+    return { ok: true, ...r };
+  }));
+  app.get('/api/settings/mcp-sunuculari/giris', guard(async (req) => {
+    const r = mcpOauth.progress(req.query.state);
+    return { ok: !r.error, done: r.done, ...(r.error ? { error: settingsError(req.query.lang, r.error) } : {}), ...(r.done ? { status: mcpSunuculari.list() } : {}) };
+  }));
+  app.post('/api/settings/mcp-sunuculari/cikis', guard(async (req) => { const st = mcpSunuculari.signOut(req.body || {}); console.log(`[ayarlar] MCP girişi silindi: ${req.body?.name}`); return { ok: true, status: st }; }));
+  // /api/ altında değildir: hizmetin sayfasından yönlendirmeyle gelinir. İsteği tek kullanımlık "state" değeri korur.
+  app.get(mcpOauth.CALLBACK, wrap(async (req, res) => {
+    const r = await mcpOauth.finish(req.query);
+    console.log(`[ayarlar] MCP girişi ${r.ok ? 'tamamlandı' : `tamamlanamadı (${r.error?.code || 'hata'})`}`);
+    const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const lang = String(req.headers['accept-language'] || '').toLowerCase().startsWith('tr') ? 'tr' : 'en';
+    res.set({ 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).status(r.ok ? 200 : 400).type('html')
+      .send(`<!doctype html><html lang="${lang}"><meta charset="utf-8"><title>Atölye</title><body style="font:16px system-ui;margin:15vh auto;max-width:30rem;padding:0 1rem;text-align:center"><p>${esc(r.ok ? msg(lang, 'Giriş tamamlandı. Bu sekmeyi kapatıp Atölye\'ye dönebilirsiniz.') : settingsError(lang, r.error))}</p></body></html>`);
   }));
   app.post('/api/settings/copilot', guard(async (req) => ({ ok: true, status: settings.saveCopilot(req.body || {}) })));
   app.post('/api/settings/local', guard(async (req) => { const st = settings.saveLocal(req.body || {}); console.log(`[ayarlar] yerel LLM kaydedildi (${st.models.length} model)`); return { ok: true, status: st }; }));
@@ -922,7 +991,32 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (err.code === 'bad-db-url') return err.service === 'oracle'
       ? msg(lang, 'Oracle adresini sunucu:port/servis-adı biçiminde yazın (ör. db.sirket.com:1521/ORCLPDB1); kullanıcı adı ve parola ayrı alanlara yazılır')
       : msg(lang, 'PostgreSQL adresini postgresql://sunucu:5432/veritabani biçiminde yazın; kullanıcı adı ve parola adrese değil ayrı alanlara yazılır');
+    if (err.code === 'bad-source-url') return msg(lang, 'Geçerli bir adres girin (örnek adres kutusunda yazar); kullanıcı adı ve parola adrese değil ayrı alanlara yazılır');
+    if (err.code === 'conn-not-found') return msg(lang, 'Bu bağlantı bulunamadı; silinmiş olabilir');
+    if (err.code === 'conn-no-name') return msg(lang, 'Bağlantıya bir ad yazın (ör. Test, Prod, Raporlama)');
+    if (err.code === 'conn-name-exists') return msg(lang, '"{detail}" adlı bir bağlantı zaten var; başka bir ad yazın', { detail: err.detail });
+    if (err.code === 'conn-too-many') return msg(lang, 'Bu türden en fazla 20 bağlantı eklenebilir');
     if (err.code === 'no-token') return msg(lang, 'API anahtarı gerekli');
+    // Kılavuzla eklenen API'ler (bkz. api-baglantilari.js)
+    if (err.code === 'api-empty') return msg(lang, 'Kılavuz boş görünüyor');
+    if (err.code === 'api-too-big') return msg(lang, 'Kılavuz 15 MB\'tan büyük; yalnızca API bölümünü verin');
+    if (err.code === 'api-unreadable') return msg(lang, 'Bu dosyadan metin okunamadı (taranmış ya da şifreli olabilir). Metni kopyalayıp yapıştırmayı deneyin.');
+    if (err.code === 'api-bad-yaml') return msg(lang, 'Kılavuz OpenAPI\'ye benziyor ama biçimi bozuk: {detail}', { detail: err.detail });
+    if (err.code === 'api-no-guide') return msg(lang, 'Burada okunabilir bir API kılavuzu bulunamadı');
+    if (err.code === 'api-no-ops') return msg(lang, 'Kılavuz okundu ama içinde hiç işlem (yol) yok');
+    if (err.code === 'api-wsdl') return msg(lang, 'Bu bir SOAP servisi tanımı (WSDL); şimdilik yalnızca REST API\'ler ekleniyor');
+    if (err.code === 'api-unreachable') return msg(lang, 'Kılavuzun adresine ulaşılamadı: {detail}', { detail: err.detail });
+    if (err.code === 'api-guide-http') return msg(lang, 'Kılavuzun adresi HTTP {detail} yanıtı verdi. Sayfa giriş istiyorsa dosyayı indirip buraya bırakın.', { detail: err.detail });
+    if (err.code === 'api-page-empty') return msg(lang, 'Sayfada okunabilir bir API kılavuzu bulunamadı. OpenAPI (JSON ya da YAML) dosyasının adresini yazın ya da dosyayı indirip buraya bırakın.');
+    if (err.code === 'api-draft-gone') return msg(lang, 'Okunan kılavuzun süresi doldu; kılavuzu yeniden verin');
+    if (err.code === 'api-no-name') return msg(lang, 'API\'ye bir ad yazın');
+    if (err.code === 'api-too-many') return msg(lang, 'En fazla 50 API eklenebilir');
+    if (err.code === 'api-bad-header') return msg(lang, 'Ek başlık anlaşılamadı ya da kullanılamaz: {detail} (her satıra "Ad: değer" yazın)', { detail: err.detail });
+    if (err.code === 'api-no-secret') return err.detail === 'basic' ? msg(lang, 'Parola gerekli') : err.detail === 'oauth' ? msg(lang, 'Gizli anahtar (client secret) gerekli') : msg(lang, 'API anahtarı gerekli');
+    if (err.code === 'api-bad-secret') return msg(lang, 'Anahtar tek satır olmalı');
+    if (err.code === 'api-no-user') return msg(lang, 'Kullanıcı adı ya da istemci kimliği gerekli');
+    if (err.code === 'api-no-key-name') return msg(lang, 'Anahtarın gönderileceği alanın adını yazın (ör. X-API-Key)');
+    if (err.code === 'api-no-token-url') return msg(lang, 'Belirteç adresini (token URL) yazın');
     if (err.code === 'bad-bucket') return msg(lang, 'Geçerli bir bucket adı girin (harf, rakam, nokta ve tire)');
     if (err.code === 'bad-root') return msg(lang, 'Kök klasör ".." ya da "." içeremez');
     if (err.code === 's3-keys') return msg(lang, 'Erişim anahtarı (Access Key ID) ve gizli anahtar (Secret Access Key) gerekli');
@@ -930,6 +1024,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   };
   app.get('/api/integrations', wrap(async (_req, res) => {
     const st = integrations.status();
+    // Kullanıcının MCP sunucuları (değersiz; yalnızca adları). Ayar dosyası bozuksa diğer bağlantılar yine görünür
+    try { st.mcps = mcpSunuculari.list().servers; } catch { st.mcps = []; }
     // Tarayıcı bağlantısı kuruluysa Playwright kütüphanesinin yeri de bildirilir (betikle kullanım için)
     if (st.services.tarayici?.connected) {
       const mcp = await installedMcp();
@@ -1103,6 +1199,22 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     done.then((st) => console.log(`[oracle] istemci indirme: ${st.phase === 'done' ? `tamam (${st.installed})` : st.error}`)).catch(() => {});
     res.json(oracleClient.status());
   }));
+  // MongoDB ve Kafka sürücüleri pakette gelmez, kullanıcı istediğinde iner (bkz. suruculer.js); arayüz durumu aralıklarla sorar
+  app.get('/api/suruculer/:id', wrap(async (req, res) => {
+    const st = suruculer.status(req.params.id);
+    res.status(st ? 200 : 404).json(st || { error: 'not-found' });
+  }));
+  app.post('/api/suruculer/:id', wrap(async (req, res) => {
+    const { id } = req.params;
+    const before = suruculer.status(id);
+    if (!before) return res.status(404).json({ error: 'not-found' });
+    const done = suruculer.start(id);
+    if (before.phase !== 'download' && !before.installed && before.supported) {
+      console.log(`[sürücü] ${id} indirme başlatıldı`);
+      done.then((st) => console.log(`[sürücü] ${id} indirme: ${st.phase === 'done' ? 'tamam' : st.error}`));
+    }
+    res.json(suruculer.status(id));
+  }));
   // Teams: Graph Explorer'dan alınan erişim anahtarı yalnızca bellekte tutulur (yukarıda); araçlar yalnızca yerel LLM
   // oturumlarına sunulur ve isteklerini aşağıdaki iç kapıdan geçirir (bkz. teams.js)
   app.post('/api/teams', wrap(async (req, res) => {
@@ -1169,6 +1281,23 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json(st);
   }));
   app.delete('/api/tempo', wrap(async (_req, res) => { console.log('[bağlantı] tempo kapatıldı'); res.json(integrations.setTempo(false)); }));
+  // Kılavuzla eklenen API'ler: önce kılavuz okunur (taslak), kullanıcı gözden geçirip kaydeder. Anahtarlar geri gönderilmez.
+  const apiRoute = (fn) => wrap(async (req, res) => {
+    try { res.json(await fn(req)); } catch (err) { res.status(400).json({ error: integrationError(req.query.lang, err) }); }
+  });
+  app.post('/api/apiler/oku', apiRoute(async (req) => {
+    const d = await apiler.readGuide(req.body || {});
+    console.log(`[bağlantı] API kılavuzu okundu: ${d.kind}, ${d.ops.length} işlem`);
+    return d;
+  }));
+  app.get('/api/apiler/:id', apiRoute((req) => apiler.detail(req.params.id)));
+  app.post('/api/apiler', apiRoute((req) => { const st = integrations.saveApi(req.body); console.log(`[bağlantı] API kaydedildi: ${st.saved}`); return st; }));
+  app.delete('/api/apiler/:id', apiRoute((req) => { const st = integrations.removeApi(req.params.id); console.log(`[bağlantı] API kaldırıldı: ${req.params.id}`); return st; }));
+  app.post('/api/apiler/:id/sina', apiRoute(async (req) => {
+    const r = await apiler.test(req.params.id);
+    console.log(`[bağlantı] API sınaması ${req.params.id}: ${r.ok ? `ulaşıldı (HTTP ${r.status})` : r.error || `HTTP ${r.status}`}`);
+    return r;
+  }));
   app.post('/api/integrations/:service', wrap(async (req, res) => {
     try {
       const st = integrations.save(req.params.service, req.body || {});
@@ -1178,7 +1307,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
       res.status(400).json({ error: integrationError(req.query.lang, err) });
     }
   }));
-  app.delete('/api/integrations/:service', wrap(async (req, res) => res.json(integrations.remove(req.params.service))));
+  app.delete('/api/integrations/:service', wrap(async (req, res) => res.json(integrations.remove(req.params.service, req.query.id === undefined ? undefined : String(req.query.id)))));
   // Bağlantıdan veri getirme: Atölye kayıtlı bağlantıyla doğrudan REST çağrısı yapar. Okuma işlemleri; writes=1 ile
   // (Copilot oturumunda yapay zekânın istek yolu) kullanıcı onayıyla çalışan yazma işlemleri de (ör. Jira'da kayıt açma)
   app.get('/api/link-data/tools', wrap(async (req, res) => {
@@ -1193,7 +1322,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     res.json(r);
   }));
   app.post('/api/integrations/:service/test', wrap(async (req, res) => {
-    const r = await integrations.test(req.params.service);
+    const r = await integrations.test(req.params.service, String(req.query.id || ''));
     console.log(`[bağlantı] ${req.params.service} sınaması: ${r.ok ? `başarılı (${r.user})` : r.error}`);
     if (r.error === 'not-configured') r.error = msg(req.query.lang, 'Bağlantı bilgileri eksik');
     res.json(r);
@@ -1261,7 +1390,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (!previous && store.flows().length >= MAX_FLOWS) return res.status(400).json({ ok: false, error: 'too-many' });
     let flow;
     try {
-      flow = cleanFlow(req.body || {}, previous, { localOnly: LOCAL_ONLY_SERVICES });
+      flow = cleanFlow(req.body || {}, previous, { localOnly: localOnlyLinks });
     } catch (err) {
       return res.status(400).json({ ok: false, ...flowProblem(err) });
     }
@@ -1343,8 +1472,23 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     store.setOrkestra(req.body || {});
     await copilotDenetle();
     const d = orkestraDurumu();
-    console.log(`[orkestra] ayar kaydedildi: master ${d.master?.key || '-'}, ${d.isciler.length} işçi, en çok ${d.tur} tur${d.sorun ? ` (sorun: ${d.sorun})` : ''}`);
+    console.log(`[orkestra] ayar kaydedildi: master ${d.master?.key || '-'}, ${d.isciler.length} işçi, en çok ${d.tur} tur, ${d.asamali ? 'aşamalı plan' : 'yan yana plan'}, ${d.kurallar.filter((k) => k.acik && !k.eksik).length}/${d.kurallar.length} kural${d.sorun ? ` (sorun: ${d.sorun})` : ''}`);
     res.json(orkestraYaniti(normalizeLang(req.query.lang)));
+  }));
+  // Tarifle kurma: kullanıcının tarifi seçilen yapay zekâya gider, dönen yapı TASLAK olarak gösterilir; arayüzde
+  // "Bu yapıyı kur" denmeden hiçbir şey kaydedilmez. Yapay zekâ yazamazsa ayar değişmez, neden (reason) bildirilir.
+  app.post('/api/orkestra/taslak', wrap(async (req, res) => {
+    const lang = normalizeLang(req.query.lang);
+    await copilotDenetle();
+    try {
+      const r = await orkestraTaslak({ tarif: req.body?.tarif, ayar: store.get().orkestra, motorlar: orkestraMotorlari(), lang, ask: oneShot, target: askTarget(req.body) });
+      console.log(r.ok
+        ? `[orkestra] tariften taslak çıkarıldı${r.retried ? ' (ikinci istekte)' : ''}: master ${r.ayar.master}, ${r.ayar.isciler.length} işçi, ${r.ayar.kurallar.length} kural${r.atilan ? `, ${r.atilan} kural kullanılamadı` : ''}`
+        : `[orkestra] tariften taslak çıkarılamadı; neden: ${r.reason || 'bilinmiyor'}${r.detail ? ` (${r.detail})` : ''}${r.retried ? ', iki kez denendi' : ''}`);
+      res.json(r.ok ? { ok: true, taslak: { ayar: r.ayar, durum: orkestraDurumuOf(r.ayar, lang), aciklama: r.aciklama, atilan: r.atilan } } : r);
+    } catch (err) {
+      res.json({ ok: false, error: err.code === 'no-tarif' ? msg(lang, 'Nasıl bir ekip istediğinizi yazın.') : err.code === 'no-motor' ? msg(lang, 'Önce bir motor ekleyin: GitHub Copilot, yerel bir model ya da başka bir motor.') : String(err?.message || err) });
+    }
   }));
   app.post('/api/orkestra/onay', wrap(async (req, res) => {
     const r = await orchestrator.approve(req.body?.liveId, req.body?.plan);

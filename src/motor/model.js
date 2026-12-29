@@ -30,6 +30,16 @@ export function retryable(err) {
 }
 
 const OVERFLOW = /prompt is too long|context[ _-]?(length|window|size)|maximum context|too many (input )?tokens|input (is )?too long|exceeds? (the )?(model'?s? )?(maximum |max )?(context|token limit|input)|context_length_exceeded|request too large|reduce the length|greater than the context/i;
+/**
+ * Bağlantı hatasının kodu bir TLS sertifika hatasıysa kullanıcıya gösterilecek ek açıklama (değilse boş). Bu hatalar
+ * yeniden denemeyle düzelmez; şirket ağında çoğunlukla araya giren güvenlik cihazının kök sertifikası eksiktir.
+ */
+export function tlsHint(code) {
+  return /CERT|SELF_SIGNED|UNABLE_TO_(VERIFY|GET_ISSUER)/i.test(String(code || ''))
+    ? ' Sunucunun TLS sertifikası doğrulanamadı: şirket ağı araya giriyorsa kök sertifikasını işletim sisteminin sertifika deposuna ekleyin ya da NODE_EXTRA_CA_CERTS ortam değişkeniyle gösterin.'
+    : '';
+}
+
 /** Sunucu isteği bağlam penceresine sığmadığı için mi reddetti (yeniden denemek işe yaramaz; konuşma küçültülmeli) */
 export function contextOverflow(err) {
   if (!err || err.name === 'AbortError' || err.idle || err.incomplete) return false;
@@ -207,6 +217,15 @@ export function parseCustomHeaders(text) {
   return out;
 }
 
+/**
+ * Bekleme süresinin hata iletisindeki yazılışı: bir saniyeden kısaysa milisaniye, değilse en çok bir ondalıkla saniye.
+ * Süre yanlışlıkla çok küçük verildiyse (ör. milisaniye yerine saniye yazılmış) ileti "0 saniye" demez, değeri gösterir.
+ */
+export function idleText(ms) {
+  if (ms < 1000) return `${Math.round(ms)} milisaniye`;
+  return `${String(Math.round(ms / 100) / 10).replace('.', ',')} saniye`;
+}
+
 export async function createMessage({ baseUrl, token, body, signal, onEvent = () => {}, fetchImpl = fetch, idleMs = IDLE_MS, auth = 'both', headers = {} }) {
   const url = `${String(baseUrl).replace(/\/+$/, '')}/v1/messages`;
   // Bekleme bekçisi: sunucu idleMs boyunca hiç veri göndermezse istek kesilir (takılan yerel sunucu oturumu kilitlemesin)
@@ -215,7 +234,7 @@ export async function createMessage({ baseUrl, token, body, signal, onEvent = ()
   let timer = null;
   const arm = () => { clearTimeout(timer); timer = setTimeout(() => { idleHit = true; idle.abort(); }, idleMs); };
   const sig = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
-  const idleError = () => new ModelError(`Model sunucusu ${Math.round(idleMs / 1000)} saniye yanıt vermedi`, { idle: true });
+  const idleError = () => new ModelError(`Model sunucusu ${idleText(idleMs)} yanıt vermedi`, { idle: true });
   arm();
   try {
     let res;
@@ -246,19 +265,25 @@ export async function createMessage({ baseUrl, token, body, signal, onEvent = ()
     if (!type.includes('text/event-stream')) {
       let text = '';
       let json;
+      // Başlıklar gelip gövde gelmezse bekçi okumayı keser: bu da "yanıt vermedi" hatasıdır. Olduğu gibi bırakılan
+      // AbortError motorda kullanıcının durdurması sayılır; tur hata göstermeden ve yeniden denenmeden biter.
+      const read = (pending) => pending.catch((err) => { throw idleHit ? idleError() : err; });
       if (typeof res.text === 'function') {
-        text = await res.text();
+        text = await read(res.text());
         try { json = JSON.parse(text); } catch {
           // 200 ile gelen ama JSON olmayan gövde: çoğu zaman aradaki proxy ya da ağ geçidinin kendi sayfasıdır
           throw new ModelError(`Model sunucusu beklenen biçimde yanıt vermedi (${type || 'içerik türü yok'}); adres bir proxy ya da ağ geçidi sayfasına gidiyor olabilir: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}`, { body: text });
         }
-      } else json = await res.json();
+      } else json = await read(res.json());
       if (json?.type === 'error') throw new ModelError(json.error?.message || 'Model sunucusu hata döndürdü', { body: text, status: ERROR_STATUS[json.error?.type] });
       return json;
     }
     const builder = new MessageBuilder();
+    // Bekleme bekçisi gelen her veri parçasında kurulur: kimi ağ geçitleri uzun düşünme sırasında olay yerine yalnızca
+    // canlı tutma satırı (": ping") gönderir; bunlar olay sayılmaz ama bağlantının yaşadığını gösterir
+    const alive = async function* (chunks) { for await (const chunk of chunks) { arm(); yield chunk; } };
     try {
-      for await (const ev of sseEvents(res.body)) {
+      for await (const ev of sseEvents(alive(res.body))) {
         arm();
         if (ev.type === 'error') throw new ModelError(ev.error?.message || 'Model sunucusu akış sırasında hata döndürdü', { body: JSON.stringify(ev), status: ERROR_STATUS[ev.error?.type] });
         builder.add(ev);

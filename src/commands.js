@@ -33,7 +33,6 @@ const LINK_WORDS = {
   confluence: /\b(confluence|konfluens|wiki|dok[uü]man)/i,
   bitbucket: /\b(bitbucket|pull request|çekme iste[gğ]|\bpr\b)/i,
   graylog: /\b(graylog|log)/i,
-  graylogprod: /\bgraylog\s*(prod|canl[ıi])/i,
   reportportal: /\breport\s*portal/i,
   testotomasyon: /\btest otomasyon/i,
   jenkins: /\bjenkins/i,
@@ -42,9 +41,20 @@ const LINK_WORDS = {
   weblogic: /\bweblogic/i,
   oracle: /\boracle/i,
   postgres: /\bpostgre/i,
+  mongodb: /\bmongo/i,
+  redis: /\bredis/i,
+  kafka: /\bkafka/i,
+  couchbase: /\bcouchbase/i,
+  sap: /\bsap\b/i,
+  xray: /\bxray/i,
+  zephyr: /\bzephyr/i,
+  testrail: /\btest\s*rail/i,
+  postman: /\bpostman/i,
+  browserstack: /\bbrowser\s*stack/i,
   s3: /\b(s3|obs|bucket|nesne depo)/i,
 };
 export const LINK_IDS = Object.keys(LINK_WORDS);
+const API_LINK = /^(?:api|mcp)-[a-z0-9_-]{1,28}$/; // kullanıcının eklediği API'ler ve MCP sunucuları
 export const MAX_LINKS = 4;
 export const MAX_COMMANDS = 30;
 export const COLORS = ['blue', 'green', 'purple', 'orange', 'red', 'pink', 'gray'];
@@ -63,7 +73,8 @@ export function guessLinks(text) {
   return LINK_IDS.filter((id) => LINK_WORDS[id].test(t)).slice(0, MAX_LINKS);
 }
 
-const cleanLinks = (links) => [...new Set((Array.isArray(links) ? links : []).filter((id) => LINK_IDS.includes(id)))].slice(0, MAX_LINKS);
+// Eski sürümlerin ayrı "Graylog Prod" bağlantısı artık Graylog'un bir kaydıdır (bkz. ornekler.js)
+const cleanLinks = (links) => [...new Set((Array.isArray(links) ? links : []).map((id) => (id === 'graylogprod' ? 'graylog' : id)).filter((id) => LINK_IDS.includes(id) || API_LINK.test(id)))].slice(0, MAX_LINKS);
 
 const cleanColor = (c) => (COLORS.includes(c) ? c : '');
 

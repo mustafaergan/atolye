@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 process.env.ATOLYE_STATE_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atolye-copilot-test-')), 'durum.json');
 process.env.COPILOT_CLI_PATH = fileURLToPath(new URL('./fixtures/fake-copilot.mjs', import.meta.url));
 process.env.ATOLYE_COPILOT_INSTALL_CMD = 'node --version'; // gerçek kurulum yapılmaz
-const { CopilotSession, detectCopilot, toolForUi, mentionedPaths, grantableDirs } = await import('../src/copilot.js');
+const { CopilotSession, detectCopilot, toolForUi, mentionedPaths, grantableDirs, cleanEngineTitle } = await import('../src/copilot.js');
 const { SessionManager } = await import('../src/manager.js');
 const { StateStore } = await import('../src/store.js');
 
@@ -80,6 +80,18 @@ test("Copilot'un akışı arayüzün tanıdığı mesajlara çevrilir", async ()
   assert.deepEqual(events.find((e) => e.type === 'credits')?.credits, { amount: 1.5, unit: 'AIC' });
   assert.deepEqual(sdk(events, 'result')[0].copilot_credits, { amount: 1.5, unit: 'AIC' });
   s.close();
+});
+
+test('motorun verdiği başlıktan modele giden gizli notlar ayıklanır', () => {
+  assert.equal(cleanEngineTitle('Port düzeltmesi'), 'Port düzeltmesi');
+  // Başlık ilk mesajdan türediyse notlar da gelir: tam not, sonu kesilmiş not, yarım kalmış etiket
+  assert.equal(cleanEngineTitle('Hatayı bul.\n\n<system-reminder>Ask mode: do not modify files.</system-reminder>'), 'Hatayı bul.');
+  assert.equal(cleanEngineTitle('Hatayı bul. <system-reminder>Ask mode</system-reminder> <system-reminder>This session runs in'), 'Hatayı bul.');
+  assert.equal(cleanEngineTitle('Hatayı bul. <system-re'), 'Hatayı bul.');
+  // Nota benzemeyen metne dokunulmaz; yalnızca nottan oluşan başlık yok sayılır
+  assert.equal(cleanEngineTitle('a < b karşılaştırması <b'), 'a < b karşılaştırması <b');
+  assert.equal(cleanEngineTitle('<system-reminder>yalnız not</system-reminder>'), '');
+  assert.equal(cleanEngineTitle(undefined), '');
 });
 
 test('reddedilen izin araç kartında hata olarak görünür; "hep izin ver" grubu sonra sorulmaz', async () => {
