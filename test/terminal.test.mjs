@@ -71,19 +71,26 @@ test('terminal: yapay zekâya giden metinde iç etiketler ve gizli değerler kal
   assert.match(kosuNotu({ komut: 'x', kod: null, cikti: '', sureMs: 0, kabuk: 'bash', cwd: '/' }), /Exit code: unknown[\s\S]*\(no output\)/);
 });
 
-test('terminal: Windows\'ta PowerShell varsayılan, Git Bash kuruluysa ikinci', () => {
+// Git Bash'i bulan pickShell süreç platformuna bakar (Mac'te her zaman /bin/bash der): Windows listesi yalnızca Windows'ta sınanır
+test('terminal: Windows\'ta PowerShell varsayılan, Git Bash kuruluysa ikinci', { skip: process.platform === 'win32' ? false : 'yalnızca Windows' }, () => {
   const env = { SystemRoot: 'C:\\Windows', ProgramFiles: 'C:\\Program Files' };
   const yalniz = kabuklar(env, () => false, 'win32');
   assert.deepEqual(yalniz.map((k) => k.tur), ['powershell']);
   assert.equal(yalniz[0].dosya, 'powershell.exe');
-  // pickShell süreç platformuna bakar: Git Bash satırı yalnızca Windows'ta sınanır
-  if (process.platform === 'win32') {
-    const ikisi = kabuklar(env, () => true, 'win32');
-    assert.deepEqual(ikisi.map((k) => k.tur), ['powershell', 'bash']);
-    assert.match(ikisi[0].dosya, /WindowsPowerShell\\v1\.0\\powershell\.exe$/);
-    assert.equal(kabukSec('bash', ikisi).ad, 'Git Bash');
-  }
+  const ikisi = kabuklar(env, () => true, 'win32');
+  assert.deepEqual(ikisi.map((k) => k.tur), ['powershell', 'bash']);
+  assert.match(ikisi[0].dosya, /WindowsPowerShell\\v1\.0\\powershell\.exe$/);
+  assert.equal(kabukSec('bash', ikisi).ad, 'Git Bash');
   assert.equal(kabukSec('bash', yalniz).tur, 'powershell', 'Git Bash yoksa bash bloğu PowerShell\'de çalışır');
+});
+
+test('terminal: istenen kabuk yoksa varsayılan kabuk seçilir', () => {
+  const ps = { tur: 'powershell', ad: 'PowerShell', dosya: 'powershell.exe' };
+  const bash = { tur: 'bash', ad: 'Git Bash', dosya: 'C:\\ornek\\bash.exe' };
+  assert.equal(kabukSec('bash', [ps]).tur, 'powershell', 'Git Bash yoksa bash bloğu PowerShell\'de çalışır');
+  assert.equal(kabukSec('bash', [ps, bash]).ad, 'Git Bash');
+  assert.equal(kabukSec('zsh', [ps, bash]).tur, 'powershell');
+  assert.equal(kabukSec(undefined, [bash, ps]).tur, 'bash');
 });
 
 test('terminal: macOS / Linux\'ta kullanıcının kabuğu varsayılan', () => {
