@@ -331,6 +331,8 @@ let installPoll = null;
 let installOffered = false;
 // Microsoft Store paketi (bkz. src/dagitim.js): Atölye başka program kurmaz ve kurmayı önermez, güncellemeyi Store yapar
 const isStore = () => state.config?.dagitim === 'store';
+// Store paketinin kendi penceresi: güncellemeyi Store'a yaptırabilir (paket/AtolyeStore.cs). Tarayıcıda yoktur.
+const storePenceresi = () => window.atolyeStore === true && Boolean(window.chrome?.webview);
 // Sayfa açıldıktan sonraki ilk boş oturumda, Copilot kurulu değilse kurulum bir kez önerilir
 function maybeOfferCopilotInstall() {
   if (isStore() || installOffered || state.engines.copilot?.available !== false || dom.messages.children.length) return;
@@ -3443,8 +3445,8 @@ function settingsApp() {
     ] : sNote(T('Masaüstü uygulaması, kısayol ve otomatik başlatma seçenekleri yalnızca Windows ve Mac kurulumunda kullanılabilir.')),
     el('div', { class: 'links-actions' },
       el('span', { class: 'settings-version', text: T('Atölye sürümü: {v}', { v: d.version || '?' }) }),
-      // Store paketini Store günceller: elle denetim düğmesi burada da gösterilmez
-      !isStore() && el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
+      // Store paketini Store günceller: elle denetim yalnızca Store penceresinde var
+      (!isStore() || storePenceresi()) && el('button', { type: 'button', class: 'btn ghost', text: T('Güncellemeleri denetle'), onclick: () => { settingsDlg.close(); $('#checkUpdateBtn').click(); } }),
       el('button', { type: 'button', class: 'btn ghost', text: T('Yeniden başlat'), onclick: () => { settingsDlg.close(); restartAtolye(); } }),
       rollbackButton()),
     ...settingsGecis(),
@@ -9783,6 +9785,7 @@ let updating = false; // güncelleme sürerken pencere yeniden çizilmez (ilerle
 async function checkUpdate(manual = false) {
   const u = await fetch(`/api/update${manual ? '?refresh=1' : ''}`).then((r) => r.json()).catch(() => null);
   if (updating) return u;
+  if (u?.how === 'store') return storeDenetle(u, manual);
   $('#updateWrap').hidden = !u?.available;
   if (!u?.available) return u;
   $('#updatePop').replaceChildren(...[
@@ -9797,6 +9800,50 @@ async function checkUpdate(manual = false) {
     u.canApply ? el('div', { class: 'update-status', id: 'updateStatus' }) : null,
   ].filter(Boolean));
   return u;
+}
+
+// Store sürümünde yeni sürümü Store bilir: Store penceresi (paket/AtolyeStore.cs) sorar, indirir ve kurar.
+// Onay penceresini Windows gösterir. Store yalnızca sertifikadan geçip yayımlanmış sürümü verir.
+const storeIletisi = (ileti, tur, sureMs) => new Promise((resolve) => {
+  const wv = window.chrome.webview;
+  const bitir = (durum) => { clearTimeout(t); wv.removeEventListener('message', al); resolve(durum); };
+  const al = (e) => { if (e.data?.tur === tur) bitir(e.data.durum); };
+  const t = sureMs ? setTimeout(() => bitir('denetlenemedi'), sureMs) : null;
+  wv.addEventListener('message', al);
+  wv.postMessage(ileti);
+});
+let storeGuncelleniyor = false;
+async function storeDenetle(u, manual) {
+  if (!storePenceresi() || storeGuncelleniyor) return u;
+  const durum = await storeIletisi(manual ? 'guncelleme-denetle-simdi' : 'guncelleme-denetle', 'store-denetim', 60_000);
+  if (storeGuncelleniyor) return u;
+  // Kendiliğinden yapılan denetim sonuçsuz kaldıysa daha önce bulunan güncelleme gizlenmez
+  if (durum === 'denetlenemedi') return { ...u, available: false, latest: null };
+  $('#updateWrap').hidden = durum !== 'var';
+  if (durum !== 'var') return { ...u, available: false, latest: u.current };
+  if (!$('#updatePop .btn')) $('#updatePop').replaceChildren(
+    el('strong', { text: T('Atölye\'nin yeni sürümü Microsoft Store\'da (kurulu sürüm: {current}).', u) }),
+    el('div', { text: T('"Şimdi güncelle" deyince Windows onayınızı ister, Store yeni sürümü indirip kurar. Bu sırada Atölye kapanır. Ayarlarınız ve oturumlarınız korunur.') }),
+    el('button', { class: 'btn primary', type: 'button', text: T('Şimdi güncelle'), onclick: storeGuncelle }),
+    el('div', { class: 'update-status', id: 'updateStatus' }),
+  );
+  return { ...u, available: true };
+}
+async function storeGuncelle() {
+  if (state.running?.some((r) => r.busy || r.tasks) && !confirm(T('Çalışan oturumlar var; güncelleme Atölye\'yi yeniden başlatır ve bu işleri yarıda keser. Devam edilsin mi?'))) return;
+  const btn = $('#updatePop .btn');
+  btn.disabled = true;
+  storeGuncelleniyor = true;
+  $('#updateStatus').textContent = T('İndiriliyor… Windows onay isterse onaylayın.');
+  const sonuc = await storeIletisi(`guncelleme-uygula:${getLang() === 'en' ? 'en' : 'tr'}`, 'store-guncelleme');
+  // Buraya yalnızca kurulum olmadıysa gelinir: kurulunca pencere kapanır
+  storeGuncelleniyor = false;
+  btn.disabled = false;
+  if (sonuc === 'yok') { $('#updateWrap').hidden = true; return; }
+  $('#updateStatus').textContent = sonuc === 'vazgecildi' ? T('Güncelleme yapılmadı. İstediğiniz zaman yeniden deneyebilirsiniz.')
+    : sonuc === 'pil' ? T('Pil düşük olduğu için güncellenemedi. Bilgisayarı prize takıp yeniden deneyin.')
+    : sonuc === 'wifi' ? T('Bu bağlantıda güncellenemedi. Wi-Fi\'a bağlanıp yeniden deneyin.')
+    : T('Güncellenemedi. Yeniden deneyin ya da Microsoft Store\'daki güncellemeler sayfasından güncelleyin.');
 }
 
 // Elle denetim (kenar çubuğunun altındaki düğme): günlük denetimi beklemeden hemen bakar.
@@ -9821,7 +9868,8 @@ $('#checkUpdateBtn').onclick = async () => {
   }
   btn.textContent = u?.latest ? T('Güncel (sürüm {current})', u) : T('Şu an denetlenemedi');
   // Denetlenemediyse nedeni söylenir: şirket ağlarında GitHub'a çoğu zaman yalnızca proxy üzerinden çıkılır
-  if (!u?.latest) notice(T('Güncelleme denetlenemedi: GitHub\'a ulaşılamadı{reason}. Şirket ağındaysanız Ayarlar > Proxy bölümünde proxy ayarını girin; Atölye denetimi onun üzerinden yapar. Olmazsa yeni paketi elle indirip içindeki Kur.bat ile kurabilirsiniz.', { reason: u?.reason ? ` (${u.reason})` : '' }));
+  if (!u?.latest && u?.how === 'store') notice(T('Güncelleme denetlenemedi: Microsoft Store\'a ulaşılamadı. İnternet bağlantınızı ve Store\'un açıldığını denetleyip yeniden deneyin.'));
+  else if (!u?.latest) notice(T('Güncelleme denetlenemedi: GitHub\'a ulaşılamadı{reason}. Şirket ağındaysanız Ayarlar > Proxy bölümünde proxy ayarını girin; Atölye denetimi onun üzerinden yapar. Olmazsa yeni paketi elle indirip içindeki Kur.bat ile kurabilirsiniz.', { reason: u?.reason ? ` (${u.reason})` : '' }));
   setTimeout(() => { btn.textContent = label; }, 5000);
 };
 
@@ -10094,8 +10142,8 @@ if (new URLSearchParams(location.search).has('debug')) window.atolyeDebug = { ha
 // ---------- Başlangıç ----------
 (async function init() {
   state.config = await fetch('/api/config').then((r) => r.json());
-  // Store paketini Store günceller: elle denetim düğmesi gösterilmez
-  if (isStore()) $('#checkUpdateBtn').hidden = true;
+  // Store paketini Store günceller: denetim yalnızca Store penceresinden yapılabilir (tarayıcıda düğme gösterilmez)
+  if (isStore()) $('#checkUpdateBtn').hidden = !storePenceresi();
   if (isStore()) $('#snipBtn').hidden = true; // Store penceresinde ekran alıntısı programı yok
   // Eski sürümler Copilot etiketini Claude model seçimi olarak kaydedebiliyordu
   if (store.get('atolye:model', '') === 'GitHub Copilot') store.del('atolye:model');
