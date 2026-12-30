@@ -29,9 +29,18 @@
 // Yerel veri: yalnızca yerel oturumlarda sunulan bağlantılar (Outlook, Teams, veritabanları…) açıkken yerel bir işçinin
 // çıktısı master'a gider. Master yerel değilse bu veri buluta çıkar; böyle bir kurulumla orkestrasyon başlamaz. Yerel bir
 // işçinin çıktısı, onu bekleyen yerel olmayan bir işçiye de verilmez (bkz. server.js, bölme yürütücüsünün canShare'i).
+//
+// Model: master'ın ve her işçinin motoruyla birlikte modeli de seçilir (boş: motorun kendi varsayılanı). Aynı motor,
+// modelleri farklıysa birden çok kez işçi olabilir (ör. biri yazar, öbürü denetler); bu yüzden işçinin motordan ayrı bir
+// kimliği vardır: motor anahtarı, aynı motorun sonraki işçilerinde "copilot#2" gibi. Kurallar ve plan işçiyi bu kimlikle
+// gösterir; modeli değişen işçinin kimliği değişmez.
+//
+// Birden çok yapı (normalizeOrkestralar): kullanıcı adlandırdığı birkaç orkestrasyon yapısı kurabilir (ör. "Kod ekibi",
+// "Araştırma"). Motor seçicide her biri ayrı satırdır; oturum hangi yapıyla açıldıysa onunla sürer. Varsayılan yapı
+// (`secili`): Kişisel'de "Orkestrasyon" seçiliyse yeni oturumların ve yapısı silinmiş oturumların kullandığı yapı.
 import { answerCollector } from './akis.js';
 import { jsonOf } from './akis-taslak.js';
-import { buildCompileMessage, MAX_TASKS, MAX_TASKS_STAGED, PROMPT_MAX, GOAL_MAX, ROLE_MAX } from './bolme.js';
+import { buildCompileMessage, MAX_TASKS, MAX_TASKS_STAGED, PROMPT_MAX, GOAL_MAX, ROLE_MAX, MODEL_MAX } from './bolme.js';
 
 export const TUR_VARSAYILAN = 3;
 export const TUR_EN_COK = 5;
@@ -43,19 +52,35 @@ export const KURAL_METIN_MAX = 400;
 export const SOZCUK_MAX = 120;
 export const KOSUL_ALANLARI = ['kip', 'metin', 'isci', 'tur'];
 export const EYLEMLER = ['ata', 'denetle', 'salt', 'ekle', 'onay'];
+export { MODEL_MAX };
+export const YAPI_EN_COK = 12;
+export const YAPI_AD_MAX = 40;
 const MOTOR = /^(copilot|(yerel|acp):[\w.-]{1,64})$/;
+// İşçi kimliği: motor anahtarı; aynı motorun sonraki işçilerinde sonuna sıra eklenir ("copilot#2")
+const ISCI = /^(copilot|(yerel|acp):[\w.-]{1,64})(#[2-9])?$/;
+const YAPI = /^y[1-9]\d{0,3}$/;
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const safe = (s) => String(s || '').replace(/<\/?(system-reminder|subagent-output)[^>]*>/gi, '');
 const sayi = (v, min, max, yoksa) => (Number.isInteger(Number(v)) && Number(v) >= min && Number(v) <= max ? Number(v) : yoksa);
 
 // ---------- Ayar ----------
 const motorMu = (v) => typeof v === 'string' && MOTOR.test(v);
+const isciMi = (v) => typeof v === 'string' && ISCI.test(v);
+export const yapiKimligiMi = (v) => typeof v === 'string' && YAPI.test(v);
+/** İşçi kimliğinin motoru ("copilot#2" -> "copilot") */
+export const isciMotoru = (id) => String(id || '').replace(/#\d$/, '');
+/** Yeni işçiye kimlik: motor anahtarı boştaysa o, değilse "motor#2", "motor#3"… (alinan: kullanılmış kimlikler) */
+export function isciKimligi(motor, alinan) {
+  if (!alinan.has(motor)) return motor;
+  for (let n = 2; n <= 9; n++) if (!alinan.has(`${motor}#${n}`)) return `${motor}#${n}`;
+  return '';
+}
 
 function normalizeKosul(c) {
   if (!c || typeof c !== 'object' || !KOSUL_ALANLARI.includes(c.alan)) return null;
   if (c.alan === 'kip') return { alan: 'kip', deger: c.deger === 'ask' ? 'ask' : 'agent' };
   if (c.alan === 'metin') return { alan: 'metin', deger: str(c.deger, SOZCUK_MAX) };
-  if (c.alan === 'isci') return { alan: 'isci', deger: motorMu(c.deger) ? c.deger : '' };
+  if (c.alan === 'isci') return { alan: 'isci', deger: isciMi(c.deger) ? c.deger : '' };
   return { alan: 'tur', deger: sayi(c.deger, 2, TUR_EN_COK, 2) };
 }
 
@@ -78,30 +103,61 @@ export function normalizeKurallar(liste) {
         kosullar: (Array.isArray(k.kosullar) ? k.kosullar : []).map(normalizeKosul).filter(Boolean).slice(0, KOSUL_EN_COK),
         eylem: {
           tur: e.tur,
-          ...(e.tur === 'ata' || e.tur === 'denetle' ? { isci: motorMu(e.isci) ? e.isci : '' } : {}),
+          ...(e.tur === 'ata' || e.tur === 'denetle' ? { isci: isciMi(e.isci) ? e.isci : '' } : {}),
           ...(e.tur === 'ekle' || e.tur === 'denetle' ? { metin: str(e.metin, KURAL_METIN_MAX) } : {}),
         },
       };
     });
 }
 
-/** Kayıtlı ayar: master ve işçiler arayüzdeki motor anahtarıyla ("copilot", "yerel:<kimlik>", "acp:<kimlik>") */
+/**
+ * Kayıtlı ayar (bir yapı): master ve işçiler arayüzdeki motor anahtarıyla ("copilot", "yerel:<kimlik>", "acp:<kimlik>"),
+ * yanlarında model (boş: motorun varsayılanı). İşçi: { id, motor, model, not, yazar }. Aynı motor ve aynı model ikinci
+ * kez işçi olamaz. Kimliği olmayan (eski) işçinin kimliği motor anahtarıdır: eski kurallar aynı işçiyi göstermeyi sürdürür.
+ */
 export function normalizeOrkestra(o) {
   const v = o && typeof o === 'object' ? o : {};
-  const gorulen = new Set();
-  const isciler = (Array.isArray(v.isciler) ? v.isciler : [])
-    .filter((i) => i && typeof i.motor === 'string' && MOTOR.test(i.motor) && !gorulen.has(i.motor) && gorulen.add(i.motor))
-    .slice(0, ISCI_EN_COK)
-    .map((i) => ({ motor: i.motor, not: str(i.not, NOT_MAX), yazar: Boolean(i.yazar) }));
+  const cift = new Set();
+  const ham = (Array.isArray(v.isciler) ? v.isciler : [])
+    .filter((i) => i && motorMu(i.motor))
+    .map((i) => ({ id: isciMi(i.id) && isciMotoru(i.id) === i.motor ? i.id : '', motor: i.motor, model: str(i.model, MODEL_MAX), not: str(i.not, NOT_MAX), yazar: Boolean(i.yazar) }))
+    .filter((i) => !cift.has(`${i.motor}\n${i.model}`) && cift.add(`${i.motor}\n${i.model}`))
+    .slice(0, ISCI_EN_COK);
+  // Önce kayıtlı kimlikler yerini alır (kuralların gösterdiği işçi değişmesin), sonra kimliksizlere boştaki verilir
+  const alinan = new Set();
+  for (const i of ham) { if (i.id && !alinan.has(i.id)) alinan.add(i.id); else i.id = ''; }
+  for (const i of ham) { if (!i.id) { i.id = isciKimligi(i.motor, alinan); alinan.add(i.id); } }
+  const master = motorMu(v.master) ? v.master : '';
   return {
-    master: typeof v.master === 'string' && MOTOR.test(v.master) ? v.master : '',
-    isciler,
+    master,
+    masterModel: master ? str(v.masterModel, MODEL_MAX) : '',
+    isciler: ham.filter((i) => i.id),
     tur: sayi(v.tur, 1, TUR_EN_COK, TUR_VARSAYILAN),
     gorev: sayi(v.gorev, 1, MAX_TASKS, MAX_TASKS),
     asamali: v.asamali !== false,
     kurallar: normalizeKurallar(v.kurallar),
   };
 }
+
+/**
+ * Kayıtlı yapılar: { secili, yapilar: [{ id, ad, ...ayar }] }. Eski kayıtta tek yapı vardı ve alanları üstteydi: o kayıt
+ * tek yapılı liste olur. En az bir yapı hep vardır (boş olabilir). secili: varsayılan yapının kimliği.
+ */
+export function normalizeOrkestralar(o) {
+  const v = o && typeof o === 'object' ? o : {};
+  const liste = Array.isArray(v.yapilar) ? v.yapilar.filter((y) => y && typeof y === 'object') : [];
+  const ham = (liste.length ? liste : [v]).slice(0, YAPI_EN_COK);
+  const alinan = new Set();
+  const kimlik = ham.map((y) => (yapiKimligiMi(y.id) && !alinan.has(y.id) && alinan.add(y.id) ? y.id : ''));
+  const yapilar = ham.map((y, n) => {
+    let id = kimlik[n];
+    for (let k = 1; !id; k++) if (!alinan.has(`y${k}`)) { id = `y${k}`; alinan.add(id); }
+    return { id, ad: str(y.ad, YAPI_AD_MAX), ...normalizeOrkestra(y) };
+  });
+  return { secili: yapilar.some((y) => y.id === v.secili) ? v.secili : yapilar[0].id, yapilar };
+}
+/** Listeden bir yapı; kimlik yoksa ya da yapı silinmişse varsayılan yapı */
+export const yapiOf = (kayit, id) => kayit.yapilar.find((y) => y.id === id) || kayit.yapilar.find((y) => y.id === kayit.secili) || kayit.yapilar[0];
 
 export const motorOf = (key) => {
   const at = String(key || '').indexOf(':');
@@ -110,22 +166,30 @@ export const motorOf = (key) => {
 
 /**
  * Ayarı bu bilgisayardaki motorlarla eşler. motorlar: [{ key, name }] (şu an kullanılabilenler); yerelVeri: yalnızca
- * yerel oturumlara sunulan bir bağlantı açık mı. Dönen: { kurulu, sorun, eksik, master, isciler, tur, gorev, asamali,
- * kurallar }. sorun: '' (çalışabilir) | 'kurulmadi' | 'eksik-motor' | 'yerel-veri'. Her kuralda `eksik`: kuralın
- * uygulanmasına engel olan şey ('' ise kural uygulanır; bkz. kuralEksigi).
+ * yerel oturumlara sunulan açık bağlantıların adları (boş dizi: yok; adlar bilinmiyorsa true da verilebilir). Dönen:
+ * { kurulu, sorun, ayrinti, eksik, master, isciler, tur, gorev, asamali, kurallar }. master: { key, engine, local, motor,
+ * model, name, var }; işçide ayrıca key işçinin kimliğidir (motoru `motor` alanında). name modelle birlikte yazılır
+ * ("GitHub Copilot · gpt-5"). sorun: '' (çalışabilir) | 'kurulmadi' | 'eksik-motor' | 'yerel-veri'; ayrinti: sorunun
+ * neden çıktığı (bkz. sorunAciklamasi). Her kuralda `eksik`: kuralın uygulanmasına engel olan şey (bkz. kuralEksigi).
  */
 export function cozumle(ayar, motorlar = [], { yerelVeri = false } = {}) {
   const a = normalizeOrkestra(ayar);
   const ad = (key) => motorlar.find((m) => m.key === key)?.name || '';
-  const es = (key) => ({ key, ...motorOf(key), name: ad(key) || key, var: Boolean(ad(key)) });
-  const master = a.master ? es(a.master) : null;
-  const isciler = a.isciler.map((i) => ({ ...es(i.motor), not: i.not, yazar: i.yazar }));
+  const es = (motor, model) => ({ ...motorOf(motor), motor, model, name: `${ad(motor) || motor}${model ? ` · ${model}` : ''}`, var: Boolean(ad(motor)) });
+  const master = a.master ? { key: a.master, ...es(a.master, a.masterModel) } : null;
+  const isciler = a.isciler.map((i) => ({ key: i.id, ...es(i.motor, i.model), not: i.not, yazar: i.yazar }));
   const kurulu = Boolean(master && isciler.length);
-  const eksik = [master, ...isciler].filter((m) => m && !m.var).map((m) => m.key);
-  const sorun = !kurulu ? 'kurulmadi' : eksik.length ? 'eksik-motor'
-    : yerelVeri && master.engine !== 'yerel' && isciler.some((i) => i.engine === 'yerel') ? 'yerel-veri' : '';
+  const yok = [master, ...isciler].filter((m) => m && !m.var);
+  const baglantilar = Array.isArray(yerelVeri) ? yerelVeri.filter((x) => typeof x === 'string' && x) : [];
+  const veriAcik = Array.isArray(yerelVeri) ? yerelVeri.length > 0 : Boolean(yerelVeri);
+  const yereller = isciler.filter((i) => i.engine === 'yerel');
+  const sorun = !kurulu ? 'kurulmadi' : yok.length ? 'eksik-motor'
+    : veriAcik && master.engine !== 'yerel' && yereller.length ? 'yerel-veri' : '';
+  const ayrinti = sorun === 'kurulmadi' ? { master: Boolean(master), isci: isciler.length > 0 }
+    : sorun === 'eksik-motor' ? { yok: yok.map((m) => ({ ad: m.name, master: m === master })) }
+      : sorun === 'yerel-veri' ? { baglantilar, isciler: yereller.map((i) => i.name), master: master.name } : {};
   const kurallar = a.kurallar.map((k) => ({ ...k, eksik: kuralEksigi(k, isciler) }));
-  return { kurulu, sorun, eksik, master, isciler, tur: a.tur, gorev: a.gorev, asamali: a.asamali, kurallar };
+  return { kurulu, sorun, ayrinti, eksik: yok.map((m) => m.key), master, isciler, tur: a.tur, gorev: a.gorev, asamali: a.asamali, kurallar };
 }
 
 export const SORUN_METNI = {
@@ -133,6 +197,43 @@ export const SORUN_METNI = {
   'eksik-motor': 'Orkestrasyonda seçili bir motor artık yok. Ayarlar > Orkestrasyon bölümünden düzeltin.',
   'yerel-veri': 'Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo ya da veritabanı) açık ve yerel bir işçi seçili: işçinin çıktısı master\'a gider. Master\'ı yerel bir model yapın ya da yerel işçiyi çıkarın (Ayarlar > Orkestrasyon).',
 };
+
+const doldur = (s, p) => (p ? s.replace(/\{(\w+)\}/g, (m, k) => (k in p ? String(p[k]) : m)) : s);
+/**
+ * Yapının neden çalışamadığı, kullanıcıya adlarıyla: { mesaj, cozumler } (sorun yoksa mesaj ''). mesaj neyin eksik ya da
+ * engel olduğunu söyler (hangi motor, hangi bağlantı, hangi işçi); cozumler düzeltmenin yolları (biri yeter). d: cozumle()
+ * sonucu; cevir(metin, degerler): metni kullanıcının diline çevirir (sunucu msg ile verir; verilmezse Türkçe kalır).
+ */
+export function sorunAciklamasi(d, cevir = doldur) {
+  const a = d?.ayrinti || {};
+  if (d?.sorun === 'kurulmadi') {
+    if (!a.master && !a.isci) return { mesaj: cevir('Bu yapıda master da işçi de seçilmemiş.'), cozumler: [cevir('Aşağıdan bir master ve en az bir işçi seçin ya da hazır bir yapı kurun.')] };
+    if (!a.master) return { mesaj: cevir('Bu yapıda master seçilmemiş: işi planlayacak bir motor yok.'), cozumler: [cevir('"Master" bölümünden işi planlayacak motoru seçin.')] };
+    return { mesaj: cevir('Bu yapıda hiç işçi yok: master\'ın alt görev verebileceği bir motor seçilmemiş.'), cozumler: [cevir('"İşçiler" bölümünden en az bir işçi ekleyin; master\'ın motoru da işçi olabilir.')] };
+  }
+  if (d?.sorun === 'eksik-motor') {
+    const liste = (a.yok || []).map((m) => cevir(m.master ? '{name} (master)' : '{name} (işçi)', { name: m.ad })).join(', ');
+    return {
+      mesaj: cevir('Bu yapıda seçili şu motor bu bilgisayarda artık kullanılamıyor: {list}.', { list: liste }),
+      cozumler: [cevir('Motoru yeniden kurun ya da ekleyin (Ayarlar > GitHub Copilot, Yerel LLM ya da Motorlar).'), cevir('Ya da bu yapıda onun yerine başka bir motor seçin.')],
+    };
+  }
+  if (d?.sorun === 'yerel-veri') {
+    const isciler = (a.isciler || []).join(', ');
+    const baglantilar = (a.baglantilar || []).join(', ');
+    return {
+      mesaj: baglantilar
+        ? cevir('Yalnızca yerel modele okutulan bağlantı açık: {links}. Bu yapıda yerel işçi var ({workers}), master ({master}) ise yerel değil: işçinin o bağlantıdan okuduğu veri raporuyla master\'a gider, yani bu bilgisayarın dışına çıkar. Atölye buna izin vermez.', { links: baglantilar, workers: isciler, master: a.master })
+        : cevir('Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo ya da veritabanı) açık. Bu yapıda yerel işçi var ({workers}), master ({master}) ise yerel değil: işçinin o bağlantıdan okuduğu veri raporuyla master\'a gider, yani bu bilgisayarın dışına çıkar. Atölye buna izin vermez.', { workers: isciler, master: a.master }),
+      cozumler: [
+        cevir('Master olarak yerel bir model seçin.'),
+        cevir('Ya da yerel işçiyi ({workers}) bu yapıdan çıkarın.', { workers: isciler }),
+        baglantilar ? cevir('Ya da şu bağlantıyı kapatın: {links}.', { links: baglantilar }) : cevir('Ya da o bağlantıyı kapatın (Bağlantılar).'),
+      ],
+    };
+  }
+  return { mesaj: '', cozumler: [] };
+}
 
 // ---------- Kurallar ----------
 // Sözcük karşılaştırması büyük/küçük harfe ve Türkçe I/ı ayrımına bakmaz ("FIX" ile "fix", "IŞIK" ile "ışık" eşleşir)
@@ -356,7 +457,8 @@ const ASAMALAR = ['planliyor', 'onay', 'calisiyor', 'degerlendiriyor'];
 
 /**
  * manager: SessionManager; store: StateStore (orkestra ayarı ve orkestrasyon oturumları); splitRunner: bölme yürütücüsü;
- * durum(): cozumle() sonucu (ayar + bu bilgisayardaki motorlar).
+ * durum(yapi, lang): o yapının cozumle() sonucu (ayar + bu bilgisayardaki motorlar; yapı yoksa varsayılan yapı), lang
+ * verilirse sorunun kullanıcıya gösterilecek açıklaması `mesaj` alanında. Oturumun yapısı entry.orkestraYapi'dedir.
  */
 export function createOrchestrator({ manager, store, splitRunner, durum, log = console }) {
   const states = new Map(); // liveId -> { entry, asama, tur, plan, lang, unsubscribe, answer }
@@ -364,9 +466,16 @@ export function createOrchestrator({ manager, store, splitRunner, durum, log = c
   const bySession = (sessionId) => [...states.values()].find((s) => sessionId && s.entry.agent.sessionId === sessionId) || null;
   const planView = (plan, d) => (plan ? { ...plan, tasks: plan.tasks.map((t) => ({ ...t, isci: d.isciler.find((w) => w.key === t.motor)?.name || t.motor })) } : null);
 
+  const yapiOf = (st) => st.entry.orkestraYapi || '';
   function bildir(st, hata = '') {
-    const d = durum();
-    manager.emit(st.entry, { type: 'orkestra', asama: st.asama, tur: st.tur, enCok: d.tur, plan: st.asama === 'onay' ? planView(st.plan, d) : null, izler: st.asama === 'onay' ? st.izler || [] : [], ...(hata ? { hata: String(hata).slice(0, 400) } : {}) });
+    const d = durum(yapiOf(st));
+    const onay = st.asama === 'onay';
+    manager.emit(st.entry, {
+      type: 'orkestra', asama: st.asama, tur: st.tur, enCok: d.tur, plan: onay ? planView(st.plan, d) : null, izler: onay ? st.izler || [] : [],
+      // Plan kartı düzenlenirken işçi bu yapının işçilerinden seçilir
+      ...(onay ? { isciler: d.isciler.map((w) => ({ key: w.key, name: w.name, yazar: w.yazar })) } : {}),
+      ...(hata ? { hata: String(hata).slice(0, 600) } : {}),
+    });
   }
   function birak(st, hata = '') {
     st.asama = 'bos';
@@ -397,10 +506,10 @@ export function createOrchestrator({ manager, store, splitRunner, durum, log = c
   }
 
   function onResult(st, m) {
-    if (st.entry.agent.sessionId) store.addOrkestraSession(st.entry.agent.sessionId);
+    if (st.entry.agent.sessionId) store.addOrkestraSession(st.entry.agent.sessionId, yapiOf(st));
     if (st.asama !== 'planliyor' && st.asama !== 'degerlendiriyor') return;
     if (m.terminal_reason === 'interrupted' || m.is_error) return birak(st);
-    const d = durum();
+    const d = durum(yapiOf(st));
     const yazilan = d.sorun ? null : parsePlan(st.answer.of(m), { ...d, niyet: true });
     if (!yazilan) return birak(st);
     const ilk = st.asama === 'planliyor';
@@ -422,23 +531,30 @@ export function createOrchestrator({ manager, store, splitRunner, durum, log = c
   }
 
   async function startRound(st, plan) {
-    const d = durum();
-    if (d.sorun) return birak(st, SORUN_METNI[d.sorun]);
+    const d = durum(yapiOf(st), st.lang);
+    if (d.sorun) return birak(st, d.mesaj || SORUN_METNI[d.sorun]);
     const entry = st.entry;
     const sessionId = entry.agent.sessionId;
     if (!sessionId) return birak(st, 'Oturum henüz kaydedilmedi; mesajı yeniden gönderin.');
+    // Plan onay beklerken yapı değişmiş olabilir: işçisi kalmayan alt görev başka bir motora sessizce gitmez
+    const isciOf = (t) => d.isciler.find((w) => w.key === t.motor);
+    const sahipsiz = plan.tasks.find((t) => !isciOf(t));
+    if (sahipsiz) return birak(st, st.lang === 'en' ? `The worker of the subtask "${sahipsiz.name}" is no longer in this orchestration setup. Send your message again to get a new plan.` : `"${sahipsiz.name}" alt görevinin işçisi artık bu orkestrasyon yapısında yok. Yeni bir plan için mesajınızı yeniden gönderin.`);
     const ad = plan.name || entry.title || 'Orkestrasyon';
     const input = {
       name: (st.tur > 1 ? `${ad} · ${st.tur}. tur` : ad).slice(0, 80), goal: plan.goal, cwd: entry.cwd,
       parent: { sessionId, engine: entry.engine, local: entry.local?.id || entry.motor?.id || null, work: entry.agent.work },
       // Plandaki numaralar 1'den, yürütücüdeki sıralar 0'dan
-      tasks: plan.tasks.map((t) => ({ name: t.name, prompt: t.prompt, work: t.work, ...motorOf(t.motor), role: t.role, after: (t.after || []).map((n) => n - 1) })),
+      tasks: plan.tasks.map((t) => {
+        const w = isciOf(t);
+        return { name: t.name, prompt: t.prompt, work: t.work, engine: w.engine, local: w.local, ...(w.model ? { model: w.model } : {}), role: t.role, after: (t.after || []).map((n) => n - 1) };
+      }),
     };
     st.asama = 'calisiyor';
     st.plan = null;
     st.izler = [];
     bildir(st);
-    const r = await splitRunner.start(input, { lang: st.lang, mode: entry.agent.permissionMode, orkestra: { tur: st.tur, enCok: d.tur } });
+    const r = await splitRunner.start(input, { lang: st.lang, mode: entry.agent.permissionMode, orkestra: { tur: st.tur, enCok: d.tur, ...(yapiOf(st) ? { yapi: yapiOf(st) } : {}) } });
     if (!r.ok) return birak(st, r.error);
     log.log?.(`[orkestra] ${st.tur}. tur başladı: ${input.tasks.length} alt görev`);
     return r;
@@ -446,10 +562,11 @@ export function createOrchestrator({ manager, store, splitRunner, durum, log = c
 
   // Bölme yürütücüsünün kancaları: tur bitince master'a giden mesaj ve master'ın cevabının izlenmesi
   Object.assign(splitRunner.hooks, {
-    compileMessage: (run, readOutput) => (run.orkestra ? reviewMessage(run, readOutput, durum()) : null),
+    compileMessage: (run, readOutput) => (run.orkestra ? reviewMessage(run, readOutput, durum(run.orkestra.yapi || '')) : null),
     beforeCompile: (run, entry) => {
       if (!run.orkestra) return;
       entry.orkestra = true;
+      entry.orkestraYapi = entry.orkestraYapi || run.orkestra.yapi || '';
       const st = stateOf(entry);
       Object.assign(st, { asama: 'degerlendiriyor', tur: run.orkestra.tur, lang: run.lang, plan: null, izler: [] });
       bildir(st);
@@ -463,16 +580,21 @@ export function createOrchestrator({ manager, store, splitRunner, durum, log = c
 
   return {
     durum,
-    /** Oturum orkestrasyonla mı açıldı (kayıtlı oturum yeniden açılınca da) */
+    /**
+     * Oturum orkestrasyonla mı açıldı (kayıtlı oturum yeniden açılınca da). yeni: yeni oturumun yapısının kimliği (ya da
+     * true: varsayılan yapı); kayıtlı oturum, açıldığı yapıyla sürer.
+     */
     isaretle(entry, yeni) {
-      if (yeni || (entry.agent.sessionId && store.isOrkestraSession(entry.agent.sessionId))) entry.orkestra = true;
+      const sid = entry.agent.sessionId;
+      if (yeni) Object.assign(entry, { orkestra: true, orkestraYapi: typeof yeni === 'string' ? yeni : '' });
+      else if (sid && store.isOrkestraSession(sid)) Object.assign(entry, { orkestra: true, orkestraYapi: entry.orkestraYapi || store.orkestraYapiOf?.(sid) || '' });
       return Boolean(entry.orkestra);
     },
     /** Kullanıcının mesajı master'a gitmeden önce: gizli notu verir. Kurulum bozuksa hata fırlatır. */
     beforeSend(entry, text, lang = 'tr') {
       if (!entry.orkestra || String(text || '').trimStart().startsWith('/')) return '';
-      const d = durum();
-      if (d.sorun) throw Object.assign(new Error(SORUN_METNI[d.sorun]), { code: d.sorun });
+      const d = durum(entry.orkestraYapi || '', lang);
+      if (d.sorun) throw Object.assign(new Error(d.mesaj || SORUN_METNI[d.sorun]), { code: d.sorun });
       const st = stateOf(entry);
       // İşçiler çalışırken yazılan mesaj master'la olağan konuşmadır: plan aranmaz, tur sürer
       if (st.asama === 'calisiyor' || st.asama === 'degerlendiriyor') return '';
@@ -487,7 +609,7 @@ export function createOrchestrator({ manager, store, splitRunner, durum, log = c
     async approve(liveId, edited) {
       const st = states.get(String(liveId || ''));
       if (!st || st.asama !== 'onay') return { ok: false, error: 'no-plan' };
-      const d = durum();
+      const d = durum(yapiOf(st));
       const plan = edited ? parsePlan(edited, { isciler: d.isciler, gorev: MAX_TASKS_STAGED, asamali: true }) : st.plan;
       if (!plan) return { ok: false, error: 'bad-plan' };
       const r = await startRound(st, plan);

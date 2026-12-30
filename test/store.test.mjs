@@ -320,3 +320,20 @@ test('kayıt: dosya kısa süre kilitliyse taşıma yeniden denenir; yazılamazs
     assert.deepEqual(new StateStore(file).get().projects, ['/p/a', '/p/b', '/p/c']);
   } finally { fs.renameSync = asil; }
 });
+
+test('motor modelleri: bildirilen liste hatırlanır ve yeniden açılışta korunur; boş liste ve tanınmayan anahtar yazılmaz', () => {
+  const file = tmpFile();
+  const a = new StateStore(file);
+  a.setMotorModelleri('copilot', [{ value: 'ornek-hizli', name: 'Örnek Hızlı' }, { value: 'default', name: 'Varsayılan' }, { value: 'ornek-guclu' }, { name: 'değersiz' }]);
+  a.setMotorModelleri('acp:ornek-motor', [{ value: 'm1', name: 'M1' }]);
+  a.setMotorModelleri('yerel:x', [{ value: 'm' }]); // yerel modelin listesi kendi ayarındadır
+  a.setMotorModelleri('copilot', []); // boş liste (ör. oturum açılamadı) bilineni silmez
+
+  const b = new StateStore(file); // Atölye yeniden başladı
+  assert.deepEqual(b.motorModelleri(), {
+    copilot: [{ value: 'ornek-hizli', name: 'Örnek Hızlı' }, { value: 'ornek-guclu', name: 'ornek-guclu' }],
+    'acp:ornek-motor': [{ value: 'm1', name: 'M1' }],
+  });
+  b.setMotorModelleri('copilot', [{ value: 'ornek-yeni', name: 'Örnek Yeni' }]); // motor listesini değiştirdi: yenisi geçerli
+  assert.deepEqual(new StateStore(file).motorModelleri().copilot, [{ value: 'ornek-yeni', name: 'Örnek Yeni' }]);
+});

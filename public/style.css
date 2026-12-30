@@ -966,6 +966,39 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 .orkestra-isci-ayar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding-left: 25px; }
 .orkestra-isci-ayar > input { flex: 1; min-width: 200px; font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
 .orkestra-yazar { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); cursor: pointer; white-space: nowrap; }
+/* İşçi satırı: sıra numarası, motor, model ve çıkarma düğmesi; altında not ve "dosya değiştirebilir" */
+.orkestra-isci.yok { border-color: var(--err); }
+.orkestra-isci-bas { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.orkestra-isci-bas .links-select { flex: 1; min-width: 150px; padding: 6px 8px; font-size: 13px; }
+.orkestra-isci-bas .btn { flex: none; }
+.orkestra-isci-no { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 12px; }
+.orkestra-isci-bas + .orkestra-isci-ayar { padding-left: 28px; }
+/* Yapılar: adlandırılmış orkestrasyon kurulumları; seçili olan sayfada düzenlenir */
+.ork-yapilar { display: flex; flex-direction: column; gap: 8px; }
+.ork-yapi-liste { display: flex; flex-wrap: wrap; gap: 6px; }
+.ork-yapi { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer; }
+.ork-yapi > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ork-yapi:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
+.ork-yapi.secili { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); color: var(--text); font-weight: 600; }
+.ork-yapi small { font-weight: 400; font-size: 11.5px; color: var(--text-3); }
+.ork-yapi-nokta { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+.ork-yapi.hazir .ork-yapi-nokta { background: #2e9e5b; box-shadow: none; }
+.ork-yapi.sorun .ork-yapi-nokta { background: var(--err); box-shadow: none; }
+.ork-yapi.yeni { border-style: dashed; color: var(--text-3); }
+.ork-yapi:disabled { opacity: .5; cursor: default; }
+.ork-yapi-ayar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ork-yapi-ad { flex: 1; min-width: 180px; font: inherit; font-size: 13.5px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); }
+/* Neden çalışamıyor: başlık, açıklama ve çözüm yolları */
+.ork-sorun { display: flex; flex-direction: column; gap: 4px; line-height: 1.45; }
+.ork-sorun ul { margin: 2px 0 0; padding-left: 18px; }
+.ork-sorun li + li { margin-top: 2px; }
+/* Tarif neyin üstüne kurulsun: sıfırdan ya da kurulu yapıya değişiklik */
+.ork-temel { display: flex; flex-direction: column; gap: 6px; }
+.ork-temel label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.ork-temel input { accent-color: var(--accent); flex: none; margin: 3px 0 0; }
+.ork-temel span { display: flex; flex-direction: column; gap: 1px; }
+.ork-temel b { font-size: 13px; font-weight: 600; }
+.ork-temel small { font-size: 12px; line-height: 1.4; color: var(--text-3); }
 .orkestra-kime { display: inline-flex; align-items: baseline; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .orkestra-etiket { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--text-2); white-space: nowrap; }
 .orkestra-etiket.kural { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
@@ -1303,6 +1336,8 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 .links-pill::before { content: ''; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
 .links-pill.on { background: rgba(46, 158, 91, .13); color: #2e9e5b; }
 .links-pill.on::before { background: #2e9e5b; box-shadow: none; }
+.links-pill.err { background: var(--err-soft); color: var(--err); }
+.links-pill.err::before { background: var(--err); box-shadow: none; }
 .links-pane .links-body { flex: 1; min-height: 0; max-height: none; padding: 14px 16px; }
 .links-pane .links-note { padding: 8px 16px 10px; border-top: 1px solid var(--border); }
 .links-pane .links-note:empty { display: none; }

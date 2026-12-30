@@ -16,7 +16,7 @@ import path from 'node:path';
 import { loadJob } from './jobs.js';
 import { loadFlow, loadRun, MAX_FLOWS, MAX_RUNS } from './akis.js';
 import { loadSplitRun, MAX_SPLIT_RUNS } from './bolme.js';
-import { normalizeOrkestra } from './orkestra.js';
+import { normalizeOrkestra, normalizeOrkestralar, yapiKimligiMi, yapiOf, YAPI_EN_COK } from './orkestra.js';
 
 const DIR = path.join(os.homedir(), '.atolye');
 // ATOLYE_STATE_FILE: testlerde gerçek proje listesine dokunmamak için
@@ -46,6 +46,16 @@ function retryBusy(fn, tries = 4) {
     }
   }
 }
+
+// Motorların modelleri: Copilot ve eklenen motorlar modellerini ancak bir oturum açılınca bildirir. Liste burada
+// hatırlanır ki Ayarlar > Orkestrasyon'da oturum açmadan model seçilebilsin ve tariften yapı çıkaran yapay zekâ
+// modelleri bilsin. Bayat kalabilir: işçi oturumu açılınca modeli yeniden denetlenir (bkz. bolme.js).
+const MOTOR_ANAHTARI = /^(copilot|acp:[\w.-]{1,64})$/;
+const normalizeModelListesi = (l) => (Array.isArray(l) ? l : [])
+  .filter((m) => m && typeof m.value === 'string' && m.value && m.value !== 'default' && m.value.length <= 120).slice(0, 80)
+  .map((m) => ({ value: m.value, name: (typeof m.name === 'string' && m.name ? m.name : m.value).slice(0, 80) }));
+const normalizeMotorModelleri = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {})
+  .filter(([k]) => MOTOR_ANAHTARI.test(k)).slice(0, 40).map(([k, l]) => [k, normalizeModelListesi(l)]).filter(([, l]) => l.length));
 
 function normalize(d = {}) {
   const projects = [];
@@ -92,15 +102,26 @@ function normalize(d = {}) {
   const splitRuns = (Array.isArray(d.splitRuns) ? d.splitRuns : []).map(loadSplitRun).filter(Boolean).slice(-MAX_SPLIT_RUNS);
   // Orkestrasyonla açılmış oturumların kimlikleri (bkz. orkestra.js): yeniden açılınca da master olarak çalışsınlar
   const orkestraOturumlar = [...new Set(strings(d.orkestraOturumlar))].slice(-2000);
+  // Oturumun hangi yapıyla açıldığı (yoksa varsayılan yapı): { oturum kimliği: yapı kimliği }
+  const yapili = new Set(orkestraOturumlar);
+  const orkestraOturumYapi = Object.fromEntries(Object.entries(d.orkestraOturumYapi && typeof d.orkestraOturumYapi === 'object' ? d.orkestraOturumYapi : {}).filter(([k, v]) => yapili.has(k) && yapiKimligiMi(v)));
   // Kapalı gruplar: klasör anahtarları ve kenar çubuğunda kapatılan akış ve bölme çalıştırmaları ("akis:<kimlik>",
   // "bolme:<kimlik>"; çalıştırması artık olmayanlar atılır)
   const runIds = new Set(flowRuns.map((r) => r.id));
   const splitIds = new Set(splitRuns.map((r) => r.id));
   const collapsed = [...new Set(strings(d.collapsed))].filter((k) => (!k.startsWith(FLOW_KEY) || runIds.has(k.slice(FLOW_KEY.length))) && (!k.startsWith(SPLIT_KEY) || splitIds.has(k.slice(SPLIT_KEY.length))));
-  return { projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, archivedSessions, archivedProjects, jobs, jobsDir, flows, flowRuns, splitRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar), orkestra: normalizeOrkestra(d.orkestra), orkestraOturumlar };
+  return { motorModelleri: normalizeMotorModelleri(d.motorModelleri), projects, collapsed, cwd: str(d.cwd), selected: str(d.selected), open, engine, engineChosen, role, copilotSessions, localSessions, localModels, sessionOrder, favorites, archivedSessions, archivedProjects, jobs, jobsDir, flows, flowRuns, splitRuns, kisisel: normalizeKisisel(d.kisisel), acikOturumlar: normalizeAcik(d.acikOturumlar), orkestra: orkestraKaydi(d.orkestra), orkestraOturumlar, orkestraOturumYapi };
 }
 
 // ---------- Kişiselleştirme (Ayarlar > Kişisel) ----------
+// Orkestrasyon yapılarının dosyadaki hâli: { secili, yapilar } ve yanında varsayılan yapının alanları. O alanlar yalnızca
+// tek yapıyı bilen eski sürüm içindir (güncelleme geri alınırsa kurulum boş görünmesin); okurken liste esas alınır.
+function orkestraKaydi(o) {
+  const k = normalizeOrkestralar(o);
+  const { id, ad, ...ayar } = yapiOf(k, k.secili);
+  return { ...ayar, ...k };
+}
+
 // acilis: Atölye açılınca son oturuma mı dönülür, yeni oturum mu açılır. motor: yeni oturumların motoru, arayüzdeki
 // anahtarıyla ("copilot", "yerel:<kimlik>", "acp:<kimlik>"; boş = Atölye'nin varsayılanı). klasor: yeni oturumun
 // klasörü ("secili" = kenar çubuğunda seçili proje, "klasorsuz" ya da bir yol). izin: açılıştaki izin modu; "İzinleri
@@ -183,18 +204,92 @@ export class StateStore {
     return this.data.kisisel;
   }
 
+  // ---------- Motorların modelleri ----------
+  /** Motorların bildirdiği modeller: { 'copilot' | 'acp:<kimlik>': [{ value, name }] } (yerel modelinki ayarındadır) */
+  motorModelleri() {
+    return this.data.motorModelleri;
+  }
+  /** Bir motorun bildirdiği model listesini hatırlar: değiştiyse yazar; boş liste eskisini silmez */
+  setMotorModelleri(key, models) {
+    const liste = normalizeModelListesi(models);
+    if (!MOTOR_ANAHTARI.test(String(key)) || !liste.length) return;
+    if (JSON.stringify(this.data.motorModelleri[key]) === JSON.stringify(liste)) return;
+    this.data.motorModelleri = normalizeMotorModelleri({ ...this.data.motorModelleri, [key]: liste });
+    this.#save(false);
+  }
+
   // ---------- Orkestrasyon (bkz. orkestra.js) ----------
-  setOrkestra(o) {
-    this.data.orkestra = normalizeOrkestra(o);
+  /** Kayıtlı yapılar: { secili, yapilar: [{ id, ad, ...ayar }] } (en az bir yapı hep vardır) */
+  orkestralar() {
+    return normalizeOrkestralar(this.data.orkestra);
+  }
+  #orkestraYaz(kayit) {
+    this.data.orkestra = orkestraKaydi(kayit);
     this.#save(true);
-    return this.data.orkestra;
+  }
+  /** Bir yapının ayarını kaydeder (kimlik verilmezse varsayılan yapı); adı değişmez. Dönen: kaydedilen yapı */
+  setOrkestra(o, id) {
+    const k = this.orkestralar();
+    const hedef = yapiOf(k, id);
+    const yeni = { id: hedef.id, ad: hedef.ad, ...normalizeOrkestra(o) };
+    this.#orkestraYaz({ secili: k.secili, yapilar: k.yapilar.map((y) => (y.id === hedef.id ? yeni : y)) });
+    return yeni;
+  }
+  /**
+   * Yapı listesini değiştirir. islem: 'ekle' (ayar verilirse onunla, verilmezse boş) | 'kopyala' | 'adlandir' | 'sil'
+   * (son yapı silinmez, boşaltılır) | 'varsayilan'. Dönen: { ok: true, id } (işlemden sonra gösterilecek yapı) ya da
+   * { ok: false, error: 'too-many' | 'not-found' | 'bad-op' }.
+   */
+  orkestraYapi({ islem, id, ad, ayar } = {}) {
+    const k = this.orkestralar();
+    const hedef = k.yapilar.find((y) => y.id === id);
+    if (islem === 'ekle' || islem === 'kopyala') {
+      if (k.yapilar.length >= YAPI_EN_COK) return { ok: false, error: 'too-many' };
+      if (islem === 'kopyala' && !hedef) return { ok: false, error: 'not-found' };
+      // Kimlik en büyüğün bir fazlasıdır: silinen bir yapının kimliği hemen yeniden verilmez (o yapıyla açılmış,
+      // hâlâ açık duran bir oturum yeni yapıya bağlanmasın)
+      const enBuyuk = Math.max(0, ...k.yapilar.map((y) => Number(y.id.slice(1))));
+      let yeniId = enBuyuk < 9999 ? `y${enBuyuk + 1}` : '';
+      for (let n = 1; !yeniId; n++) if (!k.yapilar.some((y) => y.id === `y${n}`)) yeniId = `y${n}`;
+      const yeni = { ...normalizeOrkestra(islem === 'kopyala' ? hedef : ayar), id: yeniId, ad: typeof ad === 'string' ? ad : '' };
+      this.#orkestraYaz({ secili: k.secili, yapilar: [...k.yapilar, yeni] });
+      return { ok: true, id: yeniId };
+    }
+    if (!hedef) return { ok: false, error: 'not-found' };
+    if (islem === 'adlandir') {
+      this.#orkestraYaz({ secili: k.secili, yapilar: k.yapilar.map((y) => (y === hedef ? { ...y, ad: typeof ad === 'string' ? ad : '' } : y)) });
+      return { ok: true, id: hedef.id };
+    }
+    if (islem === 'varsayilan') {
+      this.#orkestraYaz({ secili: hedef.id, yapilar: k.yapilar });
+      return { ok: true, id: hedef.id };
+    }
+    if (islem === 'sil') {
+      const kalan = k.yapilar.filter((y) => y !== hedef);
+      const yapilar = kalan.length ? kalan : [{ id: hedef.id, ad: '', ...normalizeOrkestra({}) }];
+      const secili = yapilar.some((y) => y.id === k.secili) ? k.secili : yapilar[0].id;
+      // Silinen yapıyla açılmış oturumlar varsayılan yapıyla sürer: bağları da silinir ki kimlik ileride başka bir
+      // yapıya verilirse ona bağlanmasınlar
+      if (kalan.length) this.data.orkestraOturumYapi = Object.fromEntries(Object.entries(this.data.orkestraOturumYapi).filter(([, v]) => v !== hedef.id));
+      this.#orkestraYaz({ secili, yapilar });
+      return { ok: true, id: kalan.length ? secili : hedef.id };
+    }
+    return { ok: false, error: 'bad-op' };
   }
   isOrkestraSession(sessionId) {
     return Boolean(sessionId) && this.data.orkestraOturumlar.includes(sessionId);
   }
-  addOrkestraSession(sessionId) {
-    if (!sessionId || this.isOrkestraSession(sessionId)) return;
-    this.data.orkestraOturumlar = [...this.data.orkestraOturumlar, sessionId].slice(-2000);
+  /** Oturumun açıldığı yapının kimliği ('' ise kayıtlı değil: varsayılan yapı kullanılır) */
+  orkestraYapiOf(sessionId) {
+    return (sessionId && this.data.orkestraOturumYapi[sessionId]) || '';
+  }
+  addOrkestraSession(sessionId, yapi = '') {
+    if (!sessionId) return;
+    const yeni = !this.isOrkestraSession(sessionId);
+    const bagla = yapiKimligiMi(yapi) && this.data.orkestraOturumYapi[sessionId] !== yapi;
+    if (!yeni && !bagla) return;
+    if (yeni) this.data.orkestraOturumlar = [...this.data.orkestraOturumlar, sessionId].slice(-2000);
+    if (bagla) this.data.orkestraOturumYapi = { ...this.data.orkestraOturumYapi, [sessionId]: yapi };
     this.#save(true);
   }
 

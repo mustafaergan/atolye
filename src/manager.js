@@ -39,10 +39,11 @@ export const HANDOFF_MAX = 20_000;
 
 export class SessionManager {
   /** @param {{ store?: import('./store.js').StateStore }} [opts] store: Copilot oturumlarını listelemek için */
-  constructor({ store, aiTitles = false, onTitle = null } = {}) {
+  constructor({ store, aiTitles = false, onTitle = null, onModels = null } = {}) {
     this.store = store;
     this.aiTitles = aiTitles; // ilk cevaptan sonra yapay zekâya kısa bir başlık yazdır
     this.onTitle = onTitle; // (entry, title): başlığı kalıcı kaydetmek için (Claude oturumlarında)
+    this.onModels = onModels; // (entry, models): motorun bildirdiği model listesi (Ayarlar'da oturum açmadan seçilebilsin)
     this.entries = new Map(); // liveId -> entry
     this.listeners = new Set(); // canlı oturum listesi değişince çağrılır
   }
@@ -141,6 +142,7 @@ export class SessionManager {
       capabilities: entry.capabilities,
       ready: entry.agent.ready !== false && entry.agent.booted !== false,
       orkestra: Boolean(entry.orkestra), // orkestrasyon oturumu: bu oturum master'dır (bkz. orkestra.js)
+      orkestraYapi: entry.orkestra ? entry.orkestraYapi || '' : '', // hangi yapıyla açıldığı ('' ise varsayılan yapı)
       history,
       // Cevap bekleyen onay isteği tamponda yoksa (ör. olay bir sebeple yazılmadıysa) sona eklenir: kartsız bekleme olmaz
       events: [...entry.buffer, ...this.missingPrompts(entry)],
@@ -322,6 +324,7 @@ export class SessionManager {
     }
     if (ev.type === 'capabilities') {
       entry.capabilities = ev;
+      try { this.onModels?.(entry, ev.models || []); } catch { /* liste yalnızca kolaylıktır; oturumu etkilemez */ }
     } else if (ev.type === 'tasks' || ev.type === 'work') {
       // Tampona yazılmaz: güncel liste anlık görüntüyle gider; eski bir kip değişikliği yeniden oynatılmaz
     } else {

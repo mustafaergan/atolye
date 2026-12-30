@@ -27,7 +27,7 @@ Claude Code'u **tarayıcıda, masaüstü uygulamasına benzer bir arayüzle** ku
 - 🔄 **Arka planda çalışma**: başka oturuma geçmek ya da sayfayı yenilemek işi durdurmaz; geri dönünce kaldığı yerden (bekleyen izinler dahil) görünür. Çalışan oturumlar kenar çubuğunda işaretlenir, işi biten ve bakılmayan oturumlar 30 sn sonra bellekten silinir. Claude Code'un arka plana attığı komutlar ve alt ajanlar, tur bitse de yazma kutusunun üstünde listelenir ve tek tek durdurulabilir; arka planda işi süren oturum açık kalır. Çalışan bir oturum açılmadan da kenar çubuğundaki ⏹ ile durdurulabilir
 - 🔁 **İki motor**: sağ üstteki seçiciyle oturumlar Claude Code ya da GitHub Copilot CLI ile çalışır (aşağıya bakın) Copilot CLI kurulu değilse Atölye onu arayüzden kurmayı önerir (onayla `npm install -g @github/copilot`), GitHub girişi de arayüzden yapılır Copilot'ta yeni oturumlar listedeki en güncel GPT modeliyle açılır (`.env` içinde `ATOLYE_COPILOT_MODEL=copilot` ile Copilot'un kendi varsayılanına, ya da bir model kimliğiyle o modele dönülür).
 - 🧭 **Akışlar**: adımları sırayla çalışan işler; her adım kendi oturumunda, kendi yapay zekâsı ve bağlantılarıyla çalışır, çıktısı sıradaki adıma gider; istenirse adımlar arasında onay beklenir; akış bitince çıktılar tek bir sonuç oturumunda derlenir; akış tarif ederek kurulur ve yine tarif ederek güncellenir (aşağıya bakın)
-- 🎼 **Orkestrasyon**: Ayarlar'da bir master ve işçi motorlar seçilir; motor seçicideki "Orkestrasyon" ile açılan oturumda master işi planlar, alt görevleri işçilere dağıtır, sonuçları denetler ve gerekirse yeni tur açar (aşağıya bakın) Ekip hazır yapılardan tek tıkla ya da "tarif edin, yapay zekâ kursun" ile kurulur; master alt görevleri aşamalara bağlayabilir; EĞER … İSE … bloklarıyla kurduğunuz kurallar (şu işçiye ver, denetlet, salt okunur çalıştır, onayımı iste) her plana Atölye tarafından uygulanır.
+- 🎼 **Orkestrasyon**: Ayarlar'da bir master ve işçiler, modelleriyle seçilir (birden çok adlandırılmış yapı kurulabilir); motor seçicideki "Orkestrasyon" ile açılan oturumda master işi planlar, alt görevleri işçilere dağıtır, sonuçları denetler ve gerekirse yeni tur açar (aşağıya bakın) Ekip hazır yapılardan tek tıkla ya da "tarif edin, yapay zekâ kursun" ile kurulur; master alt görevleri aşamalara bağlayabilir; EĞER … İSE … bloklarıyla kurduğunuz kurallar (şu işçiye ver, denetlet, salt okunur çalıştır, onayımı iste) her plana Atölye tarafından uygulanır.
 - 🪓 **Alt ajanlara bölme**: oturumdaki işi aynı anda çalışan alt ajanlara böler; her alt görev kendi oturumunda, kendi yapay zekâsıyla çalışır, hepsi bitince sonuçlar ana oturumda derlenir (aşağıya bakın)
 - 🌐 **Türkçe / İngilizce arayüz**: kenar çubuğundaki TR / EN seçici; ilk açılışta tarayıcının diline göre seçilir
 - 💬 **Klasörsüz sohbet**: projeye bağlı olmadan soru sorma (ör. ağ/sistem sorunları); oturumlar boş bir klasörde (`~/.atolye/genel`) çalışır, gerekirse izinle komut çalıştırılır
@@ -999,14 +999,25 @@ kendi dosyalarına dokunmaları söylenir; ayrı git çalışma ağacı açılma
 ### Orkestrasyon
 
 Alt ajanlara bölmenin bir üst basamağı: işi bölen de, sonuçları denetleyen de bir **master** yapay zekâdır. **Ayarlar >
-Orkestrasyon** bölümünde master motoru ve **işçi** motorları seçersiniz (GitHub Copilot, yerel modeller, eklenen
-motorlar; master'ın motoru da işçi olabilir). Her işçiye kısa bir not yazabilirsiniz ("kod okuma; hızlı", "zor kod");
-master hangi işi kime vereceğini bu notlara göre seçer. "Dosya değiştirebilir" işaretli olmayan işçi yalnızca okur ve
-rapor verir.
+Orkestrasyon** bölümünde master'ı ve **işçileri** seçersiniz (GitHub Copilot, yerel modeller, eklenen motorlar;
+master'ın motoru da işçi olabilir). Motor seçilen her yerde **modeli** de seçilir: master'ın modeli ve her işçinin
+modeli ayrıdır, aynı motor başka bir modelle ikinci kez işçi olabilir (biri yazar, öbürü denetler). Model seçilmezse
+motor kendi varsayılan modeliyle çalışır. Copilot'un ve eklenen motorların model listesi, o motorla ilk oturum
+açıldığında öğrenilir ve hatırlanır; o zamana kadar yalnızca "Motorun varsayılan modeli" seçilebilir. Her işçiye kısa
+bir not yazabilirsiniz ("kod okuma; hızlı", "zor kod"); master hangi işi kime vereceğini bu notlara göre seçer. "Dosya
+değiştirebilir" işaretli olmayan işçi yalnızca okur ve rapor verir.
 
-Motor seçicide **Orkestrasyon** satırı çıkar. Kurulu değilse "Orkestrasyon: kur…", seçili bir motor sonradan
-kaldırıldıysa "Orkestrasyon: düzelt…" yazar ve tıklayınca ayar bölümünü açar. Kuruluyken tıklayınca master motorda yeni
-bir oturum açılır. Bu oturumda yazdıklarınız master'a gider:
+**Birden çok yapı.** Bölümün başındaki şeritten yeni yapılar ekler, adlandırır ("Kod ekibi", "Araştırma"), çoğaltır,
+siler ve birini varsayılan yaparsınız (en çok 12). Her yapının master'ı, işçileri, kuralları ve sınırları ayrıdır ve
+motor seçicide ayrı bir satırı vardır. Oturum açıldığı yapıyla sürer; yapısı silinen oturum varsayılan yapıyla devam
+eder.
+
+Motor seçicide her yapı için bir **Orkestrasyon** satırı çıkar. Yapı yarımsa "…: kur…", çalışamıyorsa "…: düzelt…"
+yazar ve tıklayınca ayar bölümünü o yapıyla açar. Çalışamayan yapıda neden, **neyin eksik ya da engel olduğu adıyla**
+ve nasıl düzeleceğiyle birlikte hem bölümün başında hem de kapalı duran "yeni oturum aç" düğmesinin hemen üstünde
+yazar (ör. hangi motorun artık olmadığı; yalnızca yerel modele okutulan hangi bağlantının açık olduğu, hangi işçinin
+yerel olduğu). Bölümün başlığındaki rozet de üç durumu ayırır: Kurulu, Kurulmadı, Çalışamıyor. Yapı hazırken satıra
+tıklayınca master motorda (seçtiğiniz modelle) yeni bir oturum açılır. Bu oturumda yazdıklarınız master'a gider:
 
 - Küçük bir soruyu ya da işi master kendisi cevaplar.
 - Büyük işte master bir plan yazar; plan oturumda kart olarak görünür. **Onayla ve başlat**'a basana kadar hiçbir işçi
@@ -1021,9 +1032,12 @@ bir oturum açılır. Bu oturumda yazdıklarınız master'a gider:
 **Hızlı kurulum.** Ekibi tek tek seçmek zorunda değilsiniz. Bölümün başındaki hazır yapılardan biri (Araştır → uygula →
 denetle, Güvenli değişiklik, Paralel araştırma, Her işe ikinci göz, Serbest) bu bilgisayardaki motorlarla doldurulur;
 ya da ne istediğinizi yazarsınız ("Kodu şu yazsın, şu denetlesin; testle ilgili işler şuna gitsin; ikinci turdan sonra
-bana sor") ve master motoru bundan master'ı, işçileri ve kuralları çıkarır. Kurulu yapıyı değiştirmek için de
-yazabilirsiniz ("ayrıca…"). İkisi de önce şemasıyla **önizleme** gösterir; "Bu yapıyı kur" demeden hiçbir şey değişmez,
-kurduktan sonra her şeyi elle düzenleyebilirsiniz.
+bana sor") ve master motoru bundan master'ı, işçileri, modellerini ve kuralları çıkarır. Yapıda bir şey kuruluysa
+tarifin neyin üstüne kurulacağını siz seçersiniz: **Sıfırdan kur** (varsayılan; yalnızca tarifinize bakılır, sayfadaki
+ayarlar yapay zekâya gösterilmez) ya da **Kurulu yapıyı değiştir** (tarif kurulu yapıya değişiklik olarak uygulanır:
+"ayrıca…"). İkisi de önce şemasıyla **önizleme** gösterir; "Bu yapıyı kur" demeden hiçbir şey değişmez. Önizlemedeki
+yapıyı seçili yapının yerine kurabilir ya da **yeni yapı olarak** ekleyebilirsiniz; kurduktan sonra her şeyi elle
+düzenlersiniz.
 
 **Aşamalı plan.** Açıkken (varsayılan) master alt görevleri birbirine bağlayabilir: bir alt görev başkalarının bitmesini
 bekler ve onların raporunu alır (araştır → değiştir → doğrula). Plan kartında aşamalar sütun sütun, bekleme bağları okla
@@ -1050,9 +1064,10 @@ bir plana etkisini hiçbir şey çalıştırmadan gösterir ve kuralı değişti
 Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master'a da bir istek gönderir. Yalnızca yerel
 modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıkken yerel bir işçi seçiliyse master'ın da yerel
 olması gerekir: işçinin çıktısı master'a gittiği için, aksi hâlde o veri buluta çıkardı. Aynı nedenle yerel işçinin
-çıktısı, onu bekleyen yerel olmayan işçiye de verilmez. Atölye kapanırsa onay bekleyen
+çıktısı, onu bekleyen yerel olmayan işçiye de verilmez. İşçinin seçili modeli motorunda artık yoksa alt görev başka
+bir modelle sessizce çalışmaz: hata verir ve hangi modelin bulunamadığını söyler. Atölye kapanırsa onay bekleyen
 plan düşer (isteği yeniden gönderin); süren tur, bölmelerdeki gibi şeritten yeniden denenir. Ayarlar > Kişisel'de yeni
-oturumların motoru olarak Orkestrasyon da seçilebilir.
+oturumların motoru olarak Orkestrasyon da seçilebilir; o zaman varsayılan yapı kullanılır.
 
 ### Harcama göstergesi
 

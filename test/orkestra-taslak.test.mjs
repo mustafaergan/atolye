@@ -21,7 +21,7 @@ const TAM = {
   staged: true, rounds: 4, tasks: 5,
   rules: [
     { name: 'Denetle', if: [{ type: 'writes' }], then: { type: 'review', worker: 2, text: 'testlere bak' } },
-    { name: 'Testler', if: [{ type: 'words', value: 'test, sınama' }], then: { type: 'assign', worker: 3 } },
+    { name: 'Testler', if: [{ type: 'words', value: 'test, sınama' }], then: { type: 'assign', worker: 1 } }, // işçi, "workers" listesindeki sırasıyla
     { name: 'Sor', if: [{ type: 'round', value: 2 }], then: { type: 'approve' } },
   ],
   summary: 'Codex yazar, Qwen denetler.',
@@ -57,7 +57,7 @@ test('hazır yapılar: kurulu ekip korunur, kural adları dile göre', () => {
   const liste = hazirYapilar(AYAR, MOTORLAR, 'en');
   for (const y of liste) {
     assert.equal(y.ayar.master, 'copilot');
-    assert.deepEqual(y.ayar.isciler, [{ motor: 'yerel:qwen', not: 'kod okuma', yazar: false }, { motor: 'acp:codex', not: 'zor kod', yazar: true }]);
+    assert.deepEqual(y.ayar.isciler, [{ id: 'yerel:qwen', motor: 'yerel:qwen', model: '', not: 'kod okuma', yazar: false }, { id: 'acp:codex', motor: 'acp:codex', model: '', not: 'zor kod', yazar: true }]);
   }
   const guvenli = liste.find((y) => y.id === 'guvenli').ayar;
   // İşaretli işçi yazar, öbürü denetler
@@ -79,7 +79,7 @@ test('taslak: yapay zekânın yanıtı ayara çevrilir', () => {
   assert.equal(t.atilan, 0);
   assert.equal(t.aciklama, 'Codex yazar, Qwen denetler.');
   assert.equal(t.ayar.master, 'copilot');
-  assert.deepEqual(t.ayar.isciler, [{ motor: 'acp:codex', not: 'zor kod', yazar: true }, { motor: 'yerel:qwen', not: 'okuma', yazar: false }]);
+  assert.deepEqual(t.ayar.isciler, [{ id: 'acp:codex', motor: 'acp:codex', model: '', not: 'zor kod', yazar: true }, { id: 'yerel:qwen', motor: 'yerel:qwen', model: '', not: 'okuma', yazar: false }]);
   assert.deepEqual([t.ayar.asamali, t.ayar.tur, t.ayar.gorev], [true, 4, 5]);
   assert.deepEqual(t.ayar.kurallar.map((k) => [k.ad, k.acik, k.kosullar, k.eylem]), [
     ['Denetle', true, [{ alan: 'kip', deger: 'agent' }], { tur: 'denetle', isci: 'yerel:qwen', metin: 'testlere bak' }],
@@ -109,14 +109,14 @@ test('taslak: okunamayan yanıt, bilinmeyen motor ve eksik kurallar', () => {
       { name: 'bilinmeyen eylem', if: [], then: { type: 'sil' } },
       { name: 'sözcüksüz', if: [{ type: 'words', value: ' ' }], then: { type: 'readonly' } },
       { name: 'bilinmeyen koşul', if: [{ type: 'hava' }], then: { type: 'readonly' } },
-      { name: 'koşuldaki işçi ekipte değil', if: [{ type: 'worker', value: 1 }], then: { type: 'readonly' } },
+      { name: 'koşuldaki işçi ekipte değil', if: [{ type: 'worker', value: 3 }], then: { type: 'readonly' } },
       { name: 'metinsiz ek', if: [], then: { type: 'append', text: '' } },
       { name: 'kapalı ama geçerli', on: false, if: [{ type: 'reads' }, { type: 'worker', value: 2 }], then: { type: 'append', text: 'kısa yaz' } },
       'kural değil',
     ],
   }), { motorlar: MOTORLAR, ayar: AYAR });
   assert.equal(t.ayar.master, 'copilot');
-  assert.deepEqual(t.ayar.isciler, [{ motor: 'yerel:qwen', not: '', yazar: true }]);
+  assert.deepEqual(t.ayar.isciler, [{ id: 'yerel:qwen', motor: 'yerel:qwen', model: '', not: '', yazar: true }]);
   assert.equal(t.atilan, 7);
   assert.deepEqual(t.ayar.kurallar.map((k) => [k.ad, k.acik, k.kosullar, k.eylem]), [
     ['kapalı ama geçerli', false, [{ alan: 'kip', deger: 'ask' }, { alan: 'isci', deger: 'yerel:qwen' }], { tur: 'ekle', metin: 'kısa yaz' }],
@@ -125,28 +125,70 @@ test('taslak: okunamayan yanıt, bilinmeyen motor ve eksik kurallar', () => {
   assert.equal(parseTaslak(yanit({ workers: [{ engine: 3 }] }), { motorlar: MOTORLAR }).ayar.master, 'acp:codex');
 });
 
-test('taslak isteği: motorlar numarayla, şimdiki ayar ve tarif veri olarak', () => {
+test('taslak isteği: motorlar numarayla; kurulu yapı yalnızca üstüne kurulurken gösterilir; tarif veri olarak', () => {
   const istek = taslakIstegi('tr', { tarif: 'Kodu Codex yazsın', motorlar: MOTORLAR, ayar: null });
-  assert.match(istek, /1\. "GitHub Copilot" \(GitHub Copilot, a cloud coding agent\)\n2\. "Qwen" \(a model running locally/);
+  assert.match(istek, /1\. "GitHub Copilot" \(GitHub Copilot, a cloud coding agent\); its models are not known, leave "model" empty\n2\. "Qwen" \(a model running locally/);
   assert.match(istek, /3\. "Codex" \(an agent engine the user added\)/);
   assert.match(istek, /in Turkish/);
   assert.match(istek, /<description>\nKodu Codex yazsın\n<\/description>$/);
+  assert.match(istek, /Build the setup from the description alone/);
   assert.doesNotMatch(istek, /current_setup|previous_reply/);
+  // Sıfırdan kurarken kurulu yapı verilse de yapay zekâya gösterilmez: ekrandaki ayarlar tarife karışmaz
+  assert.doesNotMatch(taslakIstegi('tr', { tarif: 'x', motorlar: MOTORLAR, ayar: AYAR }), /current_setup|kod okuma/);
+  assert.doesNotMatch(taslakIstegi('tr', { tarif: 'x', motorlar: MOTORLAR, ayar: AYAR, temel: 'sifir' }), /current_setup|kod okuma/);
+  // Bilinen modeller motorun yanında yazılır
+  const modelli = taslakIstegi('tr', { tarif: 'x', motorlar: [{ ...MOTORLAR[0], modeller: ['gpt-5', 'sonnet-4.5'] }, MOTORLAR[1]] });
+  assert.match(modelli, /1\. "GitHub Copilot" \(GitHub Copilot, a cloud coding agent\); models it offers: "gpt-5", "sonnet-4\.5"\n/);
 
-  const ozet = ayarOzeti({ ...AYAR, kurallar: [{ ad: 'Denetle', kosullar: [{ alan: 'kip', deger: 'agent' }, { alan: 'tur', deger: 2 }], eylem: { tur: 'denetle', isci: 'yerel:qwen', metin: 'bak' } }] }, MOTORLAR);
+  const ozet = ayarOzeti({ ...AYAR, masterModel: 'gpt-5', kurallar: [{ ad: 'Denetle', kosullar: [{ alan: 'kip', deger: 'agent' }, { alan: 'tur', deger: 2 }], eylem: { tur: 'denetle', isci: 'yerel:qwen', metin: 'bak' } }] }, MOTORLAR);
   assert.deepEqual(ozet, {
-    master: 1, workers: [{ engine: 2, note: 'kod okuma', writes: false }, { engine: 3, note: 'zor kod', writes: true }], staged: true, rounds: 3, tasks: 4,
-    rules: [{ name: 'Denetle', on: true, if: [{ type: 'writes' }, { type: 'round', value: 2 }], then: { type: 'review', worker: 2, text: 'bak' } }],
+    master: 1, masterModel: 'gpt-5', workers: [{ engine: 2, model: '', note: 'kod okuma', writes: false }, { engine: 3, model: '', note: 'zor kod', writes: true }], staged: true, rounds: 3, tasks: 4,
+    // Kuralın işçisi motor numarasıyla değil, "workers" listesindeki sırasıyla yazılır
+    rules: [{ name: 'Denetle', on: true, if: [{ type: 'writes' }, { type: 'round', value: 2 }], then: { type: 'review', worker: 1, text: 'bak' } }],
   });
   assert.equal(ayarOzeti(null, MOTORLAR), null);
   // Özet, dönmesi istenen biçimle aynıdır: geri okununca aynı ayar çıkar
   assert.deepEqual(parseTaslak(ozet, { motorlar: MOTORLAR }).ayar.kurallar.map((k) => [k.kosullar, k.eylem]),
     [[[{ alan: 'kip', deger: 'agent' }, { alan: 'tur', deger: 2 }], { tur: 'denetle', isci: 'yerel:qwen', metin: 'bak' }]]);
 
-  const degisiklik = taslakIstegi('en', { tarif: 'also ask me', motorlar: MOTORLAR, ayar: AYAR, previous: 'bozuk yanıt' });
+  const degisiklik = taslakIstegi('en', { tarif: 'also ask me', motorlar: MOTORLAR, ayar: AYAR, temel: 'kurulu', previous: 'bozuk yanıt' });
   assert.match(degisiklik, /in English/);
-  assert.match(degisiklik, /<current_setup>\n\{"master":1,"workers":\[\{"engine":2/);
+  assert.match(degisiklik, /the description is a CHANGE to it/);
+  assert.match(degisiklik, /<current_setup>\n\{"master":1,"masterModel":"","workers":\[\{"engine":2/);
   assert.match(degisiklik, /<previous_reply>\nbozuk yanıt\n<\/previous_reply>/);
+  assert.doesNotMatch(degisiklik, /Build the setup from the description alone/);
+});
+
+test('taslak: model motorun listesinden seçilir; aynı motor başka modelle ikinci işçi olur, kurallar sırayla gösterir', () => {
+  const motorlar = [{ ...MOTORLAR[0], modeller: ['gpt-5', 'sonnet-4.5'] }, { ...MOTORLAR[1], modeller: ['qwen3'] }, MOTORLAR[2]];
+  const t = parseTaslak({
+    master: 1, masterModel: 'GPT-5',
+    workers: [
+      { engine: 1, model: 'gpt-5', note: 'yazar', writes: true },
+      { engine: 1, model: 'sonnet-4.5', note: 'denetler' },
+      { engine: 1, model: 'sonnet-4.5' }, // aynı motor ve model: ikinci işçiyle aynı
+      { engine: 2, model: 'uydurma-model' }, // listede yok: motorun varsayılanı
+      { engine: 3, model: 'bilinmiyor' }, // modelleri bilinmeyen motor: model yazılmaz
+    ],
+    rules: [
+      { name: 'Denetle', if: [{ type: 'writes' }], then: { type: 'review', worker: 2 } },
+      { name: 'Yinelenen', if: [{ type: 'worker', value: 3 }], then: { type: 'readonly' } },
+      { name: 'Qwen', if: [{ type: 'words', value: 'test' }], then: { type: 'assign', worker: 4 } },
+    ],
+  }, { motorlar });
+  assert.equal(t.atilan, 0);
+  assert.deepEqual([t.ayar.master, t.ayar.masterModel], ['copilot', 'gpt-5']);
+  assert.deepEqual(t.ayar.isciler.map((i) => [i.id, i.motor, i.model, i.yazar]), [
+    ['copilot', 'copilot', 'gpt-5', true], ['copilot#2', 'copilot', 'sonnet-4.5', false], ['yerel:qwen', 'yerel:qwen', '', false], ['acp:codex', 'acp:codex', '', false],
+  ]);
+  assert.deepEqual(t.ayar.kurallar.map((k) => [k.kosullar.map((c) => c.deger), k.eylem.isci || '']), [[['agent'], 'copilot#2'], [['copilot#2'], ''], [['test'], 'yerel:qwen']]);
+  const d = cozumle(t.ayar, motorlar);
+  assert.equal(d.sorun, '');
+  assert.deepEqual(d.isciler.map((w) => w.name), ['GitHub Copilot · gpt-5', 'GitHub Copilot · sonnet-4.5', 'Qwen', 'Codex']);
+  // Kurulu yapının üstüne kurarken yapay zekâ master'ın modelini yazmadıysa kurulu model kalır
+  const kurulu = { master: 'copilot', masterModel: 'sonnet-4.5', isciler: [{ motor: 'copilot' }] };
+  assert.equal(parseTaslak({ workers: [{ engine: 1 }] }, { motorlar, ayar: kurulu }).ayar.masterModel, 'sonnet-4.5');
+  assert.equal(parseTaslak({ master: 1, masterModel: '', workers: [{ engine: 1 }] }, { motorlar, ayar: kurulu }).ayar.masterModel, '');
 });
 
 test('tariften taslak: istek seçilen motora gider, okunamayan yanıtta bir kez yeniden denenir', async () => {
@@ -161,6 +203,15 @@ test('tariften taslak: istek seçilen motora gider, okunamayan yanıtta bir kez 
   assert.equal(sorulan[0].engine, 'copilot');
   assert.equal(sorulan[0].model, 'm1');
   assert.match(sorulan[0].text, /<description>\nKodu Codex yazsın, Qwen denetlesin\n<\/description>$/);
+
+  // Kurulu yapı yalnızca "kurulu yapıyı değiştir" seçildiyse gider; yoksa tarif tek başına okunur
+  sorulan.length = 0;
+  await orkestraTaslak({ tarif: 'x', ayar: AYAR, motorlar: MOTORLAR, ask: ask([yanit({ workers: [{ engine: 2 }] })]) });
+  assert.doesNotMatch(sorulan[0].text, /current_setup/);
+  sorulan.length = 0;
+  const ustune = await orkestraTaslak({ tarif: 'x', ayar: AYAR, temel: 'kurulu', motorlar: MOTORLAR, ask: ask([yanit({ workers: [{ engine: 2 }] })]) });
+  assert.match(sorulan[0].text, /<current_setup>/);
+  assert.equal(ustune.ayar.master, 'copilot', 'yazılmayan master kurulu yapıdan gelir');
 
   sorulan.length = 0;
   const ikinci = await orkestraTaslak({ tarif: 'x', motorlar: MOTORLAR, ask: ask(['Tabii, hemen kuruyorum!', yanit(TAM)]) });

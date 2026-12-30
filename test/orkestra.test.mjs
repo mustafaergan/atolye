@@ -13,8 +13,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSplitRunner } from '../src/bolme.js';
-import { cozumle, createOrchestrator, kuralCumlesi, kuralEksigi, kurallariUygula, masterNote, normalizeOrkestra, parsePlan, SORUN_METNI } from '../src/orkestra.js';
-import { EN } from '../src/messages.js';
+import { cozumle, createOrchestrator, kuralCumlesi, kuralEksigi, kurallariUygula, masterNote, normalizeOrkestra, normalizeOrkestralar, parsePlan, SORUN_METNI, sorunAciklamasi, yapiOf } from '../src/orkestra.js';
+import { EN, msg } from '../src/messages.js';
 import { normalizeKisisel, StateStore } from '../src/store.js';
 
 const quiet = { log() {}, warn() {}, error() {} };
@@ -54,7 +54,7 @@ async function setup(ayar = AYAR, { yerelVeri = false, canShare } = {}) {
   store.setOrkestra(ayar);
   const m = fakeManager();
   const runner = createSplitRunner({ manager: m, store, baseDir: () => path.join(dir, 'bolmeler'), log: quiet, ...(canShare ? { canShare } : {}) });
-  const ork = createOrchestrator({ manager: m, store, splitRunner: runner, durum: () => cozumle(store.get().orkestra, MOTORLAR, { yerelVeri }), log: quiet });
+  const ork = createOrchestrator({ manager: m, store, splitRunner: runner, durum: (yapi) => cozumle(yapiOf(store.orkestralar(), yapi), MOTORLAR, { yerelVeri }), log: quiet });
   const master = await m.open({ engine: 'copilot', cwd: 'C:/proje', mode: 'default', work: 'agent' });
   ork.isaretle(master, true);
   const sor = (text) => { const note = ork.beforeSend(master, text, 'tr'); m.send(master, text, [], 'tr', [], 'agent', '', note); return note; };
@@ -66,7 +66,7 @@ async function setup(ayar = AYAR, { yerelVeri = false, canShare } = {}) {
 
 test('ayar: geçersiz motorlar ve yinelenen işçiler atılır, sınırlar düzeltilir', () => {
   const a = normalizeOrkestra({ master: 'claude', isciler: [{ motor: 'copilot', not: ' hızlı ', yazar: 1 }, { motor: 'copilot' }, { motor: 'x' }, null], tur: 9, gorev: 0 });
-  assert.deepEqual(a, { master: '', isciler: [{ motor: 'copilot', not: 'hızlı', yazar: true }], tur: 3, gorev: 6, asamali: true, kurallar: [] });
+  assert.deepEqual(a, { master: '', masterModel: '', isciler: [{ id: 'copilot', motor: 'copilot', model: '', not: 'hızlı', yazar: true }], tur: 3, gorev: 6, asamali: true, kurallar: [] });
   assert.equal(normalizeOrkestra({ asamali: false }).asamali, false);
   assert.equal(normalizeKisisel({ motor: 'orkestra' }).motor, 'orkestra');
 });
@@ -83,6 +83,177 @@ test('çözümleme: kurulmadı, eksik motor ve yerel veri kuralı', () => {
   assert.equal(cozumle({ ...AYAR, master: 'yerel:qwen' }, MOTORLAR, { yerelVeri: true }).sorun, '');
   assert.equal(cozumle({ ...AYAR, isciler: [{ motor: 'acp:codex' }] }, MOTORLAR, { yerelVeri: true }).sorun, '');
   for (const metin of Object.values(SORUN_METNI)) assert.ok(EN[metin], `İngilizcesi yok: ${metin.slice(0, 40)}`);
+});
+
+test('model ve işçi kimliği: aynı motor başka modelle ikinci kez işçi olur, kimlik modele bağlı değildir', () => {
+  const a = normalizeOrkestra({ master: 'copilot', masterModel: ' gpt-5 ', isciler: [{ motor: 'copilot', model: 'gpt-5', yazar: true }, { motor: 'copilot', model: 'sonnet' }, { motor: 'copilot', model: 'sonnet' }, { motor: 'yerel:qwen' }] });
+  assert.equal(a.masterModel, 'gpt-5');
+  assert.deepEqual(a.isciler.map((i) => [i.id, i.motor, i.model]), [['copilot', 'copilot', 'gpt-5'], ['copilot#2', 'copilot', 'sonnet'], ['yerel:qwen', 'yerel:qwen', '']]);
+  // Kayıtlı kimlik korunur: ilk işçi çıkarılınca ikincinin kimliği değişmez, kuralı onu göstermeyi sürdürür
+  const b = normalizeOrkestra({ master: 'copilot', isciler: [{ id: 'copilot#2', motor: 'copilot', model: 'opus' }], kurallar: [{ kosullar: [{ alan: 'isci', deger: 'copilot#2' }], eylem: { tur: 'denetle', isci: 'copilot#2' } }] });
+  assert.deepEqual(b.isciler.map((i) => [i.id, i.model]), [['copilot#2', 'opus']]);
+  assert.deepEqual([b.kurallar[0].kosullar[0].deger, b.kurallar[0].eylem.isci], ['copilot#2', 'copilot#2']);
+  assert.equal(cozumle(b, MOTORLAR).kurallar[0].eksik, '');
+  // Başka motorun kimliği kabul edilmez; master yoksa modeli de yoktur
+  assert.equal(normalizeOrkestra({ isciler: [{ id: 'yerel:qwen', motor: 'copilot' }] }).isciler[0].id, 'copilot');
+  assert.equal(normalizeOrkestra({ masterModel: 'x' }).masterModel, '');
+  const d = cozumle(a, MOTORLAR);
+  assert.deepEqual([d.master.name, d.master.model, d.master.engine], ['GitHub Copilot · gpt-5', 'gpt-5', 'copilot']);
+  assert.deepEqual(d.isciler.map((w) => [w.key, w.engine, w.local, w.model, w.name]), [
+    ['copilot', 'copilot', null, 'gpt-5', 'GitHub Copilot · gpt-5'], ['copilot#2', 'copilot', null, 'sonnet', 'GitHub Copilot · sonnet'], ['yerel:qwen', 'yerel', 'qwen', '', 'Qwen'],
+  ]);
+  // Master'a işçiler modelleriyle söylenir
+  assert.match(masterNote(d), /1\. "GitHub Copilot · gpt-5" \(may change files[^\n]*\n2\. "GitHub Copilot · sonnet" \(read-only/);
+});
+
+test('sorun açıklaması: neyin eksik ya da engel olduğu adıyla söylenir, çözümü yazılır, İngilizcesi vardır', () => {
+  const metinler = new Set();
+  const acikla = (d) => sorunAciklamasi(d, (s, p) => { metinler.add(s); return msg('tr', s, p); });
+  assert.match(acikla(cozumle({}, MOTORLAR)).mesaj, /master da işçi de seçilmemiş/);
+  assert.match(acikla(cozumle({ master: 'copilot' }, MOTORLAR)).mesaj, /hiç işçi yok/);
+  const mastersiz = acikla(cozumle({ isciler: [{ motor: 'copilot' }] }, MOTORLAR));
+  assert.match(mastersiz.mesaj, /master seçilmemiş/);
+  assert.equal(mastersiz.cozumler.length, 1);
+  const eksik = acikla(cozumle({ ...AYAR, master: 'acp:yok' }, MOTORLAR.slice(0, 2)));
+  assert.match(eksik.mesaj, /artık kullanılamıyor: acp:yok \(master\), acp:codex \(işçi\)\./);
+  assert.equal(eksik.cozumler.length, 2);
+  // Yerel veri: hangi bağlantı, hangi işçi, hangi master
+  const veri = cozumle(AYAR, MOTORLAR, { yerelVeri: ['Outlook', 'Teams'] });
+  assert.deepEqual([veri.sorun, veri.ayrinti], ['yerel-veri', { baglantilar: ['Outlook', 'Teams'], isciler: ['Qwen'], master: 'GitHub Copilot' }]);
+  const v = acikla(veri);
+  assert.match(v.mesaj, /bağlantı açık: Outlook, Teams\. Bu yapıda yerel işçi var \(Qwen\), master \(GitHub Copilot\) ise yerel değil/);
+  assert.deepEqual(v.cozumler, ['Master olarak yerel bir model seçin.', 'Ya da yerel işçiyi (Qwen) bu yapıdan çıkarın.', 'Ya da şu bağlantıyı kapatın: Outlook, Teams.']);
+  // Bağlantının adı bilinmiyorsa (yalnızca açık olduğu biliniyorsa) genel anlatılır
+  assert.match(acikla(cozumle(AYAR, MOTORLAR, { yerelVeri: true })).mesaj, /bir bağlantı \(Outlook, Teams, Tempo ya da veritabanı\) açık/);
+  assert.equal(cozumle(AYAR, MOTORLAR, { yerelVeri: [] }).sorun, '');
+  assert.deepEqual(acikla(cozumle(AYAR, MOTORLAR)), { mesaj: '', cozumler: [] });
+  assert.ok(metinler.size >= 14);
+  for (const metin of metinler) assert.ok(EN[metin], `İngilizcesi yok: ${metin.slice(0, 50)}`);
+  // Çevirici verilmezse Türkçe kalır, yer tutucular dolar
+  assert.match(sorunAciklamasi(veri).mesaj, /yerel işçi var \(Qwen\)/);
+  assert.match(sorunAciklamasi(veri, (s, p) => msg('en', s, p)).mesaj, /local worker \(Qwen\)/);
+});
+
+test('yapılar: eski tek yapılı kayıt listeye döner; yapı eklenir, kopyalanır, adlandırılır, varsayılan yapılır, silinir', async () => {
+  const eski = normalizeOrkestralar(AYAR);
+  assert.deepEqual([eski.secili, eski.yapilar.length, eski.yapilar[0].id, eski.yapilar[0].ad, eski.yapilar[0].master], ['y1', 1, 'y1', '', 'copilot']);
+  assert.deepEqual(normalizeOrkestralar(null).yapilar.map((y) => [y.id, y.master]), [['y1', '']]);
+  const cok = normalizeOrkestralar({ secili: 'y7', yapilar: [{ id: 'y2', ad: ' Kod ', master: 'copilot' }, { id: 'y2', ad: 'İkinci' }, { ad: 'Üçüncü' }, null] });
+  assert.deepEqual([cok.secili, cok.yapilar.map((y) => [y.id, y.ad])], ['y2', [['y2', 'Kod'], ['y1', 'İkinci'], ['y3', 'Üçüncü']]]);
+  assert.equal(yapiOf(cok, 'y3').ad, 'Üçüncü');
+  assert.equal(yapiOf(cok, 'yok').id, 'y2', 'bulunamayan yapı yerine varsayılan');
+
+  const t = await setup();
+  try {
+    const s = t.store;
+    assert.deepEqual(s.orkestralar().yapilar.map((y) => [y.id, y.master]), [['y1', 'copilot']]);
+    assert.deepEqual(s.orkestraYapi({ islem: 'ekle', ad: 'Araştırma', ayar: { master: 'yerel:qwen', isciler: [{ motor: 'yerel:qwen' }] } }), { ok: true, id: 'y2' });
+    assert.equal(s.setOrkestra({ master: 'acp:codex', isciler: [{ motor: 'copilot' }] }, 'y2').ad, 'Araştırma', 'ayar kaydı adı değiştirmez');
+    assert.deepEqual(s.orkestralar().yapilar.map((y) => [y.id, y.ad, y.master]), [['y1', '', 'copilot'], ['y2', 'Araştırma', 'acp:codex']]);
+    // Dosyada varsayılan yapının alanları üstte de durur: yalnızca tek yapıyı bilen eski sürüm onu okur
+    assert.deepEqual([s.get().orkestra.master, s.get().orkestra.secili, s.get().orkestra.yapilar.length], ['copilot', 'y1', 2]);
+    assert.deepEqual(normalizeOrkestra(s.get().orkestra).isciler.map((i) => i.motor), ['yerel:qwen', 'acp:codex']);
+    assert.equal(s.orkestraYapi({ islem: 'kopyala', id: 'y2', ad: 'Kopya' }).id, 'y3');
+    s.orkestraYapi({ islem: 'adlandir', id: 'y1', ad: '  Kod ekibi  ' });
+    s.orkestraYapi({ islem: 'varsayilan', id: 'y3' });
+    assert.deepEqual([s.orkestralar().secili, s.get().orkestra.master, s.orkestralar().yapilar.map((y) => y.ad)], ['y3', 'acp:codex', ['Kod ekibi', 'Araştırma', 'Kopya']]);
+    // Oturum açıldığı yapıyı hatırlar
+    s.addOrkestraSession('o-1', 'y2');
+    s.addOrkestraSession('o-2');
+    assert.deepEqual([s.orkestraYapiOf('o-1'), s.orkestraYapiOf('o-2'), s.orkestraYapiOf('yok'), s.isOrkestraSession('o-2')], ['y2', '', '', true]);
+    // Varsayılan silinince ilk yapı varsayılan olur; son yapı silinmez, boşaltılır
+    assert.deepEqual(s.orkestraYapi({ islem: 'sil', id: 'y3' }), { ok: true, id: 'y1' });
+    assert.equal(s.orkestralar().secili, 'y1');
+    s.orkestraYapi({ islem: 'sil', id: 'y2' });
+    // Silinen yapının oturumu varsayılan yapıya döner; kimliği sonradan başka bir yapıya verilse de ona bağlanmaz
+    assert.equal(s.orkestraYapiOf('o-1'), '');
+    assert.equal(s.isOrkestraSession('o-1'), true);
+    assert.equal(s.orkestraYapi({ islem: 'ekle', ad: 'Yeni' }).id, 'y2');
+    assert.equal(s.orkestraYapiOf('o-1'), '');
+    // Aradaki bir yapı silinince kimliği yeniden verilmez: yeni yapı en büyük kimliğin bir fazlasını alır
+    s.orkestraYapi({ islem: 'ekle' });
+    s.orkestraYapi({ islem: 'sil', id: 'y2' });
+    assert.equal(s.orkestraYapi({ islem: 'ekle' }).id, 'y4');
+    for (const id of ['y3', 'y4']) s.orkestraYapi({ islem: 'sil', id });
+    assert.deepEqual(s.orkestraYapi({ islem: 'sil', id: 'y1' }), { ok: true, id: 'y1' });
+    assert.deepEqual(s.orkestralar().yapilar.map((y) => [y.id, y.ad, y.master, y.isciler.length]), [['y1', '', '', 0]]);
+    assert.equal(s.orkestraYapi({ islem: 'sil', id: 'yok' }).error, 'not-found');
+    assert.equal(s.orkestraYapi({ islem: 'bilinmeyen', id: 'y1' }).error, 'bad-op');
+    for (let n = 0; n < 11; n++) assert.equal(s.orkestraYapi({ islem: 'ekle' }).ok, true);
+    assert.equal(s.orkestraYapi({ islem: 'ekle' }).error, 'too-many');
+  } finally {
+    t.clean();
+  }
+});
+
+test('yapı ve model döngüde: oturum açıldığı yapıyla çalışır, işçi seçili modeliyle açılır, aynı motor iki modelle iki işçidir', async () => {
+  const t = await setup({ master: 'copilot', masterModel: 'gpt-5', isciler: [{ motor: 'copilot', model: 'gpt-5', yazar: true }, { motor: 'copilot', model: 'sonnet' }],
+    kurallar: [{ kosullar: [{ alan: 'kip', deger: 'agent' }], eylem: { tur: 'denetle', isci: 'copilot#2' } }] });
+  try {
+    t.sor('Hatayı düzelt');
+    t.m.answer(t.master, plan([{ name: 'Düzelt', prompt: 'düzelt', worker: 1, work: 'agent' }]), 'ana-m');
+    // Kuralın eklediği denetim aynı motorun öbür modeline gider; kart işçileri bu yapıdan alır
+    assert.deepEqual(t.son().plan.tasks.map((x) => [x.motor, x.isci]), [['copilot', 'GitHub Copilot · gpt-5'], ['copilot#2', 'GitHub Copilot · sonnet']]);
+    assert.deepEqual(t.son().isciler, [{ key: 'copilot', name: 'GitHub Copilot · gpt-5', yazar: true }, { key: 'copilot#2', name: 'GitHub Copilot · sonnet', yazar: false }]);
+    await t.ork.approve(t.master.liveId);
+    assert.deepEqual(t.isciler().map((o) => [o.engine, o.model, o.work]), [['copilot', 'gpt-5', 'agent']]);
+    t.m.answer(t.m.sent.filter((x) => x.entry !== t.master)[0].entry, 'Düzeltildi.', 'isci-1');
+    await tick(30);
+    assert.deepEqual(t.isciler().map((o) => [o.engine, o.model, o.work]), [['copilot', 'gpt-5', 'agent'], ['copilot', 'sonnet', 'ask']]);
+
+    // İkinci yapı: onunla açılan oturum yalnızca o yapının işçilerini görür ve yapısını hatırlar
+    const y2 = t.store.orkestraYapi({ islem: 'ekle', ad: 'Okuma', ayar: { master: 'yerel:qwen', isciler: [{ motor: 'acp:codex', not: 'okur' }] } }).id;
+    const ikinci = await t.m.open({ engine: 'yerel', localId: 'qwen', cwd: 'C:/proje' });
+    t.ork.isaretle(ikinci, y2);
+    const not = t.ork.beforeSend(ikinci, 'incele', 'tr');
+    assert.match(not, /Workers you can use:\n1\. "Codex" \(read-only[^\n]*: okur\n\n/);
+    t.m.send(ikinci, 'incele', [], 'tr', [], 'agent', '', not);
+    t.m.answer(ikinci, plan([{ name: 'Oku', prompt: 'oku', worker: 1 }]), 'ana-y2');
+    assert.equal(t.store.orkestraYapiOf('ana-y2'), y2);
+    assert.deepEqual(t.son().plan.tasks.map((x) => x.isci), ['Codex']);
+    const r = await t.ork.approve(ikinci.liveId);
+    assert.deepEqual(r.run.orkestra, { tur: 1, enCok: 3, yapi: y2 });
+    assert.deepEqual(t.m.opened.at(-1).motorId, 'codex');
+    // Kayıtlı oturum yeniden açılınca aynı yapıyla işaretlenir; yeni oturum verilen yapıyla
+    const yeniden = { agent: { sessionId: 'ana-y2' } };
+    assert.equal(t.ork.isaretle(yeniden, false), true);
+    assert.equal(yeniden.orkestraYapi, y2);
+    assert.equal(t.ork.isaretle({ agent: { sessionId: 'baska' } }, false), false);
+  } finally {
+    t.clean();
+  }
+});
+
+test('model: seçili model motorun listesinde yoksa alt görev başka modelle sürmez, açık bir hatayla durur', async () => {
+  const t = await setup({ master: 'copilot', isciler: [{ motor: 'copilot', model: 'eski-model' }] });
+  try {
+    t.sor('incele');
+    t.m.answer(t.master, plan([{ name: 'Oku', prompt: 'oku', worker: 1 }]), 'ana-x');
+    const r = await t.ork.approve(t.master.liveId);
+    const isci = t.m.sent.filter((x) => x.entry !== t.master)[0].entry;
+    t.m.emit(isci, { type: 'capabilities', models: [{ value: 'yeni-model' }, { value: 'baska' }] });
+    await tick(30);
+    const gorev = t.store.splitRuns().find((x) => x.id === r.run.id).tasks[0];
+    assert.equal(gorev.status, 'error');
+    assert.match(gorev.error, /^Seçili model bu motorda yok: "eski-model"\. Motorun sunduğu modeller: yeni-model, baska\./);
+  } finally {
+    t.clean();
+  }
+});
+
+test('onay beklerken işçisi yapıdan çıkarılan plan başka motora sessizce gitmez', async () => {
+  const t = await setup();
+  try {
+    t.sor('incele');
+    t.m.answer(t.master, plan([{ name: 'Oku', prompt: 'oku', worker: 1 }]), 'ana-s');
+    t.store.setOrkestra({ ...AYAR, isciler: [AYAR.isciler[1]] });
+    const r = await t.ork.approve(t.master.liveId);
+    assert.equal(r.ok, false);
+    assert.match(t.son().hata, /"Oku" alt görevinin işçisi artık bu orkestrasyon yapısında yok/);
+    assert.equal(t.isciler().length, 0);
+  } finally {
+    t.clean();
+  }
 });
 
 test('plan: işçi numarayla ya da adla seçilir, yazamayan işçide Agent işi Ask olur, plan yoksa null', () => {

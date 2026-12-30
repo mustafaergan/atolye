@@ -36,6 +36,7 @@ import { transcriptText, userTexts } from './handoff.js';
 export const MAX_TASKS = 6;
 export const MAX_TASKS_STAGED = 12; // orkestrasyon turu: master'ın alt görevleri + kuralların eklediği denetimler
 export const ROLE_MAX = 80;
+export const MODEL_MAX = 120;
 export const MIN_TASKS = 2;
 export const MAX_SPLIT_RUNS = 20;
 export const PROMPT_MAX = 8000;
@@ -186,7 +187,9 @@ export function cleanSplit(input = {}, { max = MAX_TASKS, staged = false } = {})
     if (engine !== 'copilot' && !local) throw fail('task-local', at);
     const role = staged ? str(t.role, ROLE_MAX) : '';
     const after = staged ? afterOf(t.after, i) : [];
-    return { key: `g${i + 1}`, name: taskName, prompt, engine, local: local || null, work: t.work === 'agent' ? 'agent' : 'ask', ...(role ? { role } : {}), ...(after.length ? { after } : {}) };
+    // Alt görevin modeli (orkestrasyonda işçinin seçili modeli); yoksa motorun varsayılanıyla açılır
+    const model = str(t.model, MODEL_MAX);
+    return { key: `g${i + 1}`, name: taskName, prompt, engine, local: local || null, ...(model ? { model } : {}), work: t.work === 'agent' ? 'agent' : 'ask', ...(role ? { role } : {}), ...(after.length ? { after } : {}) };
   });
   return { name, goal: str(input.goal, GOAL_MAX), cwd, parent, tasks };
 }
@@ -197,7 +200,10 @@ const earlierOf = (t) => (Array.isArray(t?.earlier) ? t.earlier.filter((x) => ty
 const newTask = (t) => ({ ...t, status: 'pending', sessionId: null, liveId: null, file: null, chars: 0, error: '', startedAt: 0, endedAt: 0 });
 
 // Orkestrasyon turu (bkz. orkestra.js): çalıştırma master'ın planından başlatıldıysa kaçıncı tur olduğu ve tur sınırı
-const orkestraOf = (o) => (o && typeof o === 'object' && Number(o.tur) >= 1 ? { tur: Math.floor(Number(o.tur)), enCok: Math.max(Math.floor(Number(o.tur)), Math.floor(Number(o.enCok)) || 1) } : null);
+// yapi: turun hangi orkestrasyon yapısıyla çalıştığı (yoksa varsayılan yapı)
+const orkestraOf = (o) => (o && typeof o === 'object' && Number(o.tur) >= 1
+  ? { tur: Math.floor(Number(o.tur)), enCok: Math.max(Math.floor(Number(o.tur)), Math.floor(Number(o.enCok)) || 1), ...(typeof o.yapi === 'string' && /^y[1-9]\d{0,3}$/.test(o.yapi) ? { yapi: o.yapi } : {}) }
+  : null);
 
 /** Kayıttan okunan çalıştırmayı düzeltir; Atölye çalışırken kapandıysa süren görevler yarım kalmıştır */
 export function loadSplitRun(r) {
@@ -285,6 +291,11 @@ export function buildCompileMessage(run, readOutput) {
 // ---------- Yürütücü ----------
 const EMPTY_OUTPUT = 'Alt ajan metin çıktısı üretmedi.';
 const BUSY = 'Oturum o sırada başka bir işle meşguldü.';
+// Seçili model motorun bildirdiği listede yok: alt görev başka bir modelle sessizce çalışmaz
+const MODEL_YOK = {
+  tr: (model, liste) => `Seçili model bu motorda yok: "${model}". Motorun sunduğu modeller: ${liste}. Ayarlar > Orkestrasyon'da bu işçi için listeden bir model seçin.`,
+  en: (model, liste) => `The selected model is not available on this engine: "${model}". Models it offers: ${liste}. Pick a model from the list for this worker in Settings > Orchestration.`,
+};
 const PARENT_BUSY = 'Ana oturum uzun süre meşgul kaldı; sonuçlar gönderilemedi.';
 const DEP_FAILED = { tr: (n) => `Beklediği ${n}. alt görev sonuç üretmedi; çalıştırılmadı.`, en: (n) => `Subtask ${n}, which it waits for, produced no result; it was not run.` };
 
@@ -413,6 +424,7 @@ export function createSplitRunner({
       fs.mkdirSync(run.dir, { recursive: true });
       entry = await manager.open({
         engine: task.engine, localId: task.engine === 'yerel' ? task.local : undefined, motorId: task.engine === 'acp' ? task.local : undefined,
+        model: task.model || undefined,
         // Çıktı klasörü: başka bir alt görevin çıktısı bu alt ajana verilemiyorsa (canShare) klasör de açılmaz
         sessionId: null, cwd: run.cwd, extraDirs: run.tasks.some((x, n) => n !== i && !canShare(x, task, run)) ? [] : [run.dir],
         mode: task.work === 'agent' ? run.mode : 'default', work: task.work, general: general(run.cwd), lang: run.lang,
@@ -468,6 +480,13 @@ export function createSplitRunner({
           else if (m.is_error) finish('error', m.result || m.subtype || 'error');
           else if (out) finish('ok', out);
           else finish('error', EMPTY_OUTPUT);
+        }
+      } else if (ev.type === 'capabilities' && task.model) {
+        // Motor açılınca modellerini bildirir; seçili model yoksa motor kendi varsayılanıyla sürerdi
+        const sunulan = (Array.isArray(ev.models) ? ev.models : []).map((m) => m?.value).filter(Boolean);
+        if (sunulan.length && !sunulan.includes(task.model)) {
+          finish('error', MODEL_YOK[run.lang === 'en' ? 'en' : 'tr'](task.model, sunulan.slice(0, 12).join(', ')));
+          manager.stop?.(entry)?.catch?.(() => {});
         }
       } else if (ev.type === 'error') {
         finish('error', ev.message);
