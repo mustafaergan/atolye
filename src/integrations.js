@@ -202,12 +202,11 @@ export const config = (service) => configFromEnv(service, readEnv());
 
 const check = (service) => { if (!SERVICES.includes(service)) throw new Error('Bilinmeyen servis'); };
 
-export function save(service, body = {}) {
-  check(service);
-  if (service === 's3') return saveS3(body || {});
-  if (!MULTI.includes(service)) throw new Error('Bu bağlantı buradan kaydedilmez'); // kendi uçları var
-  const { id, create, name, prod, url, email, token, clearToken, write } = body || {};
-  const env = readEnv();
+/**
+ * Bağlantı adresini türün kuralına göre denetler ve sondaki eğik çizgileri atılmış hâlini döndürür; geçersizse kodlu hata
+ * atar. Kayıttan önce de çağrılır (bkz. baglanti-kurulum.js: kullanıcıya anahtar sorulmadan önce adres denetlenir).
+ */
+export function cleanAddress(service, url) {
   const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
   if (['oracle', 'postgres'].includes(service)) {
     // Veritabanı: bağlantı adresi (kullanıcı adı ve parola ayrı alanlarda)
@@ -219,6 +218,16 @@ export function save(service, body = {}) {
     try { parsed = new URL(cleanUrl); } catch { /* aşağıda */ }
     if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) throw Object.assign(new Error('bad-url'), { code: 'bad-url' });
   }
+  return cleanUrl;
+}
+
+export function save(service, body = {}) {
+  check(service);
+  if (service === 's3') return saveS3(body || {});
+  if (!MULTI.includes(service)) throw new Error('Bu bağlantı buradan kaydedilmez'); // kendi uçları var
+  const { id, create, name, prod, url, email, token, clearToken, write } = body || {};
+  const env = readEnv();
+  const cleanUrl = cleanAddress(service, url);
   const old = create === true ? null : records(service, env).find((r) => r.id === String(id || ''));
   // Boş bırakılırsa eski anahtar korunur; clearToken: parolasız kurulumda kayıtlı parola silinir
   const newToken = String(token || '').trim() || (clearToken === true ? '' : old?.token) || '';
@@ -235,8 +244,8 @@ export const S3_KEYS = ['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_ROOT', 'S3_
  * S3 uyumlu nesne depolama. Anahtarlar boş gelirse kayıtlı olanlar korunur (arayüz kayıtlı değeri hiç görmez).
  * write: yükleme ve silmeye izin (s3_put, s3_delete); yalnızca açıkça true gelirse açılır, her kayıtta yeniden belirlenir.
  */
-function saveS3({ endpoint, region, bucket, root, accessKeyId, secretAccessKey, write }) {
-  const env = readEnv();
+/** S3 ayarının anahtar dışındaki alanlarını denetler: { url, name, dir } ya da kodlu hata (kayıttan önce de çağrılır) */
+export function cleanS3({ endpoint, bucket, root }) {
   const url = String(endpoint || '').trim().replace(/\/+$/, '');
   let parsed;
   try { parsed = new URL(url); } catch { /* aşağıda */ }
@@ -246,6 +255,12 @@ function saveS3({ endpoint, region, bucket, root, accessKeyId, secretAccessKey, 
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,254}$/.test(name)) throw Object.assign(new Error('bad-bucket'), { code: 'bad-bucket' });
   const dir = normalizeRoot(root);
   if (dir === null) throw Object.assign(new Error('bad-root'), { code: 'bad-root' });
+  return { url, name, dir };
+}
+
+function saveS3({ endpoint, region, bucket, root, accessKeyId, secretAccessKey, write }) {
+  const env = readEnv();
+  const { url, name, dir } = cleanS3({ endpoint, bucket, root });
   const key = String(accessKeyId || '').trim() || env.S3_ACCESS_KEY_ID;
   const secret = String(secretAccessKey || '').trim() || env.S3_SECRET_ACCESS_KEY;
   if (!key || !secret) throw Object.assign(new Error('s3-keys'), { code: 's3-keys' });

@@ -26,6 +26,7 @@ import { npmEnv } from './browser-check.js';
 import { skillCommands } from './settings.js';
 import { ensureInstalled, spawnMotor } from './motorlar.js';
 import { acpServers, probe, withTokens } from './mcp-sunuculari.js';
+import { acpSunucusu as kurulumSunucusu } from './baglanti-kurulum-turler.js';
 import * as izinler from './izinler.js';
 import { storeMu } from './dagitim.js';
 
@@ -564,7 +565,10 @@ export class CopilotSession {
     if (unapproved.length) console.log(`${this.tag} onaylanmamış .mcp.json sunucuları verilmedi: ${unapproved.join(', ')}`);
     if (notes.length && !this.mcpNoted) this.emit({ type: 'sdk', msg: { type: 'system', subtype: 'local_command_output', content: notes.join('\n') } });
     this.mcpNoted = true; // yeniden başlatmalarda aynı not tekrar düşülmez
-    return withTokens(servers);
+    // Bağlantı kurulumu aracı (bkz. baglanti-kurulum.js): kullanıcının tanımladığı sunuculardan değildir, bu yüzden oturumun MCP
+    // durum listesine (this.mcp) girmez. Hiç bağlantı kurulmamışken de vardır: ilk bağlantı da sohbetten kurulabilsin.
+    const kurulum = kurulumSunucusu();
+    return withTokens(kurulum ? [...servers, kurulum] : servers);
   }
 
   /** "… beklenmedik şekilde kapandı" iletisi; tail: programın son hata satırları (varsa eklenir) */

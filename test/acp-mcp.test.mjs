@@ -136,6 +136,28 @@ test('Copilot: atolye ve tarayici gönderilmez; eski oturum yüklenirken de sunu
   assert.ok(JSON.parse(lastText(resumed).replace(/^önceki cevap/, '')).some((s) => s.name === 'ornek'));
 });
 
+test('bağlantı kurulumu aracı: iç kapı yayınlanmışsa Copilot\'a da eklenen motora da verilir; kapatılınca verilmez', async () => {
+  const AD = 'atolye-baglanti-kurulum';
+  process.env.ATOLYE_BAGLANTI_KURULUM_URL = 'http://127.0.0.1:1/ic/baglanti-kurulum';
+  process.env.ATOLYE_BAGLANTI_KURULUM_ANAHTAR = 'ic-anahtar-ornek';
+  try {
+    for (const opts of [{ cwd: PROJE }, { cwd: PROJE, acp: acpMotor() }]) {
+      const events = await ask(opts, 'MCPLER');
+      const s = JSON.parse(lastText(events)).find((x) => x.name === AD);
+      assert.ok(s, opts.acp ? 'eklenen motora verilmedi' : 'Copilot\'a verilmedi');
+      assert.equal(s.command, process.execPath);
+      assert.match(s.args[0], /baglanti-kurulum-mcp\.js$/);
+      assert.deepEqual(s.env.map((e) => e.name), ['ATOLYE_BAGLANTI_KURULUM_URL', 'ATOLYE_BAGLANTI_KURULUM_ANAHTAR']);
+      assert.doesNotMatch(notes(events), new RegExp(AD), 'kullanıcının sunucusu değildir: durum notlarında geçmez');
+    }
+    process.env.ATOLYE_BAGLANTI_KURULUM = '0';
+    const kapali = await ask({ cwd: PROJE, acp: acpMotor() }, 'MCPLER');
+    assert.ok(!JSON.parse(lastText(kapali)).some((x) => x.name === AD));
+  } finally {
+    for (const k of ['ATOLYE_BAGLANTI_KURULUM_URL', 'ATOLYE_BAGLANTI_KURULUM_ANAHTAR', 'ATOLYE_BAGLANTI_KURULUM']) delete process.env[k];
+  }
+});
+
 // ---------- Copilot: seçili MCP sunucusu oturuma gerçekten bağlı mı ----------
 /** IDE'nin MCP sunucusu gibi küçük bir HTTP sunucusu; kapatılıp aynı adreste yeniden açılabilir */
 async function ide(port = 0) {

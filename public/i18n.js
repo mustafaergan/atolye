@@ -18,6 +18,8 @@ export const EN = {
   'Bölmeyi kapat': 'Close pane',
   'Terminali kapat': 'Close terminal',
   'Komut çalışıyor': 'A command is running',
+  'Girişiniz bekleniyor': 'Waiting for your entry',
+  'Yapay zekâ bir bağlantı kurmak istiyor: sağdaki terminal bölmesinde sizden bilgi ya da onay bekleniyor.': 'The AI wants to set up a connection: the terminal pane on the right is waiting for a value or a confirmation from you.',
   'Bu klasörde açık terminal yok.': 'No terminal is open in this folder.',
   'Terminal aç': 'Open terminal',
   'Terminal okundu': 'Terminal read',

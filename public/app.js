@@ -181,6 +181,8 @@ const bolme = bolmeKur({ dom: { app: dom.app, pane: $('#sidePane'), btn: $('#pan
 const terminal = terminalBolmesi({
   T, el, wsSend: (m) => wsSend(m), notice: (text, kind) => notice(text, kind), getCwd: () => state.cwd, bolme,
   dom: { tabs: $('#paneTabs'), body: $('#paneBody'), empty: $('#paneEmpty'), btn: $('#paneBtn'), yeni: $('#paneNew') },
+  // Yapay zekânın başlattığı bağlantı kurulumu bitti: bağlantı sayısı ve seçici yenilenir
+  girisBitti: () => { loadLinks(); },
 });
 const tarayici = tarayiciBolmesi({
   T, el, icon, wsSend: (m) => wsSend(m), bolme,

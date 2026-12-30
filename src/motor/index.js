@@ -40,6 +40,7 @@ import { analyzeCommand } from './kabuk.js';
 import { allowedByRules, approveProjectMcp, atolyeDir, deniedByRules, engineConfig, mcpServers, permissionRules, projectMcp, projectMcpApproved, shortSystemPrompt, systemPrompt } from './sistem.js';
 import { searchConfig } from './web.js';
 import { DB_WRITE_TOOL, isApiWrite } from '../workmode.js';
+import { ARAC as KURULUM_ARACI } from '../baglanti-kurulum-turler.js';
 
 export { deleteSession, getSessionMessages, listSessions, renameSession } from './kayit.js';
 
@@ -517,7 +518,7 @@ class Query {
   #tools() {
     if (this.noTools) return [];
     const all = [
-      ...toolDefinitions(this.shell, { search: Boolean(this.toolCtx.search), terminal: this.env.ATOLYE_TERMINAL !== '0' }), taskTool(this.agents), ASK_TOOL, MEMORY_TOOL,
+      ...toolDefinitions(this.shell, { search: Boolean(this.toolCtx.search), terminal: this.env.ATOLYE_TERMINAL !== '0', kurulum: this.env.ATOLYE_TERMINAL !== '0' && this.env.ATOLYE_BAGLANTI_KURULUM !== '0' }), taskTool(this.agents), ASK_TOOL, MEMORY_TOOL,
       ...(this.mode === 'plan' ? [PLAN_TOOL] : []),
       ...(this.mcp.some((c) => c.hasResources) ? RESOURCE_TOOLS : []),
       ...mcpToolDefinitions(this.mcp),
@@ -529,7 +530,7 @@ class Query {
   }
 
   /** Alt ajanın araçları: alt ajan açamaz, kullanıcıya soru soramaz, plan sunamaz, hafızaya yazamaz */
-  #subagentTools() { return this.#tools().filter((t) => !['Task', 'AskUserQuestion', 'ExitPlanMode', 'SaveMemory'].includes(t.name)); }
+  #subagentTools() { return this.#tools().filter((t) => !['Task', 'AskUserQuestion', 'ExitPlanMode', 'SaveMemory', KURULUM_ARACI.motorAdi].includes(t.name)); }
 
   #record(type, message, parent = null, uuid = crypto.randomUUID()) {
     // Kayıt yazılamazsa (disk dolu, dosya kilitli) tur durmaz: konuşma bellekte sürer, kullanıcı bir kez uyarılır
@@ -1380,6 +1381,9 @@ class Query {
     const ruleCtx = { cwd: this.cwd, dialect: this.shell.kind === 'powershell' ? 'powershell' : 'bash' };
     if (deniedByRules(this.rules.deny, name, input, ruleCtx)) return { behavior: 'deny', message: 'Bu işlem ayarlardaki izin kurallarıyla yasaklanmış.' };
     if (this.mode === 'plan' && EDIT_TOOLS.has(name)) return { behavior: 'deny', message: 'Plan kipindesin: dosya değiştirme. Önce planı ExitPlanMode ile onaya sun.' };
+    // Bağlantı kurulumu: onay, terminal bölmesindeki gizli giriştir (kullanıcı orada Enter'a basmadan hiçbir şey
+    // kaydedilmez). İzin kartı ikinci kez sormaz; hiçbir kip de o girişi atlayamaz (bkz. ../baglanti-kurulum.js).
+    if (name === KURULUM_ARACI.motorAdi) return allow;
     const outside = this.#outside(name, input);
     const shellCall = name === 'Bash' || name === 'PowerShell';
     const info = shellCall ? analyzeCommand(String(input.command ?? ''), { dialect: name === 'PowerShell' ? 'powershell' : ruleCtx.dialect }) : null;

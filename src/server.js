@@ -20,6 +20,7 @@ import express from 'express';
 import { WebSocketServer } from './gomulu/ws/wrapper.mjs'; // node_modules değil: bkz. scripts/gomulu.mjs
 import { terminaller, kosuNotu } from './terminal.js';
 import { tarayici, publishGate as tarayiciKapisi, gateRequest as tarayiciIstegi } from './tarayici.js';
+import { kurulum, publishGate as kurulumKapisi, gateRequest as kurulumIstegi } from './baglanti-kurulum.js';
 import {
   listSessions,
   getSessionMessages,
@@ -121,6 +122,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   chrome.setEnabledCheck(() => integrations.chromeEnabled());
   // Atölye'nin kendi tarayıcısının iç kapısı; Atölye'nin portu da bildirilir ki o tarayıcıda Atölye'nin kendisi açılamasın
   tarayiciKapisi(port);
+  // Bağlantı kurulumunun iç kapısı: Copilot ve eklenen motorların oturumundaki araç buradan gelir (bkz. baglanti-kurulum.js)
+  kurulumKapisi(port);
   // Eski sürümle eklenmiş skill'ler Copilot'un klasörüne de kopyalanır (bkz. settings.js syncSkills)
   try { const n = settings.syncSkills(); if (n) console.log(`[ayarlar] ${n} skill Copilot klasörüne kopyalandı`); } catch (err) { console.error(`[ayarlar] skill eşitlenemedi: ${err?.message || err}`); }
   const app = express();
@@ -1022,6 +1025,13 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     if (err.code === 's3-keys') return msg(lang, 'Erişim anahtarı (Access Key ID) ve gizli anahtar (Secret Access Key) gerekli');
     return err.message;
   };
+  // Yapay zekânın başlattığı bağlantı kurulumu (bkz. baglanti-kurulum.js): hata metinleri arayüzün diliyle, açılan bağlantının
+  // sunucudaki ek işi arayüzdeki düğmeyle aynı
+  kurulum.hataMetni = (err) => integrationError(kurulum.dil, err);
+  kurulum.acildi = (tur) => {
+    if (tur === 'chrome') chrome.pairingCode();
+    if (tur === 'ictarayici') tarayici.durumYay();
+  };
   app.get('/api/integrations', wrap(async (_req, res) => {
     const st = integrations.status();
     // Kullanıcının MCP sunucuları (değersiz; yalnızca adları). Ayar dosyası bozuksa diğer bağlantılar yine görünür
@@ -1272,6 +1282,13 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     }
     const r = await tarayiciIstegi(req.headers.authorization, req.body);
     if (r.status === 200) console.log(`[tarayıcı] araç ${req.body?.op}: ${r.body.error ? r.body.error.slice(0, 160) : `tamam (${r.body.text.length} karakter${r.body.image ? ', görsel' : ''})`}`);
+    res.status(r.status).json(r.body);
+  }));
+  // Bağlantı kurulumu (bkz. baglanti-kurulum.js): araç yalnızca gizli olmayan bilgileri getirir; gizli bilgi kullanıcıdan terminal
+  // bölmesinde alınır. Yanıt, kullanıcı girişi tamamlayınca ya da bekleme süresi dolunca döner.
+  app.post('/ic/baglanti-kurulum', wrap(async (req, res) => {
+    const r = await kurulumIstegi(req.headers.authorization, req.body);
+    if (r.status === 200) console.log(`[bağlantı] kurulum aracı (${String(req.body?.girdi?.tur || '?').slice(0, 30)}): ${r.body.error ? `reddedildi: ${r.body.error.slice(0, 120)}` : 'yanıtlandı'}`);
     res.status(r.status).json(r.body);
   }));
   // Tempo (timesheet): Jira bağlantısını kullanır; burada yalnızca açılır/kapatılır ve kullanıcının kuralları kaydedilir
@@ -1722,6 +1739,26 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     }
   };
   terminaller.onOlay((o) => { if (o.type === 'terminal_kosu') kosuGonder(o.kosu); });
+  // Yapay zekânın başlattığı bağlantı kurulumu, araç çağrısı döndükten sonra bittiyse (kullanıcı anahtarı geç girdi) sonucu
+  // o oturuma gider: gizli girişte Enter'a basılan sekmede açık olan oturum. Oturum meşgulse turun bitmesi beklenir.
+  const kurulumGonder = (s, bekledi = 0) => {
+    const a = s.anahtar;
+    if (!a || (!a.liveId && !a.sessionId)) return;
+    const hedef = manager.find({ liveId: a.liveId, sessionId: a.sessionId });
+    if (!hedef || hedef.agent.closed) return;
+    if (hedef.agent.busy || hedef.agent.ready === false) {
+      if (bekledi >= KOSU_BEKLEME_MS) { console.log('[bağlantı] oturum meşgul kaldı; kurulumun sonucu gönderilmedi'); return; }
+      setTimeout(() => kurulumGonder(s, bekledi + KOSU_YOKLAMA_MS), KOSU_YOKLAMA_MS).unref?.();
+      return;
+    }
+    try {
+      manager.send(hedef, msg(a.lang, s.kisa, { ad: s.ad }), [], a.lang, [], undefined, '', s.not);
+      console.log('[bağlantı] kurulumun sonucu oturuma gönderildi');
+    } catch (err) {
+      console.warn(`[bağlantı] kurulumun sonucu gönderilemedi: ${String(err?.message || err).slice(0, 200)}`);
+    }
+  };
+  kurulum.bildir = (s) => kurulumGonder(s);
 
   wss.on('connection', (ws) => {
     // Bu bağlantının o an izlediği oturum. Bağlantı kapansa da oturum çalışmaya devam eder.
@@ -1743,7 +1780,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     const stopTerminal = terminaller.onOlay((o) => {
       if (o.type === 'terminal_veri') { if (bagliTerminaller.has(o.id)) emit(o); return; }
       if (o.type === 'terminal_kapandi') { bagliTerminaller.delete(o.id); emit(o); return; }
-      if (o.type === 'terminal_durum') emit(o);
+      // Gizli giriş (bağlantı kurulumu) bütün sekmelere duyurulur: açık olan sekme bölmeyi açıp girişi gösterir
+      if (o.type === 'terminal_durum' || o.type === 'terminal_giris') emit(o);
     });
     const terminalBagla = (id) => {
       const b = terminaller.bagla(id);
@@ -1770,7 +1808,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
             terminalBagla(String(m.id || ''));
             return;
           case 'terminal_yaz':
-            terminaller.yaz(m.id, m.veri);
+            // Gizli girişte sonucun gideceği oturum: Enter'a basıldığı anda bu sekmede açık olan (bkz. kurulumGonder)
+            terminaller.yaz(m.id, m.veri, entry && !entry.agent.closed ? { liveId: entry.liveId, sessionId: entry.agent.sessionId || null, lang } : null);
             return;
           case 'terminal_boyut':
             terminaller.boyut(m.id, m.cols, m.rows);
@@ -1912,6 +1951,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     };
     const openSession = async (m, seq) => {
       lang = normalizeLang(m.lang);
+      kurulum.dil = lang; // gizli giriş sekmesindeki metin arayüzün son bildirdiği dille yazılır
       detach(); // eski oturumun olayları yeni ekrana karışmasın
       // Atölye açıkken kurulan programlar (Git, Node…) yeni oturumda bulunsun: oturumun süreci ortamı buradan alır
       await pathiYenile({ enAzMs: PATH_YENILEME_MS });

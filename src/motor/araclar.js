@@ -16,6 +16,7 @@ import { isUtf8 } from 'node:buffer';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { sniffImage } from './istek.js';
 import { webFetch, webSearch } from './web.js';
+import { ARAC as KURULUM_ARACI } from '../baglanti-kurulum-turler.js';
 
 const MAX_OUTPUT = 30_000;
 const READ_LIMIT = 2000;
@@ -136,7 +137,7 @@ export function pickShell(env = process.env, exists = fs.existsSync) {
   return { kind: 'powershell', file: 'powershell.exe', args: (c) => ['-NoProfile', '-NonInteractive', '-Command', utf8 + c + kod] };
 }
 
-export function toolDefinitions(shell = pickShell(), { search = false, terminal = true } = {}) {
+export function toolDefinitions(shell = pickShell(), { search = false, terminal = true, kurulum = false } = {}) {
   const shellName = shell.kind === 'powershell' ? 'Windows PowerShell' : 'bash';
   return [
     {
@@ -230,6 +231,8 @@ export function toolDefinitions(shell = pickShell(), { search = false, terminal 
       description: 'Kullanıcının Atölye terminalinde (sağdaki Terminal bölmesi) ekranda olan son satırları okur: kullanıcının kendi yazdığı komutlar ve çıktıları. Hiçbir şey çalıştırmaz. Kullanıcı "terminaldeki hata", "az önce çalıştırdığım komut" gibi bir şey dediğinde kullanın. "Çalıştır" düğmesiyle başlatılan komutun çıktısı komut bitince kendiliğinden gelir; onun için çağırmayın. lines: kaç satır (varsayılan 200, en çok 1000).',
       input_schema: { type: 'object', properties: { lines: { type: 'number' } } },
     }] : []),
+    // Bağlantı kurulumu: gizli bilgi kullanıcıdan terminal bölmesinde alınır (bkz. ../baglanti-kurulum.js)
+    ...(kurulum ? [{ name: KURULUM_ARACI.motorAdi, description: KURULUM_ARACI.aciklama, input_schema: KURULUM_ARACI.sema }] : []),
   ];
 }
 
@@ -855,6 +858,12 @@ async function readTerminal(input, ctx) {
     `<terminal-output>\n${r.metin || '(boş)'}\n</terminal-output>`,
   ].join('\n');
 }
+/** Bağlantı kurulumu (bkz. ../baglanti-kurulum.js): gizli bilgi buradan geçmez; yalnızca sonuç döner */
+async function connectionSetup(input, ctx) {
+  const m = ctx.kurulum ? null : await import('../baglanti-kurulum.js');
+  const r = await (ctx.kurulum || m.kurulum).baslat(input, { cwd: ctx.cwd, bekleMs: ctx.kurulumBekleme ?? (m ? m.beklemeSuresi(m.MOTOR_BEKLEME_MS) : undefined), signal: ctx.signal });
+  return { content: r.metin, is_error: r.hata };
+}
 const RUNNERS = {
   Read: read, Write: write, Edit: edit, MultiEdit: multiEdit, NotebookEdit: notebookEdit, LS: ls, Bash: bash, Glob: glob, Grep: grep, TodoWrite: todoWrite,
   BashOutput: (i, ctx) => (ctx.shells ? ctx.shells.output(String(i.bash_id || i.shell_id || ''), i.filter) : noShells),
@@ -862,6 +871,7 @@ const RUNNERS = {
   WebFetch: (i, ctx) => webFetch(i, { signal: ctx.signal, fetchImpl: ctx.fetchImpl }),
   WebSearch: (i, ctx) => webSearch(i, { config: ctx.search, signal: ctx.signal, fetchImpl: ctx.fetchImpl }),
   ReadTerminal: readTerminal,
+  [KURULUM_ARACI.motorAdi]: connectionSetup,
 };
 
 /** Aracı çalıştırır: { content, is_error }. Hata mesajı modele geri verilir (oturum sürer). */

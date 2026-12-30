@@ -20,6 +20,10 @@
 // (renk ve imleç kaçış dizileri olmadan). İşaret gelmeyen kabukta (zsh, eski Windows) terminal yine çalışır; yalnızca
 // komutun bitişi izlenemez, çıktı kendiliğinden gitmez (yapay zekâ ReadTerminal aracıyla okur).
 //
+// Gizli giriş (bkz. gizliGiris): kabuk açmayan, yalnızca parola ya da API anahtarı soran sekme. Yapay zekânın başlattığı
+// bağlantı kurulumunda gizli bilgi buradan alınır (kullanıcı kararı, 2026-12-29): yazılan ekrana basılmaz, arayüze geri
+// gönderilmez, kayda ve yapay zekâya gitmez.
+//
 // Kütüphaneler src/gomulu altındadır (scripts/gomulu.mjs): node-pty derlenmiş dosyasını yükleyemezse (desteklenmeyen
 // platform, engellenen DLL) terminal "kullanılamıyor" sayılır ve Atölye'nin geri kalanı etkilenmez.
 import { createRequire } from 'node:module';
@@ -42,6 +46,9 @@ const METIN_MAX = 30_000; // yapay zekâya giden metnin en çok uzunluğu (baş 
 const HAZIR_MS = 15_000; // kabuğun ilk istemi için beklenen süre (yavaş profil); gelmezse işaretsiz sayılır
 const TOPLU_MS = 8; // çıktı arayüze bu aralıkla toplu gider
 const ISTEM_YENILEME_MS = 3000; // boyut değişiminden sonra yeniden çizdirilen istem için beklenen süre
+const GIRIS_SURE_MS = 10 * 60_000; // gizli giriş bu sürede tamamlanmazsa kapanır
+const GIRIS_KAPANIS_MS = 60_000; // biten gizli girişin sekmesi bu kadar sonra kendiliğinden kapanır
+export const MAX_GIZLI = 4096; // gizli girişte bir alanın en çok uzunluğu
 
 export const KULLANILAMIYOR = 'Terminal bu bilgisayarda kullanılamıyor.';
 export const COK_FAZLA = 'En çok {n} terminal açılabilir; birini kapatın.';
@@ -179,7 +186,7 @@ export class TerminalYoneticisi {
     this.sira = 0;
   }
 
-  /** Olaylar: terminal_veri { id, veri }, terminal_durum { terminal }, terminal_kapandi { id, kod }, terminal_kosu { id, kosu } */
+  /** Olaylar: terminal_veri { id, veri }, terminal_durum { terminal }, terminal_kapandi { id, kod }, terminal_kosu { id, kosu }, terminal_giris { terminal } */
   onOlay(fn) {
     this.dinleyenler.add(fn);
     return () => this.dinleyenler.delete(fn);
@@ -199,7 +206,7 @@ export class TerminalYoneticisi {
   }
 
   #ozet(t) {
-    return { id: t.id, cwd: t.cwd, tur: t.tur, ad: t.ad, durum: t.durum, isaretli: t.isaretli, kosu: Boolean(t.kosu), cols: t.cols, rows: t.rows, acilis: t.acilis };
+    return { id: t.id, cwd: t.cwd, tur: t.tur, ad: t.ad, durum: t.durum, isaretli: t.isaretli, kosu: Boolean(t.kosu), cols: t.cols, rows: t.rows, acilis: t.acilis, giris: Boolean(t.giris) };
   }
 
   /** Açık terminaller; cwd verilirse yalnızca o klasördekiler */
@@ -252,7 +259,7 @@ export class TerminalYoneticisi {
 
   #veri(t, d) {
     t.sonVeri = Date.now();
-    t.ekran.write(d);
+    t.ekran?.write(d); // gizli giriş sekmesinin başsız ekranı yoktur
     t.ham += d;
     if (t.ham.length > TEKRAR_MAX) {
       // Kesim satır başına denk getirilir ki yarım kalmış bir kaçış dizisi ekranı bozmasın
@@ -311,6 +318,8 @@ export class TerminalYoneticisi {
     t.kod = kod;
     clearTimeout(t.hazirZamani);
     clearTimeout(t.zamanlayici);
+    clearTimeout(t.kapanis);
+    if (t.giris) this.#girisSon(t, { iptal: 'kapandi' });
     if (t.bekleyen) this.#yay({ type: 'terminal_veri', id: t.id, veri: t.bekleyen });
     t.bekleyen = '';
     this.#hazir(t);
@@ -323,7 +332,7 @@ export class TerminalYoneticisi {
       this.#yay({ type: 'terminal_kosu', id: t.id, kosu: { id: kosu.id, komut: kosu.komut, kod, cikti: kirp(cikti), sureMs: Date.now() - kosu.zaman, anahtar: kosu.anahtar, kabuk: t.ad, cwd: t.cwd, kapandi: true } });
     }
     this.terminaller.delete(t.id);
-    try { t.ekran.dispose(); } catch { /* önemsiz */ }
+    try { t.ekran?.dispose(); } catch { /* önemsiz */ }
     this.log.log?.(`[terminal] kapandı: ${t.ad}${kod === null ? '' : ` (çıkış kodu ${kod})`}`);
     this.#yay({ type: 'terminal_kapandi', id: t.id, kod });
   }
@@ -361,10 +370,11 @@ export class TerminalYoneticisi {
     return { terminal: this.#ozet(t), veri: t.ham };
   }
 
-  /** Kullanıcının yazdığı (klavye, yapıştırma) */
-  yaz(id, veri) {
+  /** Kullanıcının yazdığı (klavye, yapıştırma). kimden: yazan sekmede açık olan oturum (gizli girişin sonucu oraya bildirilir) */
+  yaz(id, veri, kimden = null) {
     const t = this.#al(id);
     if (!t || typeof veri !== 'string' || !veri) return false;
+    if (t.giris) { this.#girisGirdi(t, veri, kimden); return true; }
     t.girdiOldu = true;
     // İşaretli kabukta Enter'la birlikte "çalışıyor" sayılır (boş Enter'da istem hemen geri döner)
     if (t.isaretli && t.durum === 'istem' && veri.includes('\r')) { t.durum = 'calisiyor'; this.#yay({ type: 'terminal_durum', terminal: this.#ozet(t) }); }
@@ -378,8 +388,10 @@ export class TerminalYoneticisi {
     const c = sinirla(cols, 20, 400, t.cols);
     const r = sinirla(rows, 5, 200, t.rows);
     if (c === t.cols && r === t.rows) return true;
+    const genislik = c !== t.cols;
     t.cols = c;
     t.rows = r;
+    if (t.giris) { if (genislik) this.#girisYenile(t); return true; }
     try { t.pty.resize(c, r); t.ekran.resize(c, r); } catch { /* kapanmakta olan terminal */ }
     // Windows PowerShell (PSReadLine 2.0) boyut değişince istemin yerini yeniden hesaplamaz: sonraki yazılanı eski
     // konuma çizer (uzun yollu, satırı kıran istemde ekran bozulur). "Çalıştır" bunu görünce istemi yeniden çizdirir.
@@ -400,8 +412,142 @@ export class TerminalYoneticisi {
   kapat(id) {
     const t = this.#al(id);
     if (!t) return false;
-    this.#oldur(t);
+    if (t.giris) this.#cikis(t, null); // kabuk yok: sekme hemen kapanır, bekleyen giriş "kapandı" diye sonuçlanır
+    else this.#oldur(t);
     return true;
+  }
+
+  /**
+   * Gizli giriş: kabuk açmadan çalışan sekme. Kullanıcıdan parola, API anahtarı gibi değerleri alır. Yazılanlar ekrana
+   * basılmaz (yalnızca kaç karakter olduğu görünür), hiçbir olayla arayüze geri gönderilmez, kayda yazılmaz ve yapay
+   * zekâya gitmez (oku() bu sekmeleri görmez). Bağlantı kurulumu bunu kullanır (bkz. baglanti-kurulum.js).
+   *   satirlar: sorunun üstünde gösterilecek metin (çağıran kendi dilinde verir)
+   *   alanlar:  [{ ad, etiket, bosOlabilir?, onay? }]; onay: değer yazılmaz, yalnızca Enter beklenir
+   *   bosNotu:  boş bırakılamayan alanda boş Enter'a basılınca gösterilecek uyarı
+   * Döner: { terminal, sonuc, yaz, bitir, kapat }. sonuc reddetmez: { degerler, anahtar } ya da
+   * { iptal: 'kullanici' | 'kapandi' | 'zaman', anahtar? }. anahtar: Enter'a (ya da Esc'ye) basılan sekmede açık olan
+   * oturum (bkz. yaz()).
+   */
+  async gizliGiris({ cwd, ad = 'Gizli giriş', satirlar = [], alanlar = [], bosNotu = '', sureMs = GIRIS_SURE_MS, cols, rows } = {}) {
+    const a = await this.yukle();
+    if (a.hata) throw new Error(KULLANILAMIYOR); // bölmede terminal görünümü yok: soru gösterilemez
+    const liste = (Array.isArray(alanlar) ? alanlar : []).filter((x) => x && x.ad).map((x) => ({ ad: String(x.ad), etiket: tekSatir(x.etiket || x.ad), bosOlabilir: x.bosOlabilir === true, onay: x.onay === true }));
+    if (!liste.length) throw new Error('Gizli girişte en az bir alan olmalı.');
+    if (this.liste().length >= MAX_TERMINALS) throw Object.assign(new Error(COK_FAZLA), { vars: { n: MAX_TERMINALS } });
+    let coz;
+    const sonuc = new Promise((resolve) => { coz = resolve; });
+    const t = {
+      id: `t${++this.sira}_${crypto.randomBytes(4).toString('hex')}`, cwd: cwd ? path.resolve(String(cwd)) : '', tur: 'giris', ad: tekSatir(ad).slice(0, 40) || 'Gizli giriş',
+      pty: null, ekran: null, cols: sinirla(cols, 20, 400, 100), rows: sinirla(rows, 5, 200, 30),
+      ham: '', bekleyen: '', zamanlayici: null, durum: 'calisiyor', isaretli: false, kosu: null, bitti: false, kod: null,
+      acilis: Date.now(), sonVeri: Date.now(), girdiOldu: false, hazirBekleyen: [],
+      giris: { alanlar: liste, baslik: (Array.isArray(satirlar) ? satirlar : []).map((l) => String(l)), sira: 0, tampon: '', degerler: {}, bosNotu: tekSatir(bosNotu), coz, kapali: false, zaman: null },
+    };
+    this.terminaller.set(t.id, t);
+    t.giris.zaman = setTimeout(() => this.#girisSon(t, { iptal: 'zaman' }), sureMs);
+    t.giris.zaman.unref?.();
+    this.#veri(t, this.#girisBaslik(t));
+    this.#girisCiz(t);
+    this.log.log?.(`[terminal] gizli giriş açıldı: ${t.ad}`);
+    this.#yay({ type: 'terminal_durum', terminal: this.#ozet(t) });
+    this.#yay({ type: 'terminal_giris', terminal: this.#ozet(t) });
+    return {
+      terminal: this.#ozet(t),
+      sonuc,
+      /** Sekmeye bilgi satırı yazar (sonuç, hata); gizli değer içermemelidir */
+      yaz: (metin) => { if (!t.bitti) this.#veri(t, String(metin).split(/\r?\n/).flatMap((l) => sar(l, t.cols - 1)).join('\r\n')); },
+      /** İş bitti: sekme kullanıcı okuyabilsin diye bir süre açık kalır (kapat: true ise hemen kapanır) */
+      bitir: ({ kapat = false } = {}) => this.#girisBitir(t, kapat),
+      kapat: () => { if (!t.bitti) this.#cikis(t, null); },
+    };
+  }
+
+  /** Sorunun üstündeki metin, sekmenin genişliğine göre sözcük sınırından kırılmış hâliyle */
+  #girisBaslik(t) {
+    const b = t.giris.baslik;
+    return b.length ? `${b.flatMap((l) => sar(l, t.cols - 1)).join('\r\n')}\r\n\r\n` : '';
+  }
+
+  /**
+   * Bölmenin genişliği değişti: giriş bekleniyorsa ekran yeni genişliğe göre baştan yazılır (terminal satırı sözcüğün
+   * ortasından kırar; neyin kurulacağı rahat okunmalı). Sonuç yazıldıktan sonra ekran olduğu gibi kalır.
+   */
+  #girisYenile(t) {
+    const g = t.giris;
+    if (g.kapali || t.bitti) return;
+    t.ham = '';
+    t.bekleyen = '';
+    let s = `\x1b[2J\x1b[3J\x1b[H${this.#girisBaslik(t)}`;
+    for (const alan of g.alanlar.slice(0, g.sira)) s += `\x1b[1m${alan.etiket}\x1b[0m ${alan.onay || !g.degerler[alan.ad] ? '' : '••••••••'}\r\n`;
+    this.#veri(t, s);
+    this.#girisCiz(t);
+  }
+
+  /** Sorulan alanın satırını yeniden çizer: etiket ve (değerin kendisi değil) kaç karakter yazıldığı */
+  #girisCiz(t) {
+    const g = t.giris;
+    const alan = g.alanlar[g.sira];
+    const n = [...g.tampon].length;
+    const gosterge = alan.onay || !n ? '' : `${'•'.repeat(Math.min(n, 12))}${n > 12 ? '…' : ''} [${n}]`;
+    this.#veri(t, `\r\x1b[2K\x1b[1m${alan.etiket}\x1b[0m ${gosterge}`);
+  }
+
+  #girisGirdi(t, veri, kimden) {
+    const g = t.giris;
+    if (g.kapali) return; // değerler alındı ya da vazgeçildi: artık girdi kabul edilmez
+    t.sonVeri = Date.now();
+    if (veri === '\x1b') { this.#girisSon(t, { iptal: 'kullanici', anahtar: kimden || null }); return; }
+    // Kaçış dizileri (ok ve işlev tuşları, yapıştırma işaretleri) değere karışmaz
+    const s = veri.slice(0, MAX_GIRDI).replace(/\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1bO[ -~]|\x1b./g, '').replace(/\r\n/g, '\r');
+    let ciz = false;
+    for (const ch of s) {
+      const alan = g.alanlar[g.sira];
+      // Kaçış dizileri yukarıda ayıklandı: geriye kalan Esc tek başına basılmıştır (yazılanın ardından da olsa vazgeçmektir)
+      if (ch === '\x03' || ch === '\x04' || ch === '\x1b') { this.#girisSon(t, { iptal: 'kullanici', anahtar: kimden || null }); return; }
+      if (ch === '\r' || ch === '\n') {
+        if (!alan.onay && !g.tampon && !alan.bosOlabilir) {
+          // Boş bırakılamaz: yanlışlıkla basılan Enter kurulumu bozmasın diye aynı alan yeniden sorulur
+          if (g.bosNotu) this.#veri(t, `\r\x1b[2K\x1b[33m${g.bosNotu}\x1b[0m\r\n`);
+          ciz = true;
+          continue;
+        }
+        g.degerler[alan.ad] = alan.onay ? true : g.tampon;
+        g.tampon = '';
+        this.#veri(t, '\r\n');
+        g.sira += 1;
+        if (g.sira >= g.alanlar.length) { this.#girisSon(t, { degerler: g.degerler, anahtar: kimden || null }); return; }
+        ciz = true;
+        continue;
+      }
+      if (ch === '\x7f' || ch === '\b') { g.tampon = [...g.tampon].slice(0, -1).join(''); ciz = true; continue; }
+      if (ch === '\x15') { g.tampon = ''; ciz = true; continue; } // Ctrl+U: yazılanı sil
+      if (ch < ' ' || alan.onay || g.tampon.length >= MAX_GIZLI) continue;
+      g.tampon += ch;
+      ciz = true;
+    }
+    if (ciz) this.#girisCiz(t);
+  }
+
+  /** Girişi sonuçlandırır (bir kez): değerler yalnızca dönen sonuçta kalır, terminalin kendisinde tutulmaz */
+  #girisSon(t, r) {
+    const g = t.giris;
+    if (g.kapali) return;
+    g.kapali = true;
+    clearTimeout(g.zaman);
+    g.tampon = '';
+    g.degerler = {};
+    g.coz(r);
+  }
+
+  #girisBitir(t, kapat) {
+    if (t.bitti) return;
+    this.#girisSon(t, { iptal: 'kapandi' });
+    if (kapat) { this.#cikis(t, null); return; }
+    this.#topluGonder(t); // son satırlar "tamam" bildiriminden önce arayüze ulaşsın
+    t.durum = 'tamam';
+    this.#yay({ type: 'terminal_durum', terminal: this.#ozet(t) });
+    t.kapanis = setTimeout(() => { if (!t.bitti) this.#cikis(t, null); }, GIRIS_KAPANIS_MS);
+    t.kapanis.unref?.();
   }
 
   #oldur(t) {
@@ -456,8 +602,8 @@ export class TerminalYoneticisi {
    * Döner: { var, metin, ad, durum } — terminal yoksa var: false
    */
   async oku({ id, cwd, satir } = {}) {
-    const t = id ? this.#al(id) : [...this.terminaller.values()].filter((x) => !x.bitti && (!cwd || ayniKlasor(x.cwd, cwd, this.platform))).sort((a, b) => b.sonVeri - a.sonVeri)[0];
-    if (!t) return { var: false, metin: '' };
+    const t = id ? this.#al(id) : [...this.terminaller.values()].filter((x) => !x.bitti && !x.giris && (!cwd || ayniKlasor(x.cwd, cwd, this.platform))).sort((a, b) => b.sonVeri - a.sonVeri)[0];
+    if (!t || t.giris) return { var: false, metin: '' }; // gizli giriş sekmesi yapay zekâya okutulmaz
     await this.#bosalt(t);
     const tampon = t.ekran.buffer.active;
     const n = sinirla(satir, 1, OKUMA_SATIR_MAX, OKUMA_SATIR);
@@ -470,7 +616,7 @@ export class TerminalYoneticisi {
   /** Sunucu kapanırken: eşzamanlı, açık bütün terminaller ve içlerinde çalışanlar kapatılır */
   hepsiniKapat() {
     for (const t of [...this.terminaller.values()]) {
-      if (t.bitti || !t.pty.pid) continue;
+      if (t.bitti || !t.pty?.pid) continue;
       try {
         if (this.platform === 'win32') execFileSync('taskkill', ['/PID', String(t.pty.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
         else process.kill(t.pty.pid, 'SIGHUP');
@@ -478,6 +624,24 @@ export class TerminalYoneticisi {
     }
   }
 }
+
+/** Terminale basılacak kısa metin: satır sonu ve kaçış dizisi taşımaz */
+/** Satırı sözcük sınırından kırar (renk kodları genişlik saymaz); sığmayan tek sözcüğü terminal kendisi kırar */
+export function sar(satir, en) {
+  const gorunen = (s) => [...s.replace(/\x1b\[[0-9;]*m/g, '')].length;
+  if (!(en >= 10) || gorunen(satir) <= en) return [satir];
+  const girinti = satir.match(/^ */)[0];
+  const cikti = [];
+  let simdi = '';
+  for (const soz of satir.slice(girinti.length).split(' ')) {
+    const aday = simdi ? `${simdi} ${soz}` : `${girinti}${soz}`;
+    if (simdi && gorunen(aday) > en) { cikti.push(simdi); simdi = `${girinti}${soz}`; } else simdi = aday;
+  }
+  if (simdi) cikti.push(simdi);
+  return cikti;
+}
+
+const tekSatir = (s) => String(s ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
 
 function sinirla(n, min, max, varsayilan) {
   const x = Math.floor(Number(n));

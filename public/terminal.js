@@ -59,16 +59,18 @@ const TEMA = {
 /**
  * Terminal görünümünün denetleyicisi. T: çeviri, el: öğe kurucu, wsSend: sunucuya mesaj, notice: kullanıcıya uyarı,
  * getCwd: açık oturumun klasörü, bolme: bolme.js denetleyicisi, dom: { tabs, body, empty, btn, yeni }.
+ * girisBitti: gizli giriş (bağlantı kurulumu) tamamlandığında çağrılır.
  */
-export function terminalBolmesi({ T, el, wsSend, notice, getCwd, bolme, dom }) {
-  const st = { var: false, liste: new Map(), gorunum: new Map(), aktif: null, lib: null, boyutZamani: null, gorunuyordu: false, yeniIste: true };
+export function terminalBolmesi({ T, el, wsSend, notice, getCwd, bolme, dom, girisBitti = () => {} }) {
+  const st = { var: false, liste: new Map(), gorunum: new Map(), istenen: new Set(), aktif: null, lib: null, boyutZamani: null, gorunuyordu: false, yeniIste: true };
   /** Terminal görünümü şu an ekranda mı (bölme açık ve tarayıcı değil, terminal gösteriliyor) */
   const acik = () => bolme.gorunuyor('terminal');
 
   const klasordekiler = () => {
     const cwd = String(getCwd() || '');
     const esit = (a) => a === cwd || a.toLowerCase() === cwd.toLowerCase();
-    return [...st.liste.values()].filter((t) => esit(String(t.cwd || ''))).sort((a, b) => a.acilis - b.acilis);
+    // Gizli giriş sekmesi (bağlantı kurulumu) klasöre bağlı değildir: hangi oturum açıksa orada görünür
+    return [...st.liste.values()].filter((t) => t.giris || esit(String(t.cwd || ''))).sort((a, b) => a.acilis - b.acilis);
   };
 
   function kutuphane() {
@@ -142,15 +144,22 @@ export function terminalBolmesi({ T, el, wsSend, notice, getCwd, bolme, dom }) {
     // terminalin verdiği yanıtlar kabuğa yeniden gönderilmez.
     // Çıktı terminalin o andaki genişliğine göre üretilmiştir: önce o boyuta geçilir, bölmeye sığdırma geri oynatma
     // bittikten sonra yapılır (yoksa satırlar yanlış yerden kırılır).
-    g.tekrar = true;
-    g.term.reset();
-    if (t.cols > 0 && t.rows > 0) {
-      g.term.resize(t.cols, t.rows);
-      g.cols = t.cols;
-      g.rows = t.rows;
-    }
-    await new Promise((bitti) => g.term.write(veri || '', bitti));
-    g.tekrar = false;
+    // Geri oynatmalar sırayla işlenir ve sıradaki yazılar bitmeden ekran sıfırlanmaz: terminalin yazması eşzamansızdır,
+    // araya giren bir sıfırlama aynı çıktıyı ekranda iki kez gösterir.
+    const sira = (g.sira || Promise.resolve()).then(async () => {
+      await new Promise((bitti) => g.term.write('', bitti));
+      g.tekrar = true;
+      g.term.reset();
+      if (t.cols > 0 && t.rows > 0) {
+        g.term.resize(t.cols, t.rows);
+        g.cols = t.cols;
+        g.rows = t.rows;
+      }
+      await new Promise((bitti) => g.term.write(veri || '', bitti));
+      g.tekrar = false;
+    });
+    g.sira = sira.catch(() => {});
+    await sira;
     return g;
   }
 
@@ -160,7 +169,7 @@ export function terminalBolmesi({ T, el, wsSend, notice, getCwd, bolme, dom }) {
     dom.tabs.replaceChildren(...liste.map((t) => {
       const calisiyor = t.durum === 'calisiyor';
       const secili = t.id === st.aktif && bolme.gorunum() === 'terminal';
-      const sekme = el('button', { class: `pane-tab${secili ? ' active' : ''}${calisiyor ? ' running' : ''}`, type: 'button', role: 'tab', 'aria-selected': secili ? 'true' : 'false', title: calisiyor ? T('Komut çalışıyor') : null },
+      const sekme = el('button', { class: `pane-tab${secili ? ' active' : ''}${calisiyor ? ' running' : ''}`, type: 'button', role: 'tab', 'aria-selected': secili ? 'true' : 'false', title: !calisiyor ? null : t.giris ? T('Girişiniz bekleniyor') : T('Komut çalışıyor') },
         el('span', { class: 'dot' }), el('span', { text: adlar.get(t.id) }),
         el('span', { class: 'x', role: 'button', title: T('Terminali kapat'), 'aria-label': T('Terminali kapat'), text: '×', onclick: (e) => { e.stopPropagation(); wsSend({ type: 'terminal_kapat', id: t.id }); } }));
       sekme.onclick = () => {
@@ -179,7 +188,8 @@ export function terminalBolmesi({ T, el, wsSend, notice, getCwd, bolme, dom }) {
     for (const [k, g] of st.gorunum) g.host.hidden = k !== id;
     sekmeleriCiz();
     const g = st.gorunum.get(id);
-    if (!g) { if (st.liste.has(id)) wsSend({ type: 'terminal_bagla', id }); return; }
+    // Ekranı henüz kurulmamış sekme sunucudan bir kez istenir (yanıt gelene kadar yinelenmez: bkz. gorunumKur)
+    if (!g) { if (st.liste.has(id) && !st.istenen.has(id)) { st.istenen.add(id); wsSend({ type: 'terminal_bagla', id }); } return; }
     requestAnimationFrame(() => { boyutGonder(id); if (odak) g.term.focus(); });
   }
 
@@ -237,6 +247,7 @@ export function terminalBolmesi({ T, el, wsSend, notice, getCwd, bolme, dom }) {
   return {
     /** Sunucu bağlantısı kuruldu (ilk açılış ve her yeniden bağlanış): liste istenir, ekranlar yeniden bağlanır */
     baglandi() {
+      st.istenen.clear(); // kopan bağlantıda yanıtı bekleyen istekler düşmüştür
       wsSend({ type: 'terminal_liste' });
     },
     /** Açık oturumun klasörü değişti */
@@ -271,8 +282,18 @@ export function terminalBolmesi({ T, el, wsSend, notice, getCwd, bolme, dom }) {
         case 'terminal_durum':
           st.liste.set(ev.terminal.id, ev.terminal);
           sekmeleriCiz();
+          if (ev.terminal.giris && ev.terminal.durum === 'tamam') girisBitti(); // kurulan bağlantı arayüzde de görünsün
+          return true;
+        case 'terminal_giris':
+          // Yapay zekânın başlattığı bağlantı kurulumu: gizli bilgi bu sekmede sorulur. Bölme kapalıysa açılır.
+          st.liste.set(ev.terminal.id, ev.terminal);
+          st.aktif = ev.terminal.id;
+          notice(T('Yapay zekâ bir bağlantı kurmak istiyor: sağdaki terminal bölmesinde sizden bilgi ya da onay bekleniyor.'), 'info');
+          if (acik()) goster(ev.terminal.id);
+          else if (st.var) { st.yeniIste = false; bolme.ac('terminal'); } // gorundu() seçili sekmeyi gösterir
           return true;
         case 'terminal_acildi':
+          st.istenen.delete(ev.terminal.id);
           st.liste.set(ev.terminal.id, ev.terminal);
           gorunumKur(ev.terminal, ev.veri).then(() => {
             const burada = klasordekiler().some((t) => t.id === ev.terminal.id);
@@ -283,6 +304,7 @@ export function terminalBolmesi({ T, el, wsSend, notice, getCwd, bolme, dom }) {
           st.gorunum.get(ev.id)?.term.write(ev.veri);
           return true;
         case 'terminal_kapandi': {
+          st.istenen.delete(ev.id);
           st.liste.delete(ev.id);
           const g = st.gorunum.get(ev.id);
           if (g) { g.term.dispose(); g.host.remove(); st.gorunum.delete(ev.id); }
