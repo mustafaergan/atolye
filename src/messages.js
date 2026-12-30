@@ -121,6 +121,7 @@ export const EN = {
     "Copilot could not reach the GitHub servers (timed out). The company network or proxy may be blocking it: run 'copilot' in a terminal and see whether the same problem occurs there; if a proxy is required, add HTTPS_PROXY to Atölye's .env file and restart Atölye. ({error})",
   'Copilot bu oturumu artık bulamıyor; önceki konuşma ekranda duruyor ama yeni mesajlarınız yeni bir Copilot oturumuyla devam edecek.':
     'Copilot can no longer find this session; the earlier conversation stays on screen, but your new messages will continue in a new Copilot session.',
+  'Copilot model listesi göndermedi': 'Copilot did not send a model list',
   'Copilot CLI beklenmedik şekilde kapandı': 'Copilot CLI exited unexpectedly',
   'Bu Copilot sürümü eski oturumu yüklemeyi desteklemiyor; yeni bir oturum açıldı.':
     'This Copilot version cannot load the previous session; a new session was started.',

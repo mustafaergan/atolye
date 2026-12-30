@@ -16,6 +16,7 @@
 // küçük ve bağımlılıksız yazıldı; testler resmî ACP kütüphanesiyle yazılmış bir sahte
 // ajana karşı çalışır (test/fixtures/fake-copilot.mjs).
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { exec, spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -780,22 +781,11 @@ export class CopilotSession {
         ? { id: eff.id, current: eff.currentValue || '', options: eff.options.flatMap((o) => (Array.isArray(o.options) ? o.options : [o])).filter((o) => o.value).map((o) => ({ value: o.value, name: o.name || o.value, description: o.description || '' })) }
         : { id: null, current: '', options: [] };
     }
-    // Her modelin kredi çarpanı (ör. "1x", "15x") model listesindeki _meta'dan okunur ve adın yanında gösterilir
-    for (const m of res?.models?.availableModels || []) {
-      const usage = m?._meta?.copilotUsage;
-      if (m?.modelId && typeof usage === 'string' && usage) this.modelUsage.set(m.modelId, usage);
-    }
-    const withUsage = (id, name) => (this.modelUsage.has(id) && !String(name).includes(this.modelUsage.get(id)) ? `${name} · ${this.modelUsage.get(id)}` : name);
-    const opt = (res?.configOptions || []).find((o) => o !== ctx && (o.category === 'model' || /model/i.test(o.id || '')) && Array.isArray(o.options));
-    if (opt) {
-      const flat = opt.options.flatMap((o) => (Array.isArray(o.options) ? o.options : [o]));
-      this.modelConfigId = opt.id;
-      this.models = flat.filter((o) => o.value).map((o) => ({ value: o.value, name: withUsage(o.value, o.name || o.value), description: o.description || '' }));
-      this.model = opt.currentValue || this.model;
-    } else if (Array.isArray(res?.models?.availableModels)) {
-      this.modelConfigId = null;
-      this.models = res.models.availableModels.filter((m) => m.modelId).map((m) => ({ value: m.modelId, name: withUsage(m.modelId, m.name || m.modelId), description: m.description || '' }));
-      this.model = res.models.currentModelId || this.model;
+    const list = parseModels(res, this.modelUsage);
+    if (list) {
+      this.modelConfigId = list.configId;
+      this.models = list.models;
+      this.model = list.current || this.model;
     } else {
       if (res?.configOptions) this.#sendCapabilities();
       return;
@@ -1282,6 +1272,86 @@ export class CopilotSession {
 }
 
 /**
+ * Oturum cevabındaki model listesi: { configId, models: [{ value, name, description }], current }; cevapta liste yoksa null.
+ * usage: modelId -> kredi çarpanı (ör. "1x", "15x"); listedeki _meta'dan doldurulur ve adın yanında gösterilir.
+ */
+function parseModels(res, usage = new Map()) {
+  for (const m of res?.models?.availableModels || []) {
+    const u = m?._meta?.copilotUsage;
+    if (m?.modelId && typeof u === 'string' && u) usage.set(m.modelId, u);
+  }
+  const item = (id, name, description) => ({ value: id, name: usage.has(id) && !String(name || id).includes(usage.get(id)) ? `${name || id} · ${usage.get(id)}` : name || id, description: description || '' });
+  // Copilot aynı modeli iki kez bildirebilir (1.0.129: yalnızca "Auto" sunulan hesapta iki "auto")
+  const tek = (list) => list.filter((m, i) => list.findIndex((x) => x.value === m.value) === i);
+  // Bağlam penceresi seçeneğinin kimliğinde "model" geçse de model listesi sayılmaz
+  const isContext = (o) => /context/i.test(`${o.category || ''} ${o.id || ''}`);
+  const opt = (res?.configOptions || []).find((o) => !isContext(o) && (o.category === 'model' || /model/i.test(o.id || '')) && Array.isArray(o.options));
+  if (opt) {
+    const flat = opt.options.flatMap((o) => (Array.isArray(o.options) ? o.options : [o]));
+    return { configId: opt.id, models: tek(flat.filter((o) => o.value).map((o) => item(o.value, o.name, o.description))), current: opt.currentValue || '' };
+  }
+  if (!Array.isArray(res?.models?.availableModels)) return null;
+  return { configId: null, models: tek(res.models.availableModels.filter((m) => m.modelId).map((m) => item(m.modelId, m.name, m.description))), current: res.models.currentModelId || '' };
+}
+
+// ---------- Ayarlar > GitHub Copilot: hesabın kullanabildiği modeller ----------
+// Liste yalnızca oturum cevabında gelir: kısa ömürlü bir Copilot süreci boş bir oturum açar, listeyi okur ve kapanır. Hiçbir
+// istem gönderilmez (kredi harcanmaz), oturum Atölye'nin listesine girmez.
+const MODELS_TTL_MS = 10 * 60_000;
+const MODELS_TIMEOUT_MS = 120_000; // yeni kurulan ya da güncellenen Copilot ilk açılışta önbelleğini indirir (~60 sn görüldü)
+let modelsCache = null; // { at, value }
+let modelsPending = null; // süren okuma; hesap değişince bırakılır, sonucu saklanmaz
+const forgetModels = () => { modelsCache = null; modelsPending = null; };
+
+export function listModels({ force = false } = {}) {
+  if (modelsPending) return modelsPending;
+  if (!force && modelsCache && Date.now() - modelsCache.at < MODELS_TTL_MS) return Promise.resolve(modelsCache.value);
+  const mine = readModelList().then((value) => {
+    if (modelsPending === mine) modelsCache = { at: Date.now(), value };
+    return value;
+  }).finally(() => { if (modelsPending === mine) modelsPending = null; });
+  modelsPending = mine;
+  return mine;
+}
+
+async function readModelList() {
+  const cwd = os.tmpdir(); // kullanıcının klasörlerinden biri değil: proje yönergeleri ve MCP sunucuları yüklenmesin
+  const child = spawnCopilot(['--acp', '--stdio'], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: withLocalDirect(copilotEnv()) });
+  const conn = new AcpConnection(child, {
+    onRequest: () => { throw Object.assign(new Error('Method not found'), { code: -32601 }); },
+    onNotification: () => {},
+  });
+  let timer;
+  try {
+    const read = (async () => {
+      await conn.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'atolye', version: '2' } });
+      return parseModels(await conn.request('session/new', { cwd, mcpServers: [] }));
+    })();
+    const list = await Promise.race([read, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), MODELS_TIMEOUT_MS); })]);
+    if (!list?.models.length) throw Object.assign(new Error('Copilot model listesi göndermedi'), { code: 'no-models' });
+    console.log(`[copilot] model listesi okundu (${list.models.length} model)`);
+    return list.models;
+  } finally {
+    clearTimeout(timer);
+    conn.close();
+  }
+}
+
+/** Model listesi hatasının arayüzdeki karşılığı: { error, login } */
+export const modelListError = (err, lang) => ({ error: err?.code === 'no-models' ? msg(lang, 'Copilot model listesi göndermedi') : friendlyError(err, lang), login: needsLogin(err) });
+
+/**
+ * Kayıtlı model yazısının listedeki karşılığı. Ayar eskiden elle yazılıyordu: kimlik yerine görünen ad da
+ * ("Claude Opus 5.5") olabilir; büyük harf, boşluk ve addaki kredi çarpanı fark etmez.
+ */
+export function findModel(models, want) {
+  const key = (s) => String(s || '').split(' · ')[0].trim().toLowerCase().replace(/[\s_-]+/g, '-');
+  const k = key(want);
+  if (!k) return null;
+  return (models.find((m) => key(m.value) === k) || models.find((m) => key(m.name) === k))?.value || null;
+}
+
+/**
  * Yeni Copilot oturumunun varsayılan modeli: listedeki en güncel GPT modeli (mini/nano ve kodlamaya özel "codex"
  * sürümleri yalnızca başka GPT yoksa). ATOLYE_COPILOT_MODEL: belirli bir model kimliği ya da "copilot" (Copilot'un
  * kendi varsayılanı). GPT yoksa null döner ve Copilot'un seçtiği model kalır.
@@ -1290,7 +1360,7 @@ export function defaultModel(models, env = process.env) {
   const ids = (models || []).map((m) => m.value).filter(Boolean);
   const want = String(env.ATOLYE_COPILOT_MODEL || '').trim();
   if (/^(copilot|default|varsayılan)$/i.test(want)) return null;
-  if (want) return ids.find((id) => id.toLowerCase() === want.toLowerCase()) || null;
+  if (want) return findModel(models, want);
   const gpt = ids.filter((id) => /^gpt[-_]?\d/i.test(id));
   if (!gpt.length) return null;
   const version = (id) => (id.match(/^gpt[-_]?(\d+(?:\.\d+)*)/i)?.[1] || '0').split('.').map(Number);
@@ -1396,7 +1466,7 @@ export function startLogin() {
     if (exit === 0 && !mine.error) mine.status = 'done';
     else { mine.status = 'failed'; mine.error = mine.error || mine.output.trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 300) || `exit ${exit}`; }
     console.log(`[copilot] giriş: ${mine.status}${mine.error ? ` (${mine.error})` : ''}`);
-    if (mine.status === 'done') detectCache = null;
+    if (mine.status === 'done') { detectCache = null; forgetModels(); }
   });
   return publicLogin();
 }

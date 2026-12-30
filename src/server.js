@@ -31,7 +31,7 @@ import { sessionChanges } from './motor/noktalar.js';
 import { SessionManager } from './manager.js';
 import { StateStore } from './store.js';
 import { getSpend } from './spend.js';
-import { detectCopilot, startLogin, loginStatus, cancelLogin, startInstall, installStatus } from './copilot.js';
+import { detectCopilot, findModel, listModels, modelListError, startLogin, loginStatus, cancelLogin, startInstall, installStatus } from './copilot.js';
 import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js';
 import { cleanFlow, createFlowRunner, flowProblem, isWait, MAX_FLOWS } from './akis.js';
 import { flowDraft, flowRevise } from './akis-taslak.js';
@@ -941,6 +941,18 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   // Copilot kalan kotası: Copilot CLI'ın yerel önbelleğinden okunur (bkz. copilot-quota.js)
   app.get('/api/copilot/quota', wrap(async (_req, res) => res.json(copilotQuota())));
+
+  // Bağlı GitHub hesabının modelleri (Ayarlar > GitHub Copilot). selected: kayıtlı ayarın listedeki karşılığı
+  app.get('/api/copilot/models', wrap(async (req, res) => {
+    const saved = settings.copilotStatus().defaultModel;
+    try {
+      const models = await listModels({ force: req.query.refresh === '1' });
+      res.json({ ok: true, models, saved, selected: findModel(models, saved) });
+    } catch (err) {
+      console.warn(`[copilot] model listesi okunamadı: ${String(err?.message || err).slice(0, 200)}`);
+      res.json({ ok: false, ...modelListError(err, normalizeLang(req.query.lang)) });
+    }
+  }));
 
   // Copilot CLI'ı arayüzden kurma (kullanıcı onayıyla): durum 'running' → 'done' / 'failed'
   app.get('/api/copilot/install', wrap(async (_req, res) => res.json(installStatus())));

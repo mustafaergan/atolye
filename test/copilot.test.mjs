@@ -503,7 +503,39 @@ test('varsayılan model: en güncel GPT seçilir; mini/codex yalnızca başka GP
     assert.equal(defaultModel(m('claude-sonnet-5.5', 'gpt-5'), { ATOLYE_COPILOT_MODEL: 'Claude-Sonnet-5.5' }), 'claude-sonnet-5.5');
     assert.equal(defaultModel(m('gpt-5'), { ATOLYE_COPILOT_MODEL: 'olmayan' }), null);
     assert.equal(defaultModel([], {}), null);
+    // Eskiden elle yazılan görünen ad da doğru modele eşlenir
+    const named = [{ value: 'gpt-5', name: 'GPT-5' }, { value: 'claude-opus-5.5', name: 'Claude Opus 5.5 · 3x' }, { value: 'x-1', name: 'Özel Model' }];
+    assert.equal(defaultModel(named, { ATOLYE_COPILOT_MODEL: 'Claude Opus 5.5' }), 'claude-opus-5.5');
+    assert.equal(defaultModel(named, { ATOLYE_COPILOT_MODEL: 'özel model' }), 'x-1');
+    assert.equal(defaultModel(named, { ATOLYE_COPILOT_MODEL: 'Claude Opus' }), null, 'yarım ad tahmin edilmez');
   });
+});
+
+test('model listesi bağlı hesaptan okunur, saklanır; yenilenince ve hesap değişince yeniden okunur', async () => {
+  const { listModels, modelListError, startLogin, loginStatus } = await import('../src/copilot.js');
+  const saved = process.env.FAKE_EXTRA_MODELS;
+  const extra = (id) => { process.env.FAKE_EXTRA_MODELS = JSON.stringify([{ modelId: id, name: id.toUpperCase() }, { modelId: id, name: 'yinelenen' }]); };
+  const last = async (o) => (await listModels(o)).at(-1).value;
+  try {
+    extra('gpt-5');
+    const [a, b] = await Promise.all([listModels({ force: true }), listModels()]);
+    assert.equal(a, b, 'aynı anda tek okuma');
+    assert.deepEqual(a.map((m) => [m.value, m.name]), [['sahte-hizli', 'Sahte Hızlı · 0.33x'], ['sahte-guclu', 'Sahte Güçlü'], ['gpt-5', 'GPT-5']]);
+    extra('gpt-6');
+    assert.equal(await last(), 'gpt-5', 'saklanan liste');
+    assert.equal(await last({ force: true }), 'gpt-6');
+    extra('gpt-7');
+    startLogin();
+    await until(() => loginStatus().status === 'done');
+    assert.equal(await last(), 'gpt-7', 'yeni hesabın listesi');
+  } finally {
+    if (saved === undefined) delete process.env.FAKE_EXTRA_MODELS; else process.env.FAKE_EXTRA_MODELS = saved;
+  }
+  const cli = process.env.COPILOT_CLI_PATH;
+  process.env.COPILOT_CLI_PATH = path.join(os.tmpdir(), 'atolye-olmayan-copilot.mjs');
+  try { await assert.rejects(listModels({ force: true })); } finally { process.env.COPILOT_CLI_PATH = cli; }
+  assert.equal(modelListError(new Error('Authentication required'), 'tr').login, true);
+  assert.equal(modelListError(Object.assign(new Error('x'), { code: 'no-models' }), 'en').error, 'Copilot did not send a model list');
 });
 
 test('yeni Copilot oturumu GPT ile açılır; kullanıcının seçtiği model ve yüklenen oturum değişmez', async () => {

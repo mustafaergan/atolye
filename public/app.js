@@ -4419,7 +4419,7 @@ function copilotGirisBaslat() {
   dom.messages.querySelectorAll('.login-card:not(.install-card)').forEach((c) => c.remove());
   const flow = copilotLoginFlow({
     doneText: () => T('Giriş yapıldı. Yeni açılan oturumlarda geçerli olur.'),
-    onDone: () => {},
+    onDone: () => copilotModelCek(true), // başka hesabın modelleri farklı olabilir
     onCancel: () => { copilotKur.giris = null; copilotKurCiz(); },
   });
   copilotKur.giris = flow.body;
@@ -4433,7 +4433,7 @@ async function copilotKurDurum(st) {
   } else {
     clearInterval(copilotKur.poll);
     copilotKur.poll = null;
-    if (st.status === 'done') { store.del(INSTALL_DISMISS); await loadEngines(true); }
+    if (st.status === 'done') { store.del(INSTALL_DISMISS); await loadEngines(true); copilotModelCek(true); }
   }
   copilotKurCiz();
 }
@@ -4446,8 +4446,49 @@ async function copilotKurBaslat() {
   try { await copilotKurDurum(await copilotKurIste('POST')); } catch (err) { await copilotKurDurum({ status: 'failed', error: String(err.message || err) }); }
 }
 
+// Yeni oturumların varsayılan modeli: elle yazılmaz, bağlı hesabın modelleri Copilot'tan okunur (sunucu: listModels). Okuma
+// birkaç saniye sürer; bu sırada yalnızca bu alan yeniden çizilir. secim: henüz kaydedilmemiş seçim (null: dokunulmadı).
+const copilotModel = { list: null, saved: '', selected: null, loading: false, error: '', secim: null, istek: 0, box: null };
+async function copilotModelCek(refresh = false) {
+  const istek = ++copilotModel.istek;
+  Object.assign(copilotModel, { loading: true, error: '' });
+  copilotModelCiz();
+  const r = await fetch(`/api/copilot/models?lang=${getLang()}${refresh ? '&refresh=1' : ''}`).then((x) => x.json()).catch((err) => ({ ok: false, error: String(err.message || err) }));
+  if (istek !== copilotModel.istek) return; // bu sırada yenisi istendi (ör. hesap değişti)
+  Object.assign(copilotModel, r.ok ? { list: r.models, saved: r.saved, selected: r.selected } : { list: null, error: r.error || '?' }, { loading: false });
+  copilotModelCiz();
+}
+/** Kayıtlı ayarın listedeki değeri: '' en yeni GPT, 'copilot' Copilot'un varsayılanı, yoksa model kimliği */
+function copilotModelKayitli() {
+  const kayit = settingsUi.data?.copilot?.defaultModel || '';
+  if (/^(copilot|default|varsayılan)$/i.test(kayit)) return 'copilot';
+  return (copilotModel.saved === kayit && copilotModel.selected) || kayit;
+}
+function copilotModelCiz() {
+  const m = copilotModel;
+  if (!m.box) return;
+  const deger = m.secim ?? copilotModelKayitli();
+  const secenekler = [['', T('En yeni GPT modeli (önerilen)')], ['copilot', T('Copilot\'un kendi varsayılanı')], ...(m.list || []).map((x) => [x.value, x.name])];
+  // Kayıtlı model listede yoksa seçim sessizce değişmez; geçersiz olduğu ancak liste okunduysa söylenir
+  const yok = !secenekler.some(([v]) => v === deger);
+  if (yok) secenekler.push([deger, m.list ? T('{name} (bu hesapta yok)', { name: deger }) : deger]);
+  const s = el('select', { class: 'links-select', onchange: () => { m.secim = s.value; copilotModelCiz(); } }, secenekler.map(([v, t]) => el('option', { value: v, text: t })));
+  s.value = deger;
+  const available = state.engines.copilot?.available;
+  m.box.replaceChildren(...[
+    sField(T('Yeni oturumların varsayılan modeli'), s, m.list ? T('GitHub hesabınızın kullanabildiği modeller Copilot\'tan okunur.') : ''),
+    m.loading && el('div', { class: 'links-result' }, el('span', { class: 'btn-spin' }), T('Modeller Copilot\'tan alınıyor…')),
+    !m.loading && !available && sNote(T('Modeller, Copilot CLI kurulup GitHub\'a giriş yapılınca listelenir.')),
+    !m.loading && available && m.error && sNote(T('Modeller alınamadı: {error}', { error: m.error }), 'err'),
+    !m.loading && m.list && yok && sNote(T('Kayıtlı model bu hesabın listesinde yok; yeni oturumlar Copilot\'un kendi varsayılanıyla açılır. Listeden bir model seçin.'), 'err'),
+    !m.loading && available && el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn small', text: T('Modelleri yenile'), onclick: () => copilotModelCek(true) })),
+  ].filter(Boolean));
+}
+
 function settingsCopilot() {
-  const model = sInput(settingsUi.data.copilot?.defaultModel, { placeholder: 'gpt-5' });
+  copilotModel.box = el('div', { class: 'copilot-kur' });
+  copilotModelCiz();
+  if (state.engines.copilot?.available && !copilotModel.list && !copilotModel.loading && !copilotModel.error) copilotModelCek();
   copilotKur.box = el('div', { class: 'copilot-kur' });
   copilotKurCiz();
   // Kurulum başka yerden (sohbetteki kart, başka sekme) başlatılmış ve sürüyorsa kaldığı yerden gösterilir
@@ -4456,10 +4497,10 @@ function settingsCopilot() {
   if (state.engines.copilot?.available && !copilotKur.giris) fetch('/api/copilot/login').then((r) => r.json()).then((st) => { if (!copilotKur.giris && ['starting', 'waiting'].includes(st.status)) copilotGirisBaslat(); }).catch(() => {});
   return [
     copilotKur.box,
-    sField(T('Yeni oturumların varsayılan modeli'), model, T('Boş bırakırsanız en yeni GPT modeli seçilir. "copilot" yazarsanız Copilot\'un kendi varsayılanı kullanılır.')),
+    copilotModel.box,
     el('div', { class: 'links-actions' }, el('button', { type: 'button', class: 'btn primary', text: T('Kaydet'), onclick: async () => {
-      const r = await sCall('/api/settings/copilot', { model: model.value });
-      if (r.status) settingsUi.data.copilot = r.status;
+      const r = await sCall('/api/settings/copilot', { model: copilotModel.secim ?? copilotModelKayitli() });
+      if (r.status) { settingsUi.data.copilot = r.status; copilotModel.secim = null; }
       setNote(r.ok ? T('Kaydedildi. Yeni açılan oturumlarda geçerli olur.') : r.error, r.ok ? 'ok' : 'err');
     } })),
   ];
@@ -5677,6 +5718,7 @@ async function openSettings(tab) {
   settingsUi.usage = null;
   if (!yedekUi.bekleme) Object.assign(yedekUi, { durum: null, boyut: null }); // yedek durumu her açılışta sunucudan okunur
   settingsUi.motorlar = null; // motor listesi her açılışta sunucudan okunur
+  Object.assign(copilotModel, { list: null, error: '', secim: null }); // model listesi de (sunucu saklar; hesap değiştiyse yenisi gelir)
   settingsUi.mcp = null; // MCP sunucuları da
   settingsUi.mcpDraft = null;
   Object.assign(proxyUi, { status: null, result: null }); // proxy ayarı da
