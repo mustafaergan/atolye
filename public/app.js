@@ -3734,6 +3734,8 @@ function settingsOrkestra() {
     !opts.length ? sNote(T('Önce bir motor ekleyin: GitHub Copilot, yerel bir model (Ayarlar > Yerel LLM) ya da başka bir motor (Ayarlar > Motorlar).'), 'warn')
       : d.sorun ? sorunNotu()
         : sNote(T('Bu yapı hazır: master {master}, {n} işçi.', { master: d.master.name, n: d.isciler.length }), 'ok'),
+    // Engel değil, bilgi: yerel işçinin raporu yerel olmayan master'a gidecek
+    opts.length && !d.sorun && d.bilgi ? sNote(d.bilgi, 'warn') : null,
     opts.length ? bolum(T('Hızlı kurulum'), ...orkestraHizli(a, kaydet, opts, o.yapilar.length < o.enCok ? (ayar) => yapiIslem({ islem: 'ekle', ayar }) : null)) : null,
     bolum(T('Master'),
       sField(T('İşi planlayan ve sonuçları denetleyen motor'), secim(a.master, masterlar, (v) => kaydet({ master: v, masterModel: '' })),
@@ -3761,7 +3763,7 @@ function settingsOrkestra() {
       sField(T('En çok tur'), secim(a.tur, sayilar(5), (v) => kaydet({ tur: Number(v) })), T('Master sonuçları denetledikten sonra eksikler için yeni tur açabilir. İlk turdan sonrakiler, bir kuralınız istemedikçe onay beklemez.')),
       sField(T('Tur başına en çok alt görev'), secim(a.gorev, sayilar(6), (v) => kaydet({ gorev: Number(v) })),
         T('Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master\'a da bir istek gönderir.'))),
-    sNote(T('Okuyan (Ask) alt görevler aynı anda çalışır; dosya değiştirenler sırayla. Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıksa yerel işçinin çıktısı buluta çıkmasın diye master\'ın da yerel olması gerekir; yerel işçinin çıktısı, onu bekleyen yerel olmayan işçiye de verilmez.')),
+    sNote(T('Okuyan (Ask) alt görevler aynı anda çalışır; dosya değiştirenler sırayla. Yalnızca yerel modele okutulan bağlantıları (Outlook, Teams, Tempo, veritabanı) orkestrasyonda da yalnızca yerel işçi okur; raporu master\'a ve master\'la aynı motordaki işçilere verilir, başka bir yerel olmayan motordaki işçiye verilmez.')),
     // Düğme kapalıysa nedeni hemen üstünde yazar: sayfanın başına dönmek gerekmesin
     opts.length && d.sorun ? sorunNotu() : null,
     el('div', { class: 'links-actions' },
@@ -3903,6 +3905,7 @@ function orkestraHizli(a, kaydet, opts, yeniYapi) {
       t.atilan ? sNote(T('Tarifteki {n} kural kullanılamadı (işçisi ekipte yok ya da eksik yazılmış); kurduktan sonra aşağıdan ekleyebilirsiniz.', { n: t.atilan }), 'warn') : null,
       t.durum.sorun && t.durum.mesaj ? el('div', { class: 'links-result err ork-sorun' }, el('b', { text: T('Bu yapıyla oturum açılamaz') }), el('span', { text: t.durum.mesaj }),
         t.durum.cozumler?.length ? el('ul', {}, ...t.durum.cozumler.map((c) => el('li', { text: c }))) : null) : null,
+      !t.durum.sorun && t.durum.bilgi ? sNote(t.durum.bilgi, 'warn') : null,
       el('small', { class: 'orkestra-hint', text: kurulu
         ? T('"Bu yapıyı kur" seçili yapının master\'ını, işçilerini, plan tasarımını, sınırlarını ve kurallarını bu yapıyla değiştirir. Seçili yapıya dokunmadan denemek için yeni yapı olarak ekleyin.')
         : T('Kurunca master, işçiler, plan tasarımı, sınırlar ve kurallar bu yapıyla değişir; sonra aşağıdan dilediğiniz gibi düzenlersiniz.') }),
@@ -4190,6 +4193,8 @@ function renderOrkestraCard(ev, duzenle = false) {
     el('small', { class: 'orkestra-hint', text: ev.tur > 1
       ? T('Bu turun planı, bir kuralınız istediği için onayınızı bekliyor. Onaylayınca {n} alt görev işçilerde başlar.', { n: plan.tasks.length })
       : T('Onaylayınca {n} alt görev işçilerde başlar; siz onaylamadan hiçbir şey çalışmaz. Master sonuçları denetler ve gerekirse en çok {max} tura kadar kendisi yeni tur açar.', { n: plan.tasks.length, max: ev.enCok }) }),
+    ev.yerelVeri && plan.tasks.some((t) => String(t.motor || '').startsWith('yerel:'))
+      ? el('small', { class: 'orkestra-hint warn', text: T('Yerel işçinin raporu master\'a gider; master yerel olmadığı için yalnızca yerel modele okutulan bağlantılardan okuyup rapora yazdığı veri bu bilgisayarın dışına çıkar.') }) : null,
     yazarlar && NO_ASK_MODES.includes(state.agentMode) ? el('small', { class: 'orkestra-hint warn', text: T('Agent alt görevleri bu oturumda seçili izin moduyla (İzinleri atla) çalışır: dosya ve komut işlemleri size sorulmadan yapılır.') }) : null,
     el('div', { class: 'orkestra-dugmeler' },
       el('button', { class: 'btn primary', type: 'button', text: T('Onayla ve başlat'), onclick: (e) => { e.target.disabled = true; yanit('/api/orkestra/onay', duzenle ? { plan } : {}); } }),

@@ -36,7 +36,7 @@ import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js'
 import { cleanFlow, createFlowRunner, flowProblem, isWait, MAX_FLOWS } from './akis.js';
 import { flowDraft, flowRevise } from './akis-taslak.js';
 import { createSplitRunner, splitDraft } from './bolme.js';
-import { cozumle, createOrchestrator, isciModeli, sorunAciklamasi, yapiOf, YAPI_EN_COK } from './orkestra.js';
+import { ciktiPaylasilir, cozumle, createOrchestrator, isciModeli, sorunAciklamasi, yapiOf, yerelVeriBilgisi, YAPI_EN_COK } from './orkestra.js';
 import { hazirYapilar, orkestraTaslak, ornekPlan } from './orkestra-taslak.js';
 import { LOCAL_ONLY_SERVICES, localOnlyLinks } from './atlassian.js';
 import * as apiler from './api-baglantilari.js';
@@ -199,8 +199,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
 
   // Alt ajanlara bölme (bkz. bolme.js): alt görevler aynı anda, her biri kendi oturumunda çalışır; bitince sonuçlar ana
   // oturuma gönderilir. Her alt görev başlamadan önce motoru ve klasörü denetlenir.
-  // Yalnızca yerel oturumlara sunulan bir bağlantı (Outlook, Teams, veritabanı…) açık mı: o veri buluta çıkmamalı
-  // Adlarıyla: orkestrasyon bu yüzden çalışamıyorsa kullanıcıya hangi bağlantının engel olduğu söylenir
+  // Yalnızca yerel oturumlara sunulan bağlantılardan (Outlook, Teams, veritabanı…) açık olanlar, adlarıyla:
+  // orkestrasyonda yerel işçinin raporu yerel olmayan master'a gidecekse kullanıcıya hangi bağlantının verisi olduğu söylenir
   const YEREL_BAGLANTI_ADI = { outlook: 'Outlook', teams: 'Teams', tempo: 'Tempo', oracle: 'Oracle', postgres: 'PostgreSQL', mongodb: 'MongoDB', redis: 'Redis', kafka: 'Kafka', couchbase: 'Couchbase', sap: 'SAP' };
   const yerelVeriBaglantilari = () => {
     const hizmetler = integrations.status().services;
@@ -217,7 +217,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     // Orkestrasyon alt görevi işçisinin güncel modeliyle açılır (model sonradan düzeltildiyse yeniden deneme onu kullanır)
     modelOf: (task, run) => isciModeli(task, run, yapiOf(store.orkestralar(), run.orkestra?.yapi || '')),
     // Aşamalı turda bekleyen alt görev, beklediğinin çıktısını alır: yerel modelin çıktısı yerel olmayan modele verilmez
-    canShare: (from, to) => !(yerelVeriAcik() && from.engine === 'yerel' && to.engine !== 'yerel'),
+    // (orkestrasyonda master'ın motoru hariç: master o çıktıyı zaten alır)
+    canShare: (from, to, run) => ciktiPaylasilir(from, to, run, yerelVeriAcik()),
     canRun: async (task, run) => {
       if (samePath(run.cwd, GENERAL_DIR)) await fs.mkdir(GENERAL_DIR, { recursive: true });
       if (!(await fs.stat(run.cwd).catch(() => null))?.isDirectory()) return msg(run.lang, 'Klasör bulunamadı: {dir}', { dir: run.cwd });
@@ -256,7 +257,7 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
   // Bir yapının (kayıtlı olan ya da taslak) bu bilgisayardaki motorlarla durumu; lang verilirse sorunun açıklamasıyla
   const orkestraDurumuOf = (ayar, lang) => {
     const d = cozumle(ayar, orkestraMotorlari(), { yerelVeri: yerelVeriBaglantilari() });
-    return lang ? { ...d, ...sorunAciklamasi(d, (s, p) => msg(lang, s, p)) } : d;
+    return lang ? { ...d, ...sorunAciklamasi(d, (s, p) => msg(lang, s, p)), bilgi: yerelVeriBilgisi(d, (s, p) => msg(lang, s, p)) } : d;
   };
   // Kimliği verilen yapı; kimlik yoksa ya da yapı silinmişse varsayılan yapı
   const orkestraYapisi = (id) => yapiOf(store.orkestralar(), id);

@@ -745,7 +745,9 @@ Bağlandıktan sonra yeni açılan oturumlarda şunlar sorulabilir: "bana atanm�
     her durumda salt okunur kalır; PostgreSQL bağlantısında değişiklik yoktur. Canlı (üretim) veritabanında açmayın.
     Veritabanları, Outlook ve Teams gibi **yalnızca yerel LLM oturumlarında** (bütün modlarda) sunulur: sorgu sonuçları canlı
     veri ve kişisel bilgi içerebileceği için yalnızca yerel modele okutulur; Claude Code ve Copilot oturumlarında veritabanı
-    araçları yoktur, "veri getir" de yalnızca yerel oturumda veritabanından okur.
+    araçları yoktur, "veri getir" de yalnızca yerel oturumda veritabanından okur. Orkestrasyonda bu bağlantıları yine
+    yalnızca yerel işçi okur, ama raporu master'a gider: master yerel değilse rapordaki veri bilgisayarın dışına çıkar
+    (bkz. Orkestrasyon).
   - **MongoDB, Redis, Kafka, Couchbase** ve **SAP** (OData): veritabanları gibi **yalnızca yerel LLM oturumlarında** (bütün
     modlarda) ve yalnızca okuma. MongoDB'de `$out`, `$merge` ve JavaScript işleçleri reddedilir. Redis'te serbest komut
     yoktur. Kafka'da ileti yazılmaz, konum (offset) kaydedilmez; adres `sunucu:9092,sunucu2:9092`, TLS için başına
@@ -1015,8 +1017,7 @@ eder.
 Motor seçicide her yapı için bir **Orkestrasyon** satırı çıkar. Yapı yarımsa "…: kur…", çalışamıyorsa "…: düzelt…"
 yazar ve tıklayınca ayar bölümünü o yapıyla açar. Çalışamayan yapıda neden, **neyin eksik ya da engel olduğu adıyla**
 ve nasıl düzeleceğiyle birlikte hem bölümün başında hem de kapalı duran "yeni oturum aç" düğmesinin hemen üstünde
-yazar (ör. hangi motorun artık olmadığı; yalnızca yerel modele okutulan hangi bağlantının açık olduğu, hangi işçinin
-yerel olduğu). Bölümün başlığındaki rozet de üç durumu ayırır: Kurulu, Kurulmadı, Çalışamıyor. Yapı hazırken satıra
+yazar (ör. hangi motorun artık olmadığı, onun master mı işçi mi olduğu). Bölümün başlığındaki rozet de üç durumu ayırır: Kurulu, Kurulmadı, Çalışamıyor. Yapı hazırken satıra
 tıklayınca master motorda (seçtiğiniz modelle) yeni bir oturum açılır. Bu oturumda yazdıklarınız master'a gider:
 
 - Küçük bir soruyu ya da işi master kendisi cevaplar.
@@ -1061,10 +1062,17 @@ seçilmemiş, sözcüğü yazılmamış) saklanır ama uygulanmaz. Kural listesi
 bir plana etkisini hiçbir şey çalıştırmadan gösterir ve kuralı değiştirdikçe yenilenir; **Şema** kurduğunuz yapıyı
 (siz → master → plan → işçiler, kurallar numaralı rozetlerle) çizer.
 
-Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master'a da bir istek gönderir. Yalnızca yerel
-modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıkken yerel bir işçi seçiliyse master'ın da yerel
-olması gerekir: işçinin çıktısı master'a gittiği için, aksi hâlde o veri buluta çıkardı. Aynı nedenle yerel işçinin
-çıktısı, onu bekleyen yerel olmayan işçiye de verilmez. İşçinin seçili modeli motorunda artık yoksa alt görev başka
+Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur master'a da bir istek gönderir.
+
+**Yalnızca yerel modele okutulan bağlantılar** (Outlook, Teams, Tempo, veritabanı) orkestrasyonda da yalnızca yerel
+işçiye sunulur: postayı ya da veritabanını o okur. İşçinin raporu master'a gider; master yerel değilse işçinin rapora
+yazdığı veri bu bilgisayarın dışına çıkar. Atölye bunu engellemez, ama gizlemez de: böyle bir yapıda Ayarlar >
+Orkestrasyon hangi bağlantının, hangi işçinin ve hangi master'ın söz konusu olduğunu yazar; plan kartı da yerel işçiye
+iş verilmişse hatırlatır. Verinin bilgisayarda kalmasını istiyorsanız master olarak yerel bir model seçin. Yerel
+işçinin çıktısı, onu bekleyen işçiye ancak o işçi master'la aynı motordaysa verilir (master o çıktıyı zaten alır);
+başka bir yerel olmayan motordaki işçiye verilmez.
+
+İşçinin seçili modeli motorunda artık yoksa alt görev başka
 bir modelle sessizce çalışmaz: hata verir ve hangi modelin bulunamadığını, motorun hangilerini sunduğunu söyler;
 Ayarlar'da işçinin modelini düzeltip şeritten yeniden denediğinizde alt görev yeni modelle açılır. Atölye kapanırsa onay bekleyen
 plan düşer (isteği yeniden gönderin); süren tur, bölmelerdeki gibi şeritten yeniden denenir. Ayarlar > Kişisel'de yeni

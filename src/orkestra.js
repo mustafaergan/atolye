@@ -26,9 +26,11 @@
 // Kurallar master'a bildirilir, ama uygulayan Atölye'dir: master planı yazdıktan sonra kurallar sırayla plana işlenir
 // (kurallariUygula), yani modelin kurala uyup uymamasına bağlı değildir. Neyin değiştiği plan kartında gösterilir.
 //
-// Yerel veri: yalnızca yerel oturumlarda sunulan bağlantılar (Outlook, Teams, veritabanları…) açıkken yerel bir işçinin
-// çıktısı master'a gider. Master yerel değilse bu veri buluta çıkar; böyle bir kurulumla orkestrasyon başlamaz. Yerel bir
-// işçinin çıktısı, onu bekleyen yerel olmayan bir işçiye de verilmez (bkz. server.js, bölme yürütücüsünün canShare'i).
+// Yerel veri: yalnızca yerel oturumlarda sunulan bağlantıları (Outlook, Teams, veritabanları…) orkestrasyonda da yalnızca
+// yerel işçi okur. İşçinin raporu master'a gider; master yerel değilse rapora yazılan veri bu bilgisayarın dışına çıkar.
+// Bu engellenmez (kullanıcı kararı, 2026-12-30: yapıyı kuran bunu bilerek kurar), ama gizlenmez de: durumda `yerelVeri`
+// olarak bildirilir, Ayarlar'da ve plan kartında yazılır (bkz. yerelVeriBilgisi). Yerel bir işçinin çıktısı, onu bekleyen
+// işçiye ancak o işçi master'la aynı motordaysa verilir; başka bir yerel olmayan motora verilmez (bkz. ciktiPaylasilir).
 //
 // Model: master'ın ve her işçinin motoruyla birlikte modeli de seçilir (boş: motorun kendi varsayılanı). Aynı motor,
 // modelleri farklıysa birden çok kez işçi olabilir (ör. biri yazar, öbürü denetler); bu yüzden işçinin motordan ayrı bir
@@ -169,8 +171,10 @@ export const motorOf = (key) => {
  * yerel oturumlara sunulan açık bağlantıların adları (boş dizi: yok; adlar bilinmiyorsa true da verilebilir). Dönen:
  * { kurulu, sorun, ayrinti, eksik, master, isciler, tur, gorev, asamali, kurallar }. master: { key, engine, local, motor,
  * model, name, var }; işçide ayrıca key işçinin kimliğidir (motoru `motor` alanında). name modelle birlikte yazılır
- * ("GitHub Copilot · gpt-5"). sorun: '' (çalışabilir) | 'kurulmadi' | 'eksik-motor' | 'yerel-veri'; ayrinti: sorunun
- * neden çıktığı (bkz. sorunAciklamasi). Her kuralda `eksik`: kuralın uygulanmasına engel olan şey (bkz. kuralEksigi).
+ * ("GitHub Copilot · gpt-5"). sorun: '' (çalışabilir) | 'kurulmadi' | 'eksik-motor'; ayrinti: sorunun neden çıktığı
+ * (bkz. sorunAciklamasi). yerelVeri: yapı çalışabilir, ama yerel işçinin o bağlantılardan okuyup rapora yazdığı veri yerel
+ * olmayan master'a gidecekse { baglantilar, isciler, master } (adlarıyla), yoksa null: engel değil, kullanıcıya bilgidir
+ * (bkz. yerelVeriBilgisi). Her kuralda `eksik`: kuralın uygulanmasına engel olan şey (bkz. kuralEksigi).
  */
 export function cozumle(ayar, motorlar = [], { yerelVeri = false } = {}) {
   const a = normalizeOrkestra(ayar);
@@ -183,19 +187,18 @@ export function cozumle(ayar, motorlar = [], { yerelVeri = false } = {}) {
   const baglantilar = Array.isArray(yerelVeri) ? yerelVeri.filter((x) => typeof x === 'string' && x) : [];
   const veriAcik = Array.isArray(yerelVeri) ? yerelVeri.length > 0 : Boolean(yerelVeri);
   const yereller = isciler.filter((i) => i.engine === 'yerel');
-  const sorun = !kurulu ? 'kurulmadi' : yok.length ? 'eksik-motor'
-    : veriAcik && master.engine !== 'yerel' && yereller.length ? 'yerel-veri' : '';
+  const sorun = !kurulu ? 'kurulmadi' : yok.length ? 'eksik-motor' : '';
   const ayrinti = sorun === 'kurulmadi' ? { master: Boolean(master), isci: isciler.length > 0 }
-    : sorun === 'eksik-motor' ? { yok: yok.map((m) => ({ ad: m.name, master: m === master })) }
-      : sorun === 'yerel-veri' ? { baglantilar, isciler: yereller.map((i) => i.name), master: master.name } : {};
+    : sorun === 'eksik-motor' ? { yok: yok.map((m) => ({ ad: m.name, master: m === master })) } : {};
+  const veri = !sorun && veriAcik && master.engine !== 'yerel' && yereller.length
+    ? { baglantilar, isciler: yereller.map((i) => i.name), master: master.name } : null;
   const kurallar = a.kurallar.map((k) => ({ ...k, eksik: kuralEksigi(k, isciler) }));
-  return { kurulu, sorun, ayrinti, eksik: yok.map((m) => m.key), master, isciler, tur: a.tur, gorev: a.gorev, asamali: a.asamali, kurallar };
+  return { kurulu, sorun, ayrinti, yerelVeri: veri, eksik: yok.map((m) => m.key), master, isciler, tur: a.tur, gorev: a.gorev, asamali: a.asamali, kurallar };
 }
 
 export const SORUN_METNI = {
   kurulmadi: 'Orkestrasyon kurulu değil. Ayarlar > Orkestrasyon bölümünden bir master ve en az bir işçi seçin.',
   'eksik-motor': 'Orkestrasyonda seçili bir motor artık yok. Ayarlar > Orkestrasyon bölümünden düzeltin.',
-  'yerel-veri': 'Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo ya da veritabanı) açık ve yerel bir işçi seçili: işçinin çıktısı master\'a gider. Master\'ı yerel bir model yapın ya da yerel işçiyi çıkarın (Ayarlar > Orkestrasyon).',
 };
 
 const doldur = (s, p) => (p ? s.replace(/\{(\w+)\}/g, (m, k) => (k in p ? String(p[k]) : m)) : s);
@@ -218,21 +221,32 @@ export function sorunAciklamasi(d, cevir = doldur) {
       cozumler: [cevir('Motoru yeniden kurun ya da ekleyin (Ayarlar > GitHub Copilot, Yerel LLM ya da Motorlar).'), cevir('Ya da bu yapıda onun yerine başka bir motor seçin.')],
     };
   }
-  if (d?.sorun === 'yerel-veri') {
-    const isciler = (a.isciler || []).join(', ');
-    const baglantilar = (a.baglantilar || []).join(', ');
-    return {
-      mesaj: baglantilar
-        ? cevir('Yalnızca yerel modele okutulan bağlantı açık: {links}. Bu yapıda yerel işçi var ({workers}), master ({master}) ise yerel değil: işçinin o bağlantıdan okuduğu veri raporuyla master\'a gider, yani bu bilgisayarın dışına çıkar. Atölye buna izin vermez.', { links: baglantilar, workers: isciler, master: a.master })
-        : cevir('Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo ya da veritabanı) açık. Bu yapıda yerel işçi var ({workers}), master ({master}) ise yerel değil: işçinin o bağlantıdan okuduğu veri raporuyla master\'a gider, yani bu bilgisayarın dışına çıkar. Atölye buna izin vermez.', { workers: isciler, master: a.master }),
-      cozumler: [
-        cevir('Master olarak yerel bir model seçin.'),
-        cevir('Ya da yerel işçiyi ({workers}) bu yapıdan çıkarın.', { workers: isciler }),
-        baglantilar ? cevir('Ya da şu bağlantıyı kapatın: {links}.', { links: baglantilar }) : cevir('Ya da o bağlantıyı kapatın (Bağlantılar).'),
-      ],
-    };
-  }
   return { mesaj: '', cozumler: [] };
+}
+
+/**
+ * Yapı çalışır, ama yerel işçinin raporu yerel olmayan master'a gidecek (cozumle().yerelVeri): kullanıcıya adlarıyla
+ * söylenen bilgi. Engel değildir; yapıyı kuran, verinin nereye gittiğini bilsin diye yazılır. Durum yoksa ''.
+ */
+export function yerelVeriBilgisi(d, cevir = doldur) {
+  const v = d?.yerelVeri;
+  if (!v) return '';
+  const p = { links: (v.baglantilar || []).join(', '), workers: (v.isciler || []).join(', '), master: v.master };
+  return p.links
+    ? cevir('Yalnızca yerel modele okutulan bağlantı açık: {links}. Bu bağlantıları yalnızca yerel işçi ({workers}) okuyabilir. İşçinin raporu master\'a ({master}) gider; master yerel olmadığı için işçinin rapora yazdığı veri bu bilgisayarın dışına çıkar. Bunu istemiyorsanız master olarak yerel bir model seçin.', p)
+    : cevir('Yalnızca yerel modele okutulan bir bağlantı (Outlook, Teams, Tempo ya da veritabanı) açık. O bağlantıyı yalnızca yerel işçi ({workers}) okuyabilir. İşçinin raporu master\'a ({master}) gider; master yerel olmadığı için işçinin rapora yazdığı veri bu bilgisayarın dışına çıkar. Bunu istemiyorsanız master olarak yerel bir model seçin.', p);
+}
+
+/**
+ * Bir alt görevin çıktısı, onu bekleyen başka bir alt görevin yapay zekâsına verilebilir mi (bölme yürütücüsünün canShare
+ * kancası). yerelVeri: yalnızca yerel modele okutulan bir bağlantı açık mı. Açıksa yerel modelin çıktısı yerel olmayan bir
+ * motora verilmez. Tek istisna orkestrasyon turunda master'ın motorudur: master o çıktıyı raporla zaten alır, aynı
+ * motordaki işçiye vermek veriyi yeni bir yere çıkarmaz.
+ */
+export function ciktiPaylasilir(from, to, run, yerelVeri) {
+  if (!yerelVeri || from?.engine !== 'yerel' || to?.engine === 'yerel') return true;
+  const ana = run?.orkestra ? run.parent : null;
+  return Boolean(ana && ana.engine === to?.engine && (ana.local || null) === (to?.local || null));
 }
 
 // ---------- Kurallar ----------
@@ -487,6 +501,8 @@ export function createOrchestrator({ manager, store, splitRunner, durum, log = c
       type: 'orkestra', asama: st.asama, tur: st.tur, enCok: d.tur, plan: onay ? planView(st.plan, d) : null, izler: onay ? st.izler || [] : [],
       // Plan kartı düzenlenirken işçi bu yapının işçilerinden seçilir
       ...(onay ? { isciler: d.isciler.map((w) => ({ key: w.key, name: w.name, yazar: w.yazar })) } : {}),
+      // Yerel işçinin raporu yerel olmayan master'a gidecek: plan kartı, yerel işçiye iş verilmişse bunu yazar
+      ...(onay && d.yerelVeri ? { yerelVeri: true } : {}),
       ...(hata ? { hata: String(hata).slice(0, 600) } : {}),
     });
   }

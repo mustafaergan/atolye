@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSplitRunner } from '../src/bolme.js';
-import { cozumle, createOrchestrator, isciModeli, kuralCumlesi, kuralEksigi, kurallariUygula, masterNote, normalizeOrkestra, normalizeOrkestralar, parsePlan, SORUN_METNI, sorunAciklamasi, yapiOf } from '../src/orkestra.js';
+import { ciktiPaylasilir, cozumle, createOrchestrator, isciModeli, kuralCumlesi, kuralEksigi, kurallariUygula, masterNote, normalizeOrkestra, normalizeOrkestralar, parsePlan, SORUN_METNI, sorunAciklamasi, yapiOf, yerelVeriBilgisi } from '../src/orkestra.js';
 import { EN, msg } from '../src/messages.js';
 import { normalizeKisisel, StateStore } from '../src/store.js';
 
@@ -79,10 +79,12 @@ test('çözümleme: kurulmadı, eksik motor ve yerel veri kuralı', () => {
   assert.deepEqual([tam.kurulu, tam.sorun, tam.master.name, tam.isciler.map((i) => [i.name, i.yazar])], [true, '', 'GitHub Copilot', [['Qwen', false], ['Codex', true]]]);
   const eksik = cozumle(AYAR, MOTORLAR.slice(0, 2));
   assert.deepEqual([eksik.sorun, eksik.eksik], ['eksik-motor', ['acp:codex']]);
-  // Yerel veri açıkken yerel işçinin çıktısı bulut master'a gidemez; master da yerelse olur
-  assert.equal(cozumle(AYAR, MOTORLAR, { yerelVeri: true }).sorun, 'yerel-veri');
-  assert.equal(cozumle({ ...AYAR, master: 'yerel:qwen' }, MOTORLAR, { yerelVeri: true }).sorun, '');
-  assert.equal(cozumle({ ...AYAR, isciler: [{ motor: 'acp:codex' }] }, MOTORLAR, { yerelVeri: true }).sorun, '');
+  // Yerel veri açıkken yerel işçinin raporu yerel olmayan master'a gider: engel değildir, durumda bilgi olarak yazar
+  const veriAcik = cozumle(AYAR, MOTORLAR, { yerelVeri: true });
+  assert.deepEqual([veriAcik.sorun, veriAcik.yerelVeri], ['', { baglantilar: [], isciler: ['Qwen'], master: 'GitHub Copilot' }]);
+  assert.equal(cozumle({ ...AYAR, master: 'yerel:qwen' }, MOTORLAR, { yerelVeri: true }).yerelVeri, null);
+  assert.equal(cozumle({ ...AYAR, isciler: [{ motor: 'acp:codex' }] }, MOTORLAR, { yerelVeri: true }).yerelVeri, null);
+  assert.equal(tam.yerelVeri, null);
   for (const metin of Object.values(SORUN_METNI)) assert.ok(EN[metin], `İngilizcesi yok: ${metin.slice(0, 40)}`);
 });
 
@@ -118,21 +120,26 @@ test('sorun açıklaması: neyin eksik ya da engel olduğu adıyla söylenir, ç
   const eksik = acikla(cozumle({ ...AYAR, master: 'acp:yok' }, MOTORLAR.slice(0, 2)));
   assert.match(eksik.mesaj, /artık kullanılamıyor: acp:yok \(master\), acp:codex \(işçi\)\./);
   assert.equal(eksik.cozumler.length, 2);
-  // Yerel veri: hangi bağlantı, hangi işçi, hangi master
+  // Yerel veri engel değildir (açıklaması boş); bilgisi hangi bağlantı, hangi işçi, hangi master olduğunu adıyla söyler
+  const bilgi = (d) => yerelVeriBilgisi(d, (s, p) => { metinler.add(s); return msg('tr', s, p); });
   const veri = cozumle(AYAR, MOTORLAR, { yerelVeri: ['Outlook', 'Teams'] });
-  assert.deepEqual([veri.sorun, veri.ayrinti], ['yerel-veri', { baglantilar: ['Outlook', 'Teams'], isciler: ['Qwen'], master: 'GitHub Copilot' }]);
-  const v = acikla(veri);
-  assert.match(v.mesaj, /bağlantı açık: Outlook, Teams\. Bu yapıda yerel işçi var \(Qwen\), master \(GitHub Copilot\) ise yerel değil/);
-  assert.deepEqual(v.cozumler, ['Master olarak yerel bir model seçin.', 'Ya da yerel işçiyi (Qwen) bu yapıdan çıkarın.', 'Ya da şu bağlantıyı kapatın: Outlook, Teams.']);
+  assert.deepEqual([veri.sorun, veri.yerelVeri], ['', { baglantilar: ['Outlook', 'Teams'], isciler: ['Qwen'], master: 'GitHub Copilot' }]);
+  assert.deepEqual(acikla(veri), { mesaj: '', cozumler: [] });
+  assert.match(bilgi(veri), /bağlantı açık: Outlook, Teams\. Bu bağlantıları yalnızca yerel işçi \(Qwen\) okuyabilir\. İşçinin raporu master'a \(GitHub Copilot\) gider; master yerel olmadığı için işçinin rapora yazdığı veri bu bilgisayarın dışına çıkar\./);
   // Bağlantının adı bilinmiyorsa (yalnızca açık olduğu biliniyorsa) genel anlatılır
-  assert.match(acikla(cozumle(AYAR, MOTORLAR, { yerelVeri: true })).mesaj, /bir bağlantı \(Outlook, Teams, Tempo ya da veritabanı\) açık/);
-  assert.equal(cozumle(AYAR, MOTORLAR, { yerelVeri: [] }).sorun, '');
+  assert.match(bilgi(cozumle(AYAR, MOTORLAR, { yerelVeri: true })), /bir bağlantı \(Outlook, Teams, Tempo ya da veritabanı\) açık/);
+  // Veri dışarı çıkmıyorsa bilgi de yoktur: bağlantı kapalı, master yerel ya da yerel işçi yok
+  assert.equal(bilgi(cozumle(AYAR, MOTORLAR, { yerelVeri: [] })), '');
+  assert.equal(bilgi(cozumle({ ...AYAR, master: 'yerel:qwen' }, MOTORLAR, { yerelVeri: ['Outlook'] })), '');
+  assert.equal(bilgi(cozumle({ ...AYAR, isciler: [{ motor: 'acp:codex' }] }, MOTORLAR, { yerelVeri: ['Outlook'] })), '');
+  // Yapı çalışamıyorsa önce o söylenir: bilgi yazılmaz
+  assert.equal(cozumle({ ...AYAR, master: 'acp:yok' }, MOTORLAR, { yerelVeri: ['Outlook'] }).yerelVeri, null);
   assert.deepEqual(acikla(cozumle(AYAR, MOTORLAR)), { mesaj: '', cozumler: [] });
-  assert.ok(metinler.size >= 14);
+  assert.ok(metinler.size >= 12);
   for (const metin of metinler) assert.ok(EN[metin], `İngilizcesi yok: ${metin.slice(0, 50)}`);
   // Çevirici verilmezse Türkçe kalır, yer tutucular dolar
-  assert.match(sorunAciklamasi(veri).mesaj, /yerel işçi var \(Qwen\)/);
-  assert.match(sorunAciklamasi(veri, (s, p) => msg('en', s, p)).mesaj, /local worker \(Qwen\)/);
+  assert.match(yerelVeriBilgisi(veri), /yerel işçi \(Qwen\) okuyabilir/);
+  assert.match(yerelVeriBilgisi(veri, (s, p) => msg('en', s, p)), /Only the local worker \(Qwen\) can read these connections\. The worker's report goes to the master \(GitHub Copilot\)/);
 });
 
 test('yapılar: eski tek yapılı kayıt listeye döner; yapı eklenir, kopyalanır, adlandırılır, varsayılan yapılır, silinir', async () => {
@@ -397,9 +404,19 @@ test('düz cevap, vazgeçme, düzenlenmiş plan, komut ve bozuk kurulum', async 
   // Kurulum bozulursa mesaj gönderilmeden hata verilir
   const b = await setup({ master: 'copilot', isciler: [{ motor: 'acp:yok' }] });
   assert.throws(() => b.ork.beforeSend(b.master, 'İncele', 'tr'), { code: 'eksik-motor' });
+  // Yerel veri açıkken yerel olmayan master'lı yapı da çalışır; plan kartına verinin master'a gideceği bildirilir
   const y = await setup(AYAR, { yerelVeri: true });
-  assert.throws(() => y.ork.beforeSend(y.master, 'İncele', 'tr'), { code: 'yerel-veri' });
-  t.clean(); b.clean(); y.clean();
+  y.sor('İncele');
+  y.m.answer(y.master, plan([{ name: 'Oku', prompt: 'postayı oku', worker: 1 }]), 'ana-y');
+  assert.deepEqual([y.son().asama, y.son().yerelVeri], ['onay', true]);
+  const ry = await y.ork.approve(y.master.liveId);
+  assert.deepEqual([ry.ok, ry.run.tasks.map((x) => [x.engine, x.local])], [true, [['yerel', 'qwen']]]);
+  // Yerel veri kapalıyken kartta bu bildirim yoktur
+  const k = await setup(AYAR);
+  k.sor('İncele');
+  k.m.answer(k.master, plan([{ name: 'Oku', prompt: 'oku', worker: 1 }]), 'ana-k');
+  assert.deepEqual([k.son().asama, 'yerelVeri' in k.son()], ['onay', false]);
+  t.clean(); b.clean(); y.clean(); k.clean();
 });
 
 // ---------- Aşamalı plan ----------
@@ -470,9 +487,51 @@ test('aşamalı tur: yeniden denemede düşen alt görev ve onu bekleyenler sır
   t.clean();
 });
 
+test('çıktı paylaşımı: yerel modelin çıktısı yerel olmayan motora verilmez, orkestrasyonda master\'ın motoru hariç', () => {
+  const yerel = { engine: 'yerel', local: 'qwen' };
+  const copilot = { engine: 'copilot', local: null };
+  const codex = { engine: 'acp', local: 'codex' };
+  const tur = (parent) => ({ orkestra: { tur: 1, enCok: 2 }, parent });
+  // Yerel veri kapalıyken her çıktı paylaşılır
+  assert.equal(ciktiPaylasilir(yerel, codex, tur(copilot), false), true);
+  // Açıkken: yerelden yerele ve yerel olmayandan herkese olur
+  assert.equal(ciktiPaylasilir(yerel, { engine: 'yerel', local: 'baska' }, tur(copilot), true), true);
+  assert.equal(ciktiPaylasilir(copilot, codex, tur(copilot), true), true);
+  // Master Copilot: yerel işçinin çıktısı Copilot işçisine verilir (master zaten alıyor), Codex'e verilmez
+  assert.equal(ciktiPaylasilir(yerel, copilot, tur(copilot), true), true);
+  assert.equal(ciktiPaylasilir(yerel, codex, tur(copilot), true), false);
+  // Master eklenen bir motorsa yalnızca aynı motor: başka bir eklenen motor sayılmaz
+  assert.equal(ciktiPaylasilir(yerel, codex, tur(codex), true), true);
+  assert.equal(ciktiPaylasilir(yerel, { engine: 'acp', local: 'baska' }, tur(codex), true), false);
+  // Master yerelse yerel olmayan hiçbir işçiye verilmez
+  assert.equal(ciktiPaylasilir(yerel, copilot, tur(yerel), true), false);
+  // Orkestrasyon turu olmayan bölmede istisna yoktur
+  assert.equal(ciktiPaylasilir(yerel, copilot, { parent: copilot }, true), false);
+  assert.equal(ciktiPaylasilir(yerel, copilot, undefined, true), false);
+});
+
+test('aşamalı tur: yerel işçinin çıktısı master\'la aynı motordaki işçiye verilir, başka motordakine verilmez', async () => {
+  const t = await setup({ master: 'copilot', isciler: [{ motor: 'yerel:qwen' }, { motor: 'copilot' }, { motor: 'acp:codex' }] },
+    { yerelVeri: true, canShare: (from, to, run) => ciktiPaylasilir(from, to, run, true) });
+  t.sor('Postayı oku, özetle, denetle');
+  t.m.answer(t.master, plan([{ name: 'Oku', prompt: 'postayı oku', worker: 1 }, { name: 'Yaz', prompt: 'rapor yaz', worker: 2, after: [1] }, { name: 'Denetle', prompt: 'denetle', worker: 3, after: [1] }]), 'ana-13');
+  await t.ork.approve(t.master.liveId);
+  const gonderilen = () => t.m.sent.filter((s) => s.entry !== t.master);
+  t.m.answer(gonderilen()[0].entry, 'POSTA ÖZETİ: örnek toplantı notu', 'i-1');
+  await tick();
+  assert.equal(gonderilen().length, 3);
+  const notOf = (motor) => gonderilen().find((s) => s.entry.engine === motor).note;
+  assert.match(notOf('copilot'), /POSTA ÖZETİ: örnek toplantı notu/);
+  assert.match(notOf('acp'), /its report is not passed to you/);
+  assert.doesNotMatch(notOf('acp'), /POSTA ÖZETİ/);
+  // Çıktı klasörü de yalnızca çıktıyı alabilenlere açılır
+  assert.deepEqual(t.isciler().map((o) => [o.engine, o.extraDirs.length]), [['yerel', 1], ['copilot', 1], ['acp', 0]]);
+  t.clean();
+});
+
 test('aşamalı tur: paylaşılamayan çıktı bekleyen alt ajana verilmez ve çıktı klasörü ona açılmaz', async () => {
-  // Yerel işçinin çıktısı yerel olmayan işçiye gitmez (server.js canShare)
-  const t = await setup({ ...AYAR, master: 'yerel:qwen' }, { canShare: (from, to) => !(from.engine === 'yerel' && to.engine !== 'yerel') });
+  // Yerel işçinin çıktısı yerel olmayan işçiye gitmez (bkz. ciktiPaylasilir); master yerel olduğu için istisna da yok
+  const t = await setup({ ...AYAR, master: 'yerel:qwen' }, { canShare: (from, to, run) => ciktiPaylasilir(from, to, run, true) });
   t.sor('Postayı oku, özetle');
   t.m.answer(t.master, plan([{ name: 'Oku', prompt: 'postayı oku', worker: 1 }, { name: 'Yaz', prompt: 'rapor yaz', worker: 2, after: [1] }]), 'ana-12');
   await t.ork.approve(t.master.liveId);
