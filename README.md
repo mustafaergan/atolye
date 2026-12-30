@@ -269,7 +269,9 @@ Bütün modlarda mesaj kutusunun altındaki bağlantı seçicisinden aynı soru 
 ### Ayarlar
 
 Sol üstteki dişli **Ayarlar** penceresini açar. Pencere Bağlantılar ile aynı düzendedir: solda gruplara ayrılmış
-(Genel, Yapay zekâ, Araçlar, Ağ, Veri, Rapor) ve aranabilir bölüm listesi, sağda seçili bölüm. Bölümler:
+(Genel, Yapay zekâ, Araçlar, Ağ, Veri, Rapor) ve aranabilir bölüm listesi, sağda seçili bölüm. Gruplar kapalı gelir;
+başlığa tıklayınca açılır. İki pencere de köşelerinden ve kenarlarından sürüklenerek boyutlandırılır (çift tıklama:
+varsayılan boyut); boyut tarayıcıda saklanır. Bölümler:
 
 - **Uygulama:** masaüstü uygulaması (kendi penceresi), masaüstü kısayolu ve Windows açılışında başlatma açılıp
   kapatılır; Atölye gerekeni kendisi yapar (Windows kurulumunda).

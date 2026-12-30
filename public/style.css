@@ -1196,13 +1196,20 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
 /* Bağlantılar ve Ayarlar pencereleri: solda gruplu ve aranabilir liste, sağda seçili bağlantı ya da ayar bölümü.
    Yükseklik sabittir ki bölüm değiştirirken pencere zıplamasın; liste ve içerik kendi içinde kayar. */
 .links-wide { width: min(940px, calc(100vw - 32px)); }
+.links-wide .dialog-head { flex: none; }
 .links-layout { display: grid; grid-template-columns: 216px minmax(0, 1fr); height: min(68vh, 620px); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.links-rail { display: flex; flex-direction: column; min-height: 0; background: var(--surface-2); border-right: 1px solid var(--border); }
+.links-rail { --rail-head: color-mix(in srgb, var(--text) 10%, var(--surface-2)); --rail-head-hover: color-mix(in srgb, var(--text) 16%, var(--surface-2)); display: flex; flex-direction: column; min-height: 0; background: var(--surface-2); border-right: 1px solid var(--border); }
 .links-search { margin: 10px 10px 4px; }
 .links-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 8px; }
 .links-group-name { padding: 10px 8px 4px; font-size: 11.5px; font-weight: 600; color: var(--text-3); }
-.links-group-toggle { display: flex; align-items: center; gap: 7px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: inherit; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
-.links-group-toggle:hover:not(:disabled) { background: var(--surface); color: var(--text); }
+/* Ana başlık koyu bant, altındaki satırlar açık zemin: hangisinin grup hangisinin bölüm olduğu tondan anlaşılır */
+.links-group { margin-top: 5px; border-radius: 8px; overflow: hidden; }
+.links-group-toggle { display: flex; align-items: center; gap: 7px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: var(--rail-head); color: var(--text); font: inherit; font-size: 13px; font-weight: 650; text-align: left; cursor: pointer; }
+.links-group-toggle:hover:not(:disabled) { background: var(--rail-head-hover); }
+.links-group-toggle[aria-expanded="true"] { border-radius: 8px 8px 0 0; }
+.links-group:has(> [aria-expanded="true"]) { background: var(--surface); padding-bottom: 4px; }
+/* Seçili bölüm kapalı bir grubun içindeyse başlığı vurgulanır */
+.links-group-toggle[data-current][aria-expanded="false"] { color: var(--accent); }
 .links-group-toggle:disabled { cursor: default; }
 .links-group-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .links-chevron { flex: none; width: 6px; height: 6px; margin: 0 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .12s; }
@@ -1276,8 +1283,9 @@ details.ctx-section[open] > summary svg { transform: rotate(90deg); }
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: 8px;
   background: transparent; color: var(--text-2); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer;
 }
-.links-item:hover { background: var(--surface); color: var(--text); }
-.links-item[aria-current="true"] { background: var(--surface); border-color: var(--border); color: var(--text); font-weight: 600; }
+.links-group > .links-item { width: calc(100% - 20px); margin: 2px 4px 0 16px; }
+.links-item:hover { background: var(--surface-2); color: var(--text); }
+.links-item[aria-current="true"] { background: var(--accent-soft); color: var(--text); font-weight: 600; }
 .links-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .links-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .links-item .links-dot { flex: none; }
@@ -1402,6 +1410,37 @@ a.check-update { color: var(--text-2); }
 .content-resizer::after { top: 40%; bottom: 40%; background: var(--border); }
 body.resizing { cursor: col-resize; user-select: none; }
 @media (max-width: 820px) { .resizer { display: none; } }
+
+/* Bağlantılar ve Ayarlar pencerelerini köşelerden ve kenarlardan boyutlandırma (public/pencere-boyutu.js) */
+.dlg-tutamac { display: none; }
+@media (min-width: 721px) {
+  /* Tutamaçlar pencerenin 8px dışına da taşar: yuvarlatılmış köşenin ucu tarayıcıya göre pencerenin dışıdır, oradan tutmak
+     pencereyi kapatmasın. Bu yüzden pencere kırpmaz; alçak ekranda taşmayı içerideki liste küçülerek önler. */
+  .links-wide { overflow: visible; }
+  .links-wide .dialog-inner { max-height: calc(100vh - 40px); }
+  .links-wide .links-layout { min-height: 0; }
+  .links-wide.boyutlu { width: min(var(--dlg-w), calc(100vw - 32px)); height: min(var(--dlg-h), calc(100vh - 32px)); max-width: none; max-height: none; }
+  .links-wide.boyutlu .dialog-inner { height: 100%; max-height: none; }
+  .links-wide.boyutlu .links-layout { flex: 1; height: auto; min-height: 0; }
+  .links-wide.yerlesik { margin: 0; inset: var(--dlg-y) auto auto var(--dlg-x); }
+  .links-wide.boyutlaniyor { user-select: none; }
+  .dlg-tutamac { display: block; position: absolute; z-index: 3; touch-action: none; }
+  .dlg-tutamac.n, .dlg-tutamac.s { left: 18px; right: 18px; height: 15px; cursor: ns-resize; }
+  .dlg-tutamac.w, .dlg-tutamac.e { top: 18px; bottom: 18px; width: 15px; cursor: ew-resize; }
+  .dlg-tutamac.n, .dlg-tutamac.nw, .dlg-tutamac.ne { top: -8px; }
+  .dlg-tutamac.s, .dlg-tutamac.sw, .dlg-tutamac.se { bottom: -8px; }
+  .dlg-tutamac.w, .dlg-tutamac.nw, .dlg-tutamac.sw { left: -8px; }
+  .dlg-tutamac.e, .dlg-tutamac.ne, .dlg-tutamac.se { right: -8px; }
+  .dlg-tutamac.kose { width: 26px; height: 26px; }
+  .dlg-tutamac.nw, .dlg-tutamac.se { cursor: nwse-resize; }
+  .dlg-tutamac.ne, .dlg-tutamac.sw { cursor: nesw-resize; }
+  .dlg-tutamac.kose::after { content: ''; position: absolute; inset: 7px; width: 18px; height: 18px; border: 0 solid var(--border-strong); }
+  .dlg-tutamac.nw::after { border-width: 3px 0 0 3px; border-top-left-radius: 16px; }
+  .dlg-tutamac.se::after { inset: auto 7px 7px auto; border-width: 0 3px 3px 0; border-bottom-right-radius: 16px; }
+  .dlg-tutamac.ne::after { inset: 7px 7px auto auto; border-width: 3px 3px 0 0; border-top-right-radius: 16px; }
+  .dlg-tutamac.sw::after { inset: auto auto 7px 7px; border-width: 0 0 3px 3px; border-bottom-left-radius: 16px; }
+  .dlg-tutamac.kose:hover::after, .dlg-tutamac.kose:active::after { border-color: var(--accent); }
+}
 
 /* ---------- Dosya ekleri ---------- */
 .file-chip.ref .file-ext { background: var(--accent); color: #fff; }

@@ -599,15 +599,18 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     try { res.json(await fn(req, res)); } catch (err) { res.json({ ok: false, error: settingsError(req.query.lang, err) }); }
   });
   const pkgVersion = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8')).version;
-  app.get('/api/settings', wrap(async (_req, res) => res.json({
+  // app=0: Windows / Mac seçenekleri olmadan. Onları kurulum betiği okur (saniyeler sürebilir); Ayarlar penceresi beklemesin
+  // diye ayrı istekle (/api/settings/app) alınır.
+  app.get('/api/settings', wrap(async (req, res) => res.json({
     version: pkgVersion,
-    app: await settings.appStatus(),
+    ...(req.query.app === '0' ? {} : { app: await settings.appStatus() }),
     claude: settings.claudeStatus(),
     copilot: settings.copilotStatus(),
     local: settings.localStatus(),
     skills: settings.listSkills(),
     otherSkills: settings.otherSkills(),
   })));
+  app.get('/api/settings/app', wrap(async (_req, res) => res.json(await settings.appStatus())));
   app.post('/api/settings/app', guard(async (req) => {
     const r = await settings.appSet(String(req.body?.key || ''), Boolean(req.body?.on));
     console.log(`[ayarlar] ${req.body?.key}: ${req.body?.on ? 'açık' : 'kapalı'} (${r.ok ? 'tamam' : 'başarısız'})`);

@@ -13,6 +13,7 @@ import { temizHtml, yazimTuru, konuSatiri } from './temiz-kopya.js';
 import { mesajKuyrugu } from './kuyruk.js';
 import { terminalBolmesi, calistirilabilir } from './terminal.js';
 import { bolmeKur } from './bolme.js';
+import { pencereBoyutu } from './pencere-boyutu.js';
 import { tarayiciBolmesi } from './tarayici.js';
 import { t as T, getLang, setLang, locale, translatePage } from './i18n.js';
 
@@ -3401,7 +3402,7 @@ loadCommands();
 // Yeni bir bölüm eklerken adını SETTINGS_TABS'a, kimliğini SETTINGS_GROUPS'taki bir gruba, çizen işlevi de
 // renderSettings içindeki eşlemeye yazın; gruba yazılmazsa "Diğer" grubunda çıkar.
 const settingsDlg = $('#settingsDialog');
-const settingsUi = { tab: 'app', filter: '', data: null, busy: false, note: null };
+const settingsUi = { tab: 'app', filter: '', open: new Set(), data: null, loading: false, seq: 0, busy: false, note: null }; // open: açık grup başlıkları
 const SETTINGS_TABS = [['app', () => T('Uygulama')], ['kisisel', () => T('Kişisel')], ['izinler', () => T('İzinler')], ['copilot', () => 'GitHub Copilot'], ['local', () => T('Yerel LLM')], ['motorlar', () => T('Motorlar')], ['orkestra', () => T('Orkestrasyon')], ['mcp', () => T('MCP sunucuları')], ['skills', () => T('Skill\'ler')], ['proxy', () => 'Proxy'], ['sessions', () => T('Oturumlar')], ['backup', () => T('Yedekleme')], ['benefit', () => T('Fayda Analizi')]];
 const SETTINGS_GROUPS = [
   [() => T('Genel'), ['app', 'kisisel', 'izinler']],
@@ -3434,7 +3435,7 @@ function selectSetting(id) {
 }
 function renderSettingsNav() {
   drawRail({ nav: $('#settingsTabs'), jump: $('#settingsJump'), groups: settingGroups(), filter: settingsUi.filter, current: settingsUi.tab,
-    name: settingName, select: selectSetting, empty: T('Eşleşen ayar yok.') });
+    name: settingName, select: selectSetting, empty: T('Eşleşen ayar yok.'), open: settingsUi.open });
 }
 wireRail({ filter: $('#settingsFilter'), nav: $('#settingsTabs'), jump: $('#settingsJump'), setFilter: (v) => { settingsUi.filter = v; }, draw: renderSettingsNav, select: selectSetting });
 const sField = (label, input, hint) => el('label', { class: 'links-field' }, el('span', { text: label }), input, hint && el('small', { text: hint }));
@@ -3442,16 +3443,25 @@ const sInput = (value, attrs = {}) => { const i = el('input', { type: 'text', sp
 const sNote = (text, kind = '') => el('div', { class: `links-result ${kind}`, text });
 const sCall = (path, body, method = 'POST') => fetch(`${path}${path.includes('?') ? '&' : '?'}lang=${getLang()}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
   .then((r) => r.json()).catch((e) => ({ ok: false, error: e.message }));
+// Hızlı kısım; Windows / Mac seçeneklerini kurulum betiği okur (saniyeler sürebilir), onlar loadAppOptions ile sonradan gelir
 async function loadSettings() {
-  settingsUi.data = await fetch('/api/settings').then((r) => r.json()).catch(() => null);
+  const data = await fetch('/api/settings?app=0').then((r) => r.json()).catch(() => null);
+  settingsUi.data = data && { ...data, app: settingsUi.data?.app || { loading: true } };
+}
+async function loadAppOptions() {
+  const before = settingsUi.data?.app;
+  const app = await fetch('/api/settings/app').then((r) => r.json()).catch(() => ({ supported: false }));
+  // Bu sırada kullanıcı bir seçeneği değiştirdiyse onun yanıtı daha yenidir
+  if (settingsUi.data && settingsUi.data.app === before) settingsUi.data.app = app;
 }
 function renderSettings() {
   if (!SETTINGS_TABS.some(([id]) => id === settingsUi.tab)) settingsUi.tab = SETTINGS_TABS[0][0];
   renderSettingsNav();
   const body = $('#settingsBody');
   $('#settingsNote').textContent = '';
-  if (!settingsUi.data) {
+  if (settingsUi.loading || !settingsUi.data) {
     drawRailHead($('#settingsHead'), { title: settingName(settingsUi.tab) });
+    if (settingsUi.loading) { body.replaceChildren(sNote(T('Yükleniyor…'))); return; }
     body.replaceChildren(sNote(T('Ayarlar okunamadı. Atölye çalışıyor mu?'), 'err'));
     return;
   }
@@ -3476,7 +3486,7 @@ function settingsApp() {
       setNote(T('Uygulanıyor…'));
       const r = await sCall('/api/settings/app', { key, on: box.checked });
       settingsUi.busy = false;
-      if (r.status) d.app = r.status;
+      if (r.status) settingsUi.data.app = r.status;
       setNote(r.ok ? T('Tamam.') : (r.error || r.output || T('Uygulanamadı')), r.ok ? 'ok' : 'err');
     };
     return el('label', { class: 'settings-toggle' }, box, el('span', {}, el('strong', { text: label }), hint && el('small', { text: hint })));
@@ -3496,7 +3506,7 @@ function settingsApp() {
     ...settingsGecis(),
   ];
   return [
-    a.supported ? [
+    a.loading ? sNote(T('Yükleniyor…')) : a.supported ? [
       toggle('desktopApp', T('Masaüstü uygulaması olarak aç'), a.desktopApp
         ? T('Atölye kendi penceresinde açılıyor. Görev çubuğuna sabitlemek için pencere açıkken görev çubuğundaki simgesine sağ tıklayıp "Görev çubuğuna sabitle"yi seçin. Kapatırsanız açık Atölye penceresi kapanır ve Atölye tarayıcıda açılır.')
         : a.desktopAppAvailable ? T('Atölye kendi penceresinde açılır ve görev çubuğuna sabitlenebilir. Windows\'un kendi bileşenini kullanır; ek yük getirmez.')
@@ -5381,7 +5391,19 @@ function settingsBenefit() {
   ];
 }
 
-$('#settingsBtn').onclick = async () => {
+const settingsTyped = typedIn(settingsDlg);
+// Pencere açıkken arkadan gelen bilgi: ilgili bölüm açıksa yeniden çizilir; kullanıcı orada yazıyor ya da seçiyorsa beklenir
+function refreshSettings(tabs, seq = settingsUi.seq) {
+  if (!settingsDlg.open || seq !== settingsUi.seq || !tabs.includes(settingsUi.tab)) return;
+  const body = $('#settingsBody');
+  if (settingsTyped() || userBusyIn(body) || body.contains(document.activeElement?.closest('select'))) return void setTimeout(() => refreshSettings(tabs, seq), 1500);
+  const top = body.scrollTop;
+  renderSettings();
+  body.scrollTop = top;
+}
+// Pencere tıklanır tıklanmaz açılır. Yavaş olabilen denetimler (Copilot'un sürümü, kurulum betiği, güncelleme) açılışı
+// bekletmez, geldikçe işlenir. tab verilirse o bölüm açılır ve grubu listede açık görünür.
+async function openSettings(tab) {
   if (copilotKur.giris?.querySelector('.login-ok')) copilotKur.giris = null; // önceki girişin sonucu
   settingsUi.note = null;
   settingsUi.usage = null;
@@ -5394,12 +5416,30 @@ $('#settingsBtn').onclick = async () => {
   settingsUi.gecisDurum = null;
   $('#settingsFilter').value = '';
   settingsUi.filter = '';
-  [settingsUi.update] = await Promise.all([fetch('/api/update').then((r) => r.json()).catch(() => null), loadSettings(), loadEngines(true)]);
+  settingsUi.open.clear();
+  if (tab) {
+    settingsUi.tab = tab;
+    const group = settingGroups().find(([, ids]) => ids.includes(tab));
+    if (group) settingsUi.open.add(group[0]);
+  }
+  const seq = ++settingsUi.seq;
+  settingsUi.loading = true;
   renderSettings();
-  settingsDlg.showModal();
+  if (!settingsDlg.open) settingsDlg.showModal();
   $('#settingsTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
-};
-guardDialog(settingsDlg, $('#settingsClose'), typedIn(settingsDlg), SORU_YAZILAN);
+  fetch('/api/update').then((r) => r.json()).catch(() => null).then((u) => { settingsUi.update = u; refreshSettings(['app'], seq); });
+  const engines = () => JSON.stringify([state.engines, state.orkestra]);
+  const before = engines();
+  loadEngines(true).then(() => { if (engines() !== before) refreshSettings(['kisisel', 'copilot', 'motorlar', 'orkestra'], seq); });
+  await loadSettings();
+  if (seq !== settingsUi.seq) return;
+  settingsUi.loading = false;
+  renderSettings();
+  loadAppOptions().then(() => refreshSettings(['app'], seq));
+}
+$('#settingsBtn').onclick = () => openSettings();
+guardDialog(settingsDlg, $('#settingsClose'), settingsTyped, SORU_YAZILAN);
+pencereBoyutu(settingsDlg, { anahtar: 'atolye.ayarlarBoyut', ipucu: T('Boyutu ayarlamak için sürükleyin (çift tıklama: varsayılan)') });
 
 // ---------- Bütün sohbetlerde arama ----------
 const searchUi = { timer: null, seq: 0 };
@@ -6362,8 +6402,8 @@ function drawRail({ nav, jump, groups, filter, current, name, state, select, emp
   const groupToggle = (group, ids) => {
     const expanded = Boolean(q) || open.has(group);
     const stateful = state ? ids.filter((id) => state(id) !== null) : [];
-    const n = stateful.filter(state).length;
-    return el('button', { class: 'links-group-name links-group-toggle', type: 'button', 'data-group': group, 'aria-expanded': String(expanded), disabled: Boolean(q),
+    const n = stateful.filter((id) => state(id)).length;
+    return el('button', { class: 'links-group-name links-group-toggle', type: 'button', 'data-group': group, 'data-current': ids.includes(current) ? '' : null, 'aria-expanded': String(expanded), disabled: Boolean(q),
       onclick: () => { if (open.has(group)) open.delete(group); else open.add(group); drawRail({ nav, jump, groups, filter, current, name, state, select, empty, open }); } },
     el('span', { class: 'links-chevron', 'aria-hidden': 'true' }), el('span', { class: 'links-item-name', text: group }),
     n ? el('span', { class: 'links-group-count', text: String(n), title: T('{n} kurulu', { n }) }) : null);
@@ -6639,6 +6679,7 @@ $('#linksBtn').onclick = async () => {
   $('#linksTabs [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
 };
 guardDialog(linksDlg, $('#linksClose'), typedIn(linksDlg), SORU_YAZILAN);
+pencereBoyutu(linksDlg, { anahtar: 'atolye.baglantilarBoyut', ipucu: T('Boyutu ayarlamak için sürükleyin (çift tıklama: varsayılan)') });
 loadLinks();
 
 // ---------- Yapay zekâdan yardım ----------
@@ -11440,11 +11481,7 @@ function gecisSatirlari(g) {
   return out;
 }
 
-async function openSettingsTab(tab) {
-  await $('#settingsBtn').onclick();
-  settingsUi.tab = tab;
-  renderSettings();
-}
+const openSettingsTab = (tab) => openSettings(tab);
 
 // Geçiş bitince bir kez gösterilen karşılama (metin: GECIS-PLANI.md 6a). Ajan bizim, modeller başkalarının: metin
 // "kendi ajanımız" der, "kendi yapay zekâmız" demez.

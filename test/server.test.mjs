@@ -50,6 +50,7 @@ mock.module(new URL('../src/motor/index.js', import.meta.url).href, {
   },
 });
 const { createServer } = await import('../src/server.js');
+const { setRunner } = await import('../src/settings.js');
 
 const port = 41000 + Math.floor(Math.random() * 2000);
 await createServer({ port, defaultCwd: process.cwd() });
@@ -298,6 +299,18 @@ test('büyük gövde: "komut öğret" uçları örnek belgeleri kabul eder; sın
   assert.ok(bad.json().error);
   // Sunucu çalışmayı sürdürür
   assert.deepEqual((await request('POST', '/api/state/favorite', { headers: OWN, body: {} })).json().favorites, []);
+});
+
+test('ayarlar: app=0 kurulum betiğini beklemeden döner; masaüstü seçenekleri ayrı istekle gelir', async () => {
+  let calls = 0;
+  setRunner(async () => { calls++; return { code: 0, out: '{"desktopShortcut":true}' }; });
+  try {
+    const fast = (await request('GET', '/api/settings?app=0')).json();
+    assert.deepEqual([calls, 'app' in fast, Boolean(fast.version), Array.isArray(fast.local.models)], [0, false, true, true]);
+    assert.deepEqual((await request('GET', '/api/settings/app')).json(), { supported: true, desktopShortcut: true });
+    assert.equal((await request('GET', '/api/settings')).json().app.desktopShortcut, true);
+    assert.equal(calls, 2);
+  } finally { setRunner(null); }
 });
 
 test('zamanlanmış iş: silinmiş yerel modele bağlı iş başka modelle çalışmaz; çalışırken konuşması silinen iş "çalışıyor" kalmaz', async () => {
