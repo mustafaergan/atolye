@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSplitRunner } from '../src/bolme.js';
-import { cozumle, createOrchestrator, kuralCumlesi, kuralEksigi, kurallariUygula, masterNote, normalizeOrkestra, normalizeOrkestralar, parsePlan, SORUN_METNI, sorunAciklamasi, yapiOf } from '../src/orkestra.js';
+import { cozumle, createOrchestrator, isciModeli, kuralCumlesi, kuralEksigi, kurallariUygula, masterNote, normalizeOrkestra, normalizeOrkestralar, parsePlan, SORUN_METNI, sorunAciklamasi, yapiOf } from '../src/orkestra.js';
 import { EN, msg } from '../src/messages.js';
 import { normalizeKisisel, StateStore } from '../src/store.js';
 
@@ -53,7 +53,8 @@ async function setup(ayar = AYAR, { yerelVeri = false, canShare } = {}) {
   const store = new StateStore(path.join(dir, 'durum.json'));
   store.setOrkestra(ayar);
   const m = fakeManager();
-  const runner = createSplitRunner({ manager: m, store, baseDir: () => path.join(dir, 'bolmeler'), log: quiet, ...(canShare ? { canShare } : {}) });
+  const runner = createSplitRunner({ manager: m, store, baseDir: () => path.join(dir, 'bolmeler'), log: quiet, ...(canShare ? { canShare } : {}),
+    modelOf: (task, run) => isciModeli(task, run, yapiOf(store.orkestralar(), run.orkestra?.yapi || '')) });
   const ork = createOrchestrator({ manager: m, store, splitRunner: runner, durum: (yapi) => cozumle(yapiOf(store.orkestralar(), yapi), MOTORLAR, { yerelVeri }), log: quiet });
   const master = await m.open({ engine: 'copilot', cwd: 'C:/proje', mode: 'default', work: 'agent' });
   ork.isaretle(master, true);
@@ -236,6 +237,14 @@ test('model: seçili model motorun listesinde yoksa alt görev başka modelle s�
     const gorev = t.store.splitRuns().find((x) => x.id === r.run.id).tasks[0];
     assert.equal(gorev.status, 'error');
     assert.match(gorev.error, /^Seçili model bu motorda yok: "eski-model"\. Motorun sunduğu modeller: yeni-model, baska\./);
+    // İşçinin modeli Ayarlar'da düzeltilip alt görev yeniden denenince güncel modelle açılır
+    t.store.setOrkestra({ master: 'copilot', isciler: [{ motor: 'copilot', model: 'yeni-model' }] });
+    const acilan = t.m.opened.length;
+    await t.runner.retry(r.run.id);
+    await tick(30);
+    assert.equal(t.m.opened.length, acilan + 1);
+    assert.equal(t.m.opened[t.m.opened.length - 1].model, 'yeni-model');
+    assert.equal(t.store.splitRuns().find((x) => x.id === r.run.id).tasks[0].model, 'yeni-model'); // kayıt da güncel modeli gösterir
   } finally {
     t.clean();
   }

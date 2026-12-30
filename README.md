@@ -1065,7 +1065,8 @@ Her alt görev ayrı bir oturumdur ve işçinin kotasından harcar; her tur mast
 modele okutulan bir bağlantı (Outlook, Teams, Tempo, veritabanı) açıkken yerel bir işçi seçiliyse master'ın da yerel
 olması gerekir: işçinin çıktısı master'a gittiği için, aksi hâlde o veri buluta çıkardı. Aynı nedenle yerel işçinin
 çıktısı, onu bekleyen yerel olmayan işçiye de verilmez. İşçinin seçili modeli motorunda artık yoksa alt görev başka
-bir modelle sessizce çalışmaz: hata verir ve hangi modelin bulunamadığını söyler. Atölye kapanırsa onay bekleyen
+bir modelle sessizce çalışmaz: hata verir ve hangi modelin bulunamadığını, motorun hangilerini sunduğunu söyler;
+Ayarlar'da işçinin modelini düzeltip şeritten yeniden denediğinizde alt görev yeni modelle açılır. Atölye kapanırsa onay bekleyen
 plan düşer (isteği yeniden gönderin); süren tur, bölmelerdeki gibi şeritten yeniden denenir. Ayarlar > Kişisel'de yeni
 oturumların motoru olarak Orkestrasyon da seçilebilir; o zaman varsayılan yapı kullanılır.
 

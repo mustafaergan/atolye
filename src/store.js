@@ -51,8 +51,9 @@ function retryBusy(fn, tries = 4) {
 // hatırlanır ki Ayarlar > Orkestrasyon'da oturum açmadan model seçilebilsin ve tariften yapı çıkaran yapay zekâ
 // modelleri bilsin. Bayat kalabilir: işçi oturumu açılınca modeli yeniden denetlenir (bkz. bolme.js).
 const MOTOR_ANAHTARI = /^(copilot|acp:[\w.-]{1,64})$/;
+// Copilot aynı modeli iki kez bildirebilir (ör. yalnızca "auto" sunan hesapta): liste değere göre teke indirilir
 const normalizeModelListesi = (l) => (Array.isArray(l) ? l : [])
-  .filter((m) => m && typeof m.value === 'string' && m.value && m.value !== 'default' && m.value.length <= 120).slice(0, 80)
+  .filter((m, i, hepsi) => m && typeof m.value === 'string' && m.value && m.value !== 'default' && m.value.length <= 120 && hepsi.findIndex((x) => x?.value === m.value) === i).slice(0, 80)
   .map((m) => ({ value: m.value, name: (typeof m.name === 'string' && m.name ? m.name : m.value).slice(0, 80) }));
 const normalizeMotorModelleri = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {})
   .filter(([k]) => MOTOR_ANAHTARI.test(k)).slice(0, 40).map(([k, l]) => [k, normalizeModelListesi(l)]).filter(([, l]) => l.length));

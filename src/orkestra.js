@@ -460,6 +460,19 @@ const ASAMALAR = ['planliyor', 'onay', 'calisiyor', 'degerlendiriyor'];
  * durum(yapi, lang): o yapının cozumle() sonucu (ayar + bu bilgisayardaki motorlar; yapı yoksa varsayılan yapı), lang
  * verilirse sorunun kullanıcıya gösterilecek açıklaması `mesaj` alanında. Oturumun yapısı entry.orkestraYapi'dedir.
  */
+/**
+ * Alt görevin açılacağı model (bölme yürütücüsünün `modelOf` kancası). Görev planlandığı andaki modeli taşır; ama
+ * işçinin modeli sonradan Ayarlar'da değiştirildiyse (ör. "model bu motorda yok" hatasından sonra) yeniden denemede
+ * güncel model kullanılır. İşçi yapıdan çıkarıldıysa ya da motoru değiştiyse görevin kendi modeli geçerlidir.
+ * yapi: çalıştırmanın orkestrasyon yapısı (bkz. yapiOf).
+ */
+export function isciModeli(task, run, yapi) {
+  if (!run?.orkestra || !task?.isci) return task?.model || '';
+  const w = (yapi?.isciler || []).find((x) => x.id === task.isci);
+  const motor = task.engine === 'copilot' ? 'copilot' : `${task.engine}:${task.local || ''}`;
+  return w && w.motor === motor ? w.model : task.model || '';
+}
+
 export function createOrchestrator({ manager, store, splitRunner, durum, log = console }) {
   const states = new Map(); // liveId -> { entry, asama, tur, plan, lang, unsubscribe, answer }
 
@@ -547,7 +560,7 @@ export function createOrchestrator({ manager, store, splitRunner, durum, log = c
       // Plandaki numaralar 1'den, yürütücüdeki sıralar 0'dan
       tasks: plan.tasks.map((t) => {
         const w = isciOf(t);
-        return { name: t.name, prompt: t.prompt, work: t.work, engine: w.engine, local: w.local, ...(w.model ? { model: w.model } : {}), role: t.role, after: (t.after || []).map((n) => n - 1) };
+        return { name: t.name, prompt: t.prompt, work: t.work, engine: w.engine, local: w.local, ...(w.model ? { model: w.model } : {}), isci: w.key, role: t.role, after: (t.after || []).map((n) => n - 1) };
       }),
     };
     st.asama = 'calisiyor';

@@ -36,7 +36,7 @@ import { cleanJob, createScheduler, draftFromSession, nextRun } from './jobs.js'
 import { cleanFlow, createFlowRunner, flowProblem, isWait, MAX_FLOWS } from './akis.js';
 import { flowDraft, flowRevise } from './akis-taslak.js';
 import { createSplitRunner, splitDraft } from './bolme.js';
-import { cozumle, createOrchestrator, sorunAciklamasi, yapiOf, YAPI_EN_COK } from './orkestra.js';
+import { cozumle, createOrchestrator, isciModeli, sorunAciklamasi, yapiOf, YAPI_EN_COK } from './orkestra.js';
 import { hazirYapilar, orkestraTaslak, ornekPlan } from './orkestra-taslak.js';
 import { LOCAL_ONLY_SERVICES, localOnlyLinks } from './atlassian.js';
 import * as apiler from './api-baglantilari.js';
@@ -214,6 +214,8 @@ export async function createServer({ port, host = '127.0.0.1', defaultCwd }) {
     manager,
     store,
     general: (cwd) => samePath(cwd, GENERAL_DIR),
+    // Orkestrasyon alt görevi işçisinin güncel modeliyle açılır (model sonradan düzeltildiyse yeniden deneme onu kullanır)
+    modelOf: (task, run) => isciModeli(task, run, yapiOf(store.orkestralar(), run.orkestra?.yapi || '')),
     // Aşamalı turda bekleyen alt görev, beklediğinin çıktısını alır: yerel modelin çıktısı yerel olmayan modele verilmez
     canShare: (from, to) => !(yerelVeriAcik() && from.engine === 'yerel' && to.engine !== 'yerel'),
     canRun: async (task, run) => {

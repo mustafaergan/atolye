@@ -324,7 +324,8 @@ test('kayıt: dosya kısa süre kilitliyse taşıma yeniden denenir; yazılamazs
 test('motor modelleri: bildirilen liste hatırlanır ve yeniden açılışta korunur; boş liste ve tanınmayan anahtar yazılmaz', () => {
   const file = tmpFile();
   const a = new StateStore(file);
-  a.setMotorModelleri('copilot', [{ value: 'ornek-hizli', name: 'Örnek Hızlı' }, { value: 'default', name: 'Varsayılan' }, { value: 'ornek-guclu' }, { name: 'değersiz' }]);
+  // Aynı model iki kez bildirilirse (gerçek Copilot "auto"yu iki kez bildirir) teke iner
+  a.setMotorModelleri('copilot', [{ value: 'ornek-hizli', name: 'Örnek Hızlı' }, { value: 'default', name: 'Varsayılan' }, { value: 'ornek-guclu' }, { name: 'değersiz' }, { value: 'ornek-hizli', name: 'Örnek Hızlı' }]);
   a.setMotorModelleri('acp:ornek-motor', [{ value: 'm1', name: 'M1' }]);
   a.setMotorModelleri('yerel:x', [{ value: 'm' }]); // yerel modelin listesi kendi ayarındadır
   a.setMotorModelleri('copilot', []); // boş liste (ör. oturum açılamadı) bilineni silmez

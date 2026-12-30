@@ -189,7 +189,9 @@ export function cleanSplit(input = {}, { max = MAX_TASKS, staged = false } = {})
     const after = staged ? afterOf(t.after, i) : [];
     // Alt görevin modeli (orkestrasyonda işçinin seçili modeli); yoksa motorun varsayılanıyla açılır
     const model = str(t.model, MODEL_MAX);
-    return { key: `g${i + 1}`, name: taskName, prompt, engine, local: local || null, ...(model ? { model } : {}), work: t.work === 'agent' ? 'agent' : 'ask', ...(role ? { role } : {}), ...(after.length ? { after } : {}) };
+    // Orkestrasyonda alt görevi alan işçinin kimliği: yeniden denemede işçinin güncel modeli buradan bulunur
+    const isci = /^(copilot|(yerel|acp):[\w.-]{1,64})(#[2-9])?$/.test(String(t.isci || '')) ? String(t.isci) : '';
+    return { key: `g${i + 1}`, name: taskName, prompt, engine, local: local || null, ...(model ? { model } : {}), ...(isci ? { isci } : {}), work: t.work === 'agent' ? 'agent' : 'ask', ...(role ? { role } : {}), ...(after.length ? { after } : {}) };
   });
   return { name, goal: str(input.goal, GOAL_MAX), cwd, parent, tasks };
 }
@@ -293,8 +295,8 @@ const EMPTY_OUTPUT = 'Alt ajan metin çıktısı üretmedi.';
 const BUSY = 'Oturum o sırada başka bir işle meşguldü.';
 // Seçili model motorun bildirdiği listede yok: alt görev başka bir modelle sessizce çalışmaz
 const MODEL_YOK = {
-  tr: (model, liste) => `Seçili model bu motorda yok: "${model}". Motorun sunduğu modeller: ${liste}. Ayarlar > Orkestrasyon'da bu işçi için listeden bir model seçin.`,
-  en: (model, liste) => `The selected model is not available on this engine: "${model}". Models it offers: ${liste}. Pick a model from the list for this worker in Settings > Orchestration.`,
+  tr: (model, liste) => `Seçili model bu motorda yok: "${model}". Motorun sunduğu modeller: ${liste}. Ayarlar > Orkestrasyon'da bu işçi için listeden bir model seçin, sonra alt görevi yeniden deneyin.`,
+  en: (model, liste) => `The selected model is not available on this engine: "${model}". Models it offers: ${liste}. Pick a model from the list for this worker in Settings > Orchestration, then retry the subtask.`,
 };
 const PARENT_BUSY = 'Ana oturum uzun süre meşgul kaldı; sonuçlar gönderilemedi.';
 const DEP_FAILED = { tr: (n) => `Beklediği ${n}. alt görev sonuç üretmedi; çalıştırılmadı.`, en: (n) => `Subtask ${n}, which it waits for, produced no result; it was not run.` };
@@ -307,6 +309,8 @@ const DEP_FAILED = { tr: (n) => `Beklediği ${n}. alt görev sonuç üretmedi; �
  */
 export function createSplitRunner({
   manager, store, canRun = async () => null, canShare = () => true, general = () => false, baseDir = defaultBase, now = () => Date.now(), log = console,
+  // (task, run) => alt görevin açılacağı model. Verilmezse görevin planlandığı andaki modeli (task.model) kullanılır.
+  modelOf = (task) => task.model,
   timer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return () => clearTimeout(t); },
 }) {
   const active = new Map(); // `${runId}:${i}` -> { entry, stopping, finish }
@@ -419,12 +423,18 @@ export function createSplitRunner({
     };
     const problem = await canRun(task, run).catch((err) => String(err?.message || err));
     if (problem) return end('error', problem);
+    // Model her başlatmada yeniden sorulur: "model bu motorda yok" hatasından sonra işçinin modeli düzeltilip alt görev
+    // yeniden denenince güncel model kullanılır
+    let model = '';
+    try { model = String(modelOf(task, run) || '').slice(0, MODEL_MAX); } catch { model = task.model || ''; }
+    // Kayıt, alt görevin gerçekten açıldığı modeli gösterir
+    if (model !== (task.model || '')) patch(id, (r) => { if (model) r.tasks[i].model = model; else delete r.tasks[i].model; });
     let entry;
     try {
       fs.mkdirSync(run.dir, { recursive: true });
       entry = await manager.open({
         engine: task.engine, localId: task.engine === 'yerel' ? task.local : undefined, motorId: task.engine === 'acp' ? task.local : undefined,
-        model: task.model || undefined,
+        model: model || undefined,
         // Çıktı klasörü: başka bir alt görevin çıktısı bu alt ajana verilemiyorsa (canShare) klasör de açılmaz
         sessionId: null, cwd: run.cwd, extraDirs: run.tasks.some((x, n) => n !== i && !canShare(x, task, run)) ? [] : [run.dir],
         mode: task.work === 'agent' ? run.mode : 'default', work: task.work, general: general(run.cwd), lang: run.lang,
@@ -481,11 +491,11 @@ export function createSplitRunner({
           else if (out) finish('ok', out);
           else finish('error', EMPTY_OUTPUT);
         }
-      } else if (ev.type === 'capabilities' && task.model) {
+      } else if (ev.type === 'capabilities' && model) {
         // Motor açılınca modellerini bildirir; seçili model yoksa motor kendi varsayılanıyla sürerdi
-        const sunulan = (Array.isArray(ev.models) ? ev.models : []).map((m) => m?.value).filter(Boolean);
-        if (sunulan.length && !sunulan.includes(task.model)) {
-          finish('error', MODEL_YOK[run.lang === 'en' ? 'en' : 'tr'](task.model, sunulan.slice(0, 12).join(', ')));
+        const sunulan = [...new Set((Array.isArray(ev.models) ? ev.models : []).map((m) => m?.value).filter(Boolean))];
+        if (sunulan.length && !sunulan.includes(model)) {
+          finish('error', MODEL_YOK[run.lang === 'en' ? 'en' : 'tr'](model, sunulan.slice(0, 12).join(', ')));
           manager.stop?.(entry)?.catch?.(() => {});
         }
       } else if (ev.type === 'error') {

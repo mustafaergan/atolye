@@ -2024,7 +2024,8 @@ function setCapabilities({ models = [], commands = [], effort = null, context = 
   renderContextChoice(context);
   state.commands = commands;
   const copilot = ['copilot', 'acp', 'yerel'].includes(currentEngine()); // bu motorlar her zaman belirli bir model bildirir
-  const options = models.filter((m) => m.value && m.value !== 'default').map((m) => el('option', { value: m.value, text: m.name || m.value, title: m.description || '' }));
+  // Copilot aynı modeli iki kez bildirebilir (ör. yalnızca "auto" sunan hesapta): seçicide bir kez görünür
+  const options = models.filter((m, i) => m.value && m.value !== 'default' && models.findIndex((x) => x.value === m.value) === i).map((m) => el('option', { value: m.value, text: m.name || m.value, title: m.description || '' }));
   // Claude'da "varsayılan" bir seçenektir; Copilot her zaman belirli bir model bildirir
   if (!copilot) options.unshift(el('option', { value: '', text: T('Varsayılan model') }));
   dom.modelSelect.replaceChildren(...options);
