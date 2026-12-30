@@ -48,6 +48,18 @@ test('boyutlandırma: saklanan boyut okunur, bozuk kayıt yok sayılır', () => 
   for (const x of [null, '', 'null', '{', '{"w":"a","h":5}', '{"w":900}']) assert.equal(boyutOku(x), null, String(x));
 });
 
+test('oturum satırı: işlemler tek menüde, ad satırın içinde değişir ve yazarken liste yeniden çizilmez', () => {
+  const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const govde = (ad) => { const i = app.indexOf(`function ${ad}(`); assert.ok(i > 0, ad); return app.slice(i, app.indexOf('\n}\n', i)); };
+  const satir = govde('sessionRow');
+  assert.match(satir, /openSessionMenu\(/);
+  assert.doesNotMatch(satir, /ICONS\.(pencil|trash|archive)\b/, 'satırda ayrı işlem simgesi kalmamalı');
+  const menu = govde('openSessionMenu');
+  for (const ad of ['toggleFavorite', 'startRename', 'setSessionArchived', 'removeSession']) assert.ok(menu.includes(`${ad}(s`), ad);
+  assert.match(govde('renderSessions'), /if \(renaming\) renaming\.dirty = true/);
+  assert.doesNotMatch(govde('startRename') + govde('renameSession'), /prompt\(/);
+});
+
 test('Ayarlar penceresi sunucu isteklerini beklemeden açılır, grupları kapalı gelir', () => {
   const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const i = app.indexOf('async function openSettings(');

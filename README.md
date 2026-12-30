@@ -353,16 +353,17 @@ başka bir sürücüye taşınmışsa gerçek yerleri açılır.
 **Sohbetlerde arama:** kenar çubuğundaki arama kutusu bütün proje klasörlerindeki sohbetlerin (Claude, Copilot, yerel)
 başlıklarında ve mesaj metinlerinde arar; sonuçta eşleşen bölüm vurgulanır, tıklayınca sohbet açılır. Araç çıktıları
 aranmaz. **Sıralama:** kenar çubuğunda proje klasörleri ve bir klasörün içindeki sohbetler sürüklenip bırakılarak
-sıralanır (klasörsüz sohbet hep en üstte kalır). **Favori:** bir sohbetin üzerine gelince çıkan yıldıza tıklayınca sohbet
-favori olur: yıldızı hep görünür, klasörünün listesinde üstte durur, "N oturum daha" sınırının dışında kalsa da listelenir
-ve Ayarlar'daki eski oturum temizliğinde silinmez. Yıldıza yeniden tıklamak favoriden çıkarır. **Klasörü kaldırma:**
+sıralanır (klasörsüz sohbet hep en üstte kalır). **Favori:** sohbetin **⋯** menüsünden (satırın üzerine gelince çıkar, sağ tık da açar)
+**Favorilere ekle** derseniz sohbet favori olur: yıldızı hep görünür, klasörünün listesinde üstte durur, "N oturum daha" sınırının dışında kalsa da listelenir
+ve Ayarlar'daki eski oturum temizliğinde silinmez. Yıldıza tıklamak favoriden çıkarır. Aynı menüde
+**Yeniden adlandır** (F2; ad satırın içinde yazılır, Enter kaydeder, Esc vazgeçer), **Arşivle** ve **Sil** durur. **Klasörü kaldırma:**
 altında sohbet olan klasör listeden kaldırılırken onay sorulur (sohbetler silinmez, klasör yeniden eklenince geri gelir);
 boş klasör sorulmadan kaldırılır.
 
-**Arşiv:** bir sohbetin üzerine gelince çıkan kutu simgesi sohbeti, klasör başlığındaki kutu simgesi bütün klasörü arşive
+**Arşiv:** sohbetin **⋯** menüsündeki **Arşivle** sohbeti, klasör başlığındaki kutu simgesi bütün klasörü arşive
 alır. Arşivdekiler listeden kalkar, kenar çubuğunun en altındaki "Arşiv" bölümünde durur; hiçbir şey silinmez, aramada
 çıkmaya devam eder ve Ayarlar'daki eski oturum temizliğinde silinmez. Arşivdeki sohbet açılıp sürdürülebilir. Aynı yerdeki
-"Arşivden çıkar" düğmesi geri getirir: klasör eski sırasına döner, tek tek arşivlenmiş sohbetler arşivde kalır. Çalışan
+"Arşivden çıkar" seçeneği geri getirir: klasör eski sırasına döner, tek tek arşivlenmiş sohbetler arşivde kalır. Çalışan
 sohbeti olan klasör arşivlenmez; arşivdeki bir oturum çalışıyorsa ya da onay bekliyorsa bölüm kapalıyken de görünür.
 Klasörü "Proje klasörü ekle" ile yeniden seçmek de arşivden çıkarır.
 

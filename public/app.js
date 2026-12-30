@@ -65,6 +65,7 @@ const ICONS = {
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
   unarchive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M12 17v-5M9.5 14.2L12 11.7l2.5 2.5"/>',
   star: '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.2-4.1 5.8-.8z"/>',
+  more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   down: '<path d="M12 5v14M5 12l7 7 7-7"/>',
   chat: '<path d="M21 12a8.5 8.5 0 0 1-12.4 7.5L3.5 21l1.4-4.6A8.5 8.5 0 1 1 21 12z"/>',
@@ -2667,6 +2668,8 @@ function onLiveList(sessions) {
   clearTimeout(promptCheck);
   if (mine?.waiting && !state.prompts.size) promptCheck = setTimeout(() => { if (!state.prompts.size) wsSend({ type: 'resend_prompts' }); }, 1200);
   waitingTitle(sessions);
+  // Menü açıkken oturum çalışmaya başladı ya da bitti: seçenekleri artık geçerli değil
+  if (sessionMenu && sessionMenu.working !== sessionWorking(sessionMenu.id)) closeSessionMenu();
   const now = new Set(sessions.map((r) => `${r.liveId}:${r.sessionId}:${r.busy}`));
   for (const r of prev) if (!now.has(`${r.liveId}:${r.sessionId}:${r.busy}`)) refreshDirSoon(r.cwd);
   for (const r of sessions) {
@@ -2708,6 +2711,103 @@ function sessionRows(dir, { all = false } = {}) {
   return rows;
 }
 
+// Oturum satırının işlemleri tek "⋯" menüsündedir (sağ tık da açar). Liste sık yeniden çizildiği için menü listenin dışında,
+// gövdede durur; adı yerinde değiştirilen satır da yazma bitene dek yeniden çizilmez (bkz. renderSessions).
+let sessionMenu = null; // { id, working, node }
+let renaming = null; // { id, dirty }
+const sessionWorking = (id) => state.running.some((r) => r.sessionId === id && (r.busy || r.tasks));
+const rowOf = (id) => [...dom.sessionList.querySelectorAll('.session-item[data-sid]')].find((n) => n.dataset.sid === id);
+
+function closeSessionMenu({ focus = false } = {}) {
+  if (!sessionMenu) return;
+  const { id, node } = sessionMenu;
+  sessionMenu = null;
+  node.remove();
+  const row = rowOf(id);
+  row?.classList.remove('menu-on');
+  if (focus) row?.focus();
+}
+
+/** at: { x, y } sağ tıkta farenin yeri; yoksa menü satırın sağ ucunun altında açılır */
+function openSessionMenu(s, row, { archive = false, at = null } = {}) {
+  const again = !at && sessionMenu?.id === s.id;
+  closeSessionMenu();
+  if (again) return;
+  const working = sessionWorking(s.id);
+  const archived = isArchived(s.id);
+  const fav = isFavorite(s.id);
+  const entry = (label, svg, run, { cls = '', hint = '' } = {}) => el('button', { class: `s-menu-item ${cls}`, type: 'button', role: 'menuitem',
+    onclick: () => { closeSessionMenu(); run(); } }, icon(svg), el('span', { text: label }), hint ? el('kbd', { text: hint }) : null);
+  const node = el('div', { class: 's-menu', role: 'menu', 'aria-label': T('Oturum işlemleri') },
+    archive ? null : entry(T(fav ? 'Favorilerden çıkar' : 'Favorilere ekle'), ICONS.star, () => toggleFavorite(s), { cls: fav ? 'fav' : '' }),
+    working ? null : entry(T('Yeniden adlandır'), ICONS.pencil, () => startRename(s), { hint: 'F2' }),
+    working ? null : entry(T(archived ? 'Arşivden çıkar' : 'Arşivle'), archived ? ICONS.unarchive : ICONS.archive, () => setSessionArchived(s, !archived)),
+    working ? null : el('div', { class: 's-menu-sep', role: 'separator' }),
+    working ? null : entry(T('Sil'), ICONS.trash, () => removeSession(s), { cls: 'danger' }));
+  if (!node.children.length) return;
+  node.addEventListener('keydown', (e) => {
+    const items = [...node.querySelectorAll('button')];
+    const i = items.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: -1 }[e.key];
+    if (to !== undefined) items.at(to % items.length).focus();
+    else if (e.key === 'Escape' || e.key === 'Tab') closeSessionMenu({ focus: true });
+    else return;
+    e.preventDefault(); // aynı Esc süren işi durdurmasın
+    e.stopPropagation();
+  });
+  document.body.append(node);
+  sessionMenu = { id: s.id, working, node };
+  row.classList.add('menu-on');
+  // Ekrandan taşmaz: altta yer yoksa yukarı açılır
+  const r = row.getBoundingClientRect();
+  const { offsetWidth: w, offsetHeight: h } = node;
+  const x = at ? at.x : r.right - w;
+  const y = at ? at.y : r.bottom + 4;
+  node.style.left = `${Math.max(8, Math.min(x, innerWidth - w - 8))}px`;
+  node.style.top = `${Math.max(8, y + h > innerHeight - 8 ? (at ? at.y : r.top - 4) - h : y)}px`;
+  node.querySelector('button').focus({ preventScroll: true });
+}
+document.addEventListener('pointerdown', (e) => { if (sessionMenu && !sessionMenu.node.contains(e.target) && !e.target.closest?.('.s-more')) closeSessionMenu(); }, true);
+dom.sessionList.addEventListener('scroll', () => closeSessionMenu(), true);
+window.addEventListener('resize', () => closeSessionMenu());
+window.addEventListener('blur', () => closeSessionMenu());
+
+/** Adı satırın içinde değiştirir: Enter ya da başka yere tıklamak kaydeder, Esc vazgeçer */
+function startRename(s) {
+  const row = rowOf(s.id);
+  if (!row || renaming || sessionWorking(s.id)) return;
+  const input = el('input', { class: 's-rename', type: 'text', 'aria-label': T('Oturumun yeni adı') });
+  input.value = s.title;
+  const box = el('div', { class: `${row.className} renaming` }, input);
+  const own = { id: s.id, dirty: false };
+  renaming = own;
+  const finish = (save) => {
+    if (renaming !== own) return;
+    renaming = null;
+    const title = input.value.trim();
+    if (save && title && title !== s.title) {
+      // Kayıt dönene dek eski ad görünmesin
+      row.querySelector('.s-title').textContent = title;
+      const known = sessionsOf(s.cwd).find((x) => x.id === s.id);
+      if (known) known.title = title;
+      renameSession(s, title);
+    }
+    box.replaceWith(row);
+    if (own.dirty) renderSessions();
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+    e.preventDefault();
+    finish(e.key === 'Enter');
+    rowOf(s.id)?.focus();
+  });
+  input.addEventListener('blur', () => finish(true));
+  row.replaceWith(box);
+  input.focus();
+  input.select();
+}
+
 /** archive: satır Arşiv bölümündeki tek tek arşivlenmiş bir oturum (klasörünün adı yazılır, sürüklenmez, yıldızı yoktur) */
 function sessionRow(s, { archive = false } = {}) {
   const active = s.draft || (s.liveId && s.liveId === state.liveId) || (s.id && s.id === state.sessionId) || (s.run && s.run.liveId === state.liveId);
@@ -2731,7 +2831,8 @@ function sessionRow(s, { archive = false } = {}) {
   const fav = isFavorite(s.id);
   // Biten ya da duran bir akışın kaldığı oturum (bkz. flowSidebar): sıradan satırdır, akıştan geldiği simgeyle belli olur
   const flow = s.flow ? { name: T('Akış: {name}', { name: s.flow.name }), ...flowRunStatus(s.flow) } : null;
-  const item = el('button', { class: `session-item ${active ? 'active' : ''} ${job ? 'job' : ''}`, type: 'button',
+  const hasMenu = Boolean(s.id && !s.draft && !(archive && working)); // arşivde çalışan oturumun menüsü boş kalırdı
+  const item = el('button', { class: `session-item ${active ? 'active' : ''} ${job ? 'job' : ''} ${s.id && sessionMenu?.id === s.id ? 'menu-on' : ''}`, type: 'button',
     title: archive ? `${s.title}\n${isGeneral(s.cwd) ? projectLabel(s.cwd) : s.cwd}` : job ? `${s.title}\n${T('Zamanlanmış iş: {name}', { name: job.name })}` : flow ? `${s.title}\n${flow.name}\n${flow.text}` : s.title },
     // Birden çok motor listeleniyorsa hangisinin oturumu olduğu baştaki simgeden anlaşılır; tek motorda simge çıkmaz
     multi ? engineIcon(engine, local) : null,
@@ -2744,22 +2845,29 @@ function sessionRow(s, { archive = false } = {}) {
     !archive && !multi && !s.draft && !engineShown(engine, local, shown)
       ? el('span', { class: 's-engine', text: engineLabel(engine) })
       : null,
-    // Yıldız: favoride hep görünür (dolu); diğer oturumlarda satırın üzerine gelince çıkar. Tıklayınca favori değişir.
-    s.id && !s.draft && !archive
-      ? el('span', { class: `s-fav ${fav ? 'on' : ''}`, role: 'button', 'aria-pressed': String(fav), title: T(fav ? 'Favorilerden çıkar' : 'Favorilere ekle'),
-        onclick: (e) => { e.stopPropagation(); toggleFavorite(s); } }, icon(ICONS.star))
+    // Yıldız yalnızca favoride görünür; ekleme "⋯" menüsündedir, dolu yıldıza tıklamak favoriden çıkarır
+    fav && s.id && !s.draft && !archive
+      ? el('span', { class: 's-fav', role: 'button', title: T('Favorilerden çıkar'), onclick: (e) => { e.stopPropagation(); toggleFavorite(s); } }, icon(ICONS.star))
       : null,
-    el('span', { class: 's-time', text: timeAgo(s.lastModified) }),
     // Çalışan oturum açmadan da durdurulabilir (ekranda görünmeyen, arka planda süren işler için)
-    working ? el('span', { class: 's-actions' },
-      el('span', { title: T('Durdur'), onclick: (e) => {
-        e.stopPropagation();
-        if (confirm(T('"{title}" oturumundaki işlem durdurulsun mu? (Konuşma silinmez.)', { title: s.title }))) stopLive(s.run.liveId);
-      } }, icon(ICONS.stop))) : null,
-    s.id && !working ? el('span', { class: 's-actions' },
-      el('span', { title: T('Yeniden adlandır'), onclick: (e) => { e.stopPropagation(); renameSession(s); } }, icon(ICONS.pencil)),
-      el('span', { title: T(isArchived(s.id) ? 'Arşivden çıkar' : 'Arşivle'), role: 'button', onclick: (e) => { e.stopPropagation(); setSessionArchived(s, !isArchived(s.id)); } }, icon(isArchived(s.id) ? ICONS.unarchive : ICONS.archive)),
-      el('span', { title: T('Sil'), onclick: (e) => { e.stopPropagation(); removeSession(s); } }, icon(ICONS.trash))) : null);
+    working ? el('span', { class: 's-stop', role: 'button', title: T('Durdur'), onclick: (e) => {
+      e.stopPropagation();
+      if (confirm(T('"{title}" oturumundaki işlem durdurulsun mu? (Konuşma silinmez.)', { title: s.title }))) stopLive(s.run.liveId);
+    } }, icon(ICONS.stop)) : null,
+    // Zaman ile "⋯" aynı yeri paylaşır: satırın üzerine gelince başlık kaymaz
+    el('span', { class: 's-end' },
+      el('span', { class: 's-time', text: timeAgo(s.lastModified) }),
+      hasMenu ? el('span', { class: 's-more', role: 'button', 'aria-haspopup': 'menu', title: T('Oturum işlemleri'),
+        onclick: (e) => { e.stopPropagation(); openSessionMenu(s, item, { archive }); } }, icon(ICONS.more)) : null));
+  if (s.id) item.dataset.sid = s.id;
+  if (hasMenu) {
+    item.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const r = item.getBoundingClientRect();
+      openSessionMenu(s, item, { archive, at: { x: e.clientX || r.left + 28, y: e.clientY || r.bottom } });
+    });
+    item.addEventListener('keydown', (e) => { if (e.key === 'F2') { e.preventDefault(); startRename(s); } });
+  }
   if (s.id && !s.draft && !archive) makeDraggable(item, { kind: 'session', dir: s.cwd, id: s.id }, (from, side) => dropSession(from, s, side));
   item.onclick = () => (s.draft ? dom.input.focus() : openSession({ sessionId: s.id, liveId: s.run?.liveId || s.liveId, cwd: s.cwd, engine, local }));
   return item;
@@ -2769,7 +2877,8 @@ function renderSessions() {
   for (const r of state.running) addProject(r.cwd, { auto: true });
   if (state.cwd) addProject(state.cwd);
 
-  dom.sessionList.replaceChildren(...state.projects.filter((dir) => !isArchivedDir(dir)).map(projectGroup), ...archiveSection());
+  if (renaming) renaming.dirty = true; // yazılan ad silinmesin; liste yazma bitince çizilir
+  else dom.sessionList.replaceChildren(...state.projects.filter((dir) => !isArchivedDir(dir)).map(projectGroup), ...archiveSection());
 
   const cur = sessionsOf(state.cwd).find((s) => s.id === state.sessionId);
   if (cur) dom.sessionTitle.textContent = cur.title;
@@ -2854,10 +2963,8 @@ function projectGroup(dir) {
   return group;
 }
 
-async function renameSession(s) {
-  const title = prompt(T('Oturumun yeni adı:'), s.title);
-  if (!title?.trim()) return;
-  await fetch(`/api/sessions/${s.id}/rename`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: title.trim(), dir: s.cwd, engine: s.engine }) });
+async function renameSession(s, title) {
+  await fetch(`/api/sessions/${s.id}/rename`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title, dir: s.cwd, engine: s.engine }) });
   loadSessions(s.cwd);
 }
 

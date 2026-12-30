@@ -164,20 +164,43 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .session-item.active { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
 .session-item .s-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-item .s-time { font-size: 11.5px; color: var(--text-3); flex: none; }
-.session-item .s-actions { display: none; gap: 0; }
-.session-item:hover .s-actions { display: flex; }
-.session-item:hover .s-time { display: none; }
-.session-item .s-actions span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-3); }
-.session-item .s-actions span:hover { background: var(--border); color: var(--text); }
-.session-item .s-actions svg { width: 14px; height: 14px; }
-/* Favori yıldızı: favoride hep görünür (dolu), diğer oturumlarda satırın üzerine gelince çıkar */
-.session-item .s-fav { display: none; place-items: center; width: 22px; height: 24px; border-radius: 6px; color: var(--text-3); flex: none; }
-.session-item:hover .s-fav, .session-item .s-fav.on { display: grid; }
-.session-item .s-fav svg { width: 14px; height: 14px; }
-.session-item .s-fav:hover { background: var(--border); color: var(--text); }
-.session-item .s-fav.on, .session-item .s-fav.on:hover { color: var(--warn); }
-.session-item .s-fav.on svg { fill: currentColor; }
-@media (hover: none) { .session-item .s-fav { display: grid; } }
+.session-item .s-end { display: grid; align-items: center; justify-items: end; flex: none; }
+.session-item .s-end > * { grid-area: 1 / 1; }
+.session-item .s-more, .session-item .s-stop, .session-item .s-fav { display: grid; place-items: center; width: 24px; height: 24px; margin: -3px 0; border-radius: 6px; color: var(--text-3); flex: none; }
+.session-item .s-more { opacity: 0; margin-right: -4px; }
+.session-item .s-more svg { width: 16px; height: 16px; fill: currentColor; }
+.session-item .s-stop { display: none; }
+.session-item .s-stop svg, .session-item .s-fav svg { width: 14px; height: 14px; }
+.session-item:is(:hover, :focus-visible, .menu-on) .s-more { opacity: 1; }
+.session-item:is(:hover, :focus-visible, .menu-on) .s-time:has(+ .s-more) { visibility: hidden; }
+.session-item:is(:hover, :focus-visible, .menu-on) .s-stop { display: grid; }
+.session-item :is(.s-more, .s-stop, .s-fav):hover, .session-item.menu-on .s-more { background: var(--border); color: var(--text); }
+.session-item.menu-on { background: var(--surface-2); color: var(--text); }
+/* Favori: dolu yıldız */
+.session-item .s-fav, .session-item .s-fav:hover { width: 18px; color: var(--warn); }
+.session-item .s-fav svg { fill: currentColor; }
+/* Dokunmatik: üzerine gelme yok, menü düğmesi zamanın yanında durur */
+@media (hover: none) {
+  .session-item .s-end { display: flex; gap: 4px; }
+  .session-item .s-more { opacity: 1; }
+  .session-item .s-stop { display: grid; }
+  .session-item .s-time:has(+ .s-more) { visibility: visible !important; }
+}
+/* Adı yerinde değiştirme */
+.session-item.renaming { background: var(--surface); box-shadow: 0 0 0 1.5px var(--accent); }
+.session-item.renaming .s-rename, .session-item.renaming .s-rename:focus { flex: 1; min-width: 0; margin: 0; border: 0; outline: 0; padding: 0; box-shadow: none; background: transparent; font: inherit; line-height: inherit; color: var(--text); }
+/* Oturum işlemleri menüsü */
+.s-menu { position: fixed; z-index: 60; min-width: 190px; padding: 5px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); animation: s-menu .12s ease-out; }
+@keyframes s-menu { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+@media (prefers-reduced-motion: reduce) { .s-menu { animation: none; } }
+.s-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border: 0; border-radius: 7px; background: transparent; font: inherit; font-size: 13px; color: var(--text); text-align: left; cursor: pointer; }
+.s-menu-item:hover, .s-menu-item:focus-visible { background: var(--surface-2); outline: 0; }
+.s-menu-item span { flex: 1; }
+.s-menu-item svg { width: 15px; height: 15px; flex: none; color: var(--text-3); }
+.s-menu-item.fav svg { color: var(--warn); fill: currentColor; }
+.s-menu-item kbd { font: inherit; font-size: 11px; color: var(--text-3); }
+.s-menu-item.danger, .s-menu-item.danger svg { color: var(--err); }
+.s-menu-sep { height: 1px; margin: 5px 4px; background: var(--border); }
 .list-empty { font-size: 13px; color: var(--text-3); padding: 8px 12px; }
 
 .sidebar-foot { font-size: 11.5px; color: var(--text-3); padding: 10px 12px 2px; border-top: 1px solid var(--border); margin-top: 8px; word-break: break-all; }
