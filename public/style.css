@@ -472,7 +472,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .msg-user { align-self: flex-end; max-width: 85%; }
 .msg-user .bubble {
   background: var(--user-bubble); padding: 10px 16px; border-radius: 18px 18px 4px 18px;
-  white-space: pre-wrap; word-wrap: break-word;
+  /* .msg-user sağa yaslı dikey flex: sınır olmazsa boşluksuz uzun satır (ör. getirilen HTML/JSON) balonu sola, kenar çubuğunun altına taşırır */
+  max-width: 100%; min-width: 0; box-sizing: border-box; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .msg-user .imgs { display: flex; gap: 6px; justify-content: flex-end; margin-bottom: 6px; flex-wrap: wrap; }
 .msg-user .imgs img { max-height: 120px; border-radius: 10px; border: 1px solid var(--border); }
