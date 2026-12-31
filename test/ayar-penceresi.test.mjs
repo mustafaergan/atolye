@@ -68,3 +68,22 @@ test('Ayarlar penceresi sunucu isteklerini beklemeden açılır, grupları kapal
   assert.ok(govde.indexOf('showModal()') < govde.indexOf('await '), 'pencere ilk await\'ten önce açılmalı');
   assert.match(govde, /settingsUi\.open\.clear\(\)/);
 });
+
+test('Bağlantılar: "İlk repom" LINKS tablosunda olmasa da kendi sekmesini çizer', () => {
+  const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const i = app.indexOf('function renderLinks() {');
+  const son = app.indexOf('  const id = links.tab;', i);
+  assert.ok(i > 0 && son > i);
+  const ciz = (tab, LINKS) => {
+    let cizilen = null;
+    const isaretle = (ad) => () => { cizilen = ad; };
+    const ortam = { links: { tab, status: null }, LINKS, API_NEW: 'yeni', visibleLinks: () => [tab], renderLinksNav() {}, renderLinksHead() {},
+      renderRepoTab: isaretle('repo'), renderMcpTab: isaretle('mcp'), renderApiTab: isaretle('api'), renderAddTab: isaretle('yeni') };
+    new Function(...Object.keys(ortam), `${app.slice(i, son)}}\nrenderLinks();`)(...Object.values(ortam));
+    return cizilen;
+  };
+  assert.equal(ciz('repo', {}), 'repo');
+  assert.equal(ciz('yeni', {}), 'yeni');
+  assert.equal(ciz('m', { m: { mcp: true } }), 'mcp');
+  assert.equal(ciz('a', { a: { api: true } }), 'api');
+});

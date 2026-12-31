@@ -6836,8 +6836,9 @@ function renderLinks() {
   renderLinksNav();
   renderLinksHead();
   if (links.tab === API_NEW) return renderAddTab();
-  if (LINKS[links.tab].mcp) return renderMcpTab(links.tab);
-  if (LINKS[links.tab].api) return renderApiTab(links.tab);
+  // İlk repom bir bağlantı değildir, LINKS'te yoktur: ?. olmazsa sekme hiç çizilmez, önceki bağlantının içeriği ekranda kalır
+  if (LINKS[links.tab]?.mcp) return renderMcpTab(links.tab);
+  if (LINKS[links.tab]?.api) return renderApiTab(links.tab);
   if (links.tab === 'repo') return renderRepoTab();
   if (links.tab === 'tarayici') return renderBrowserTab();
   if (links.tab === 'fikirhane') return renderFikirhaneTab();
